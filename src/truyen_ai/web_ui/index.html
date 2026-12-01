@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fc">
+  <title>Truyện AI Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand" aria-label="Truyện AI Studio"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio</strong></span></a>
+    <div class="account-bar">
+      <button class="quota-button" id="quota-button" type="button" data-action="account">
+        <span>Hạn mức Codex</span><strong id="quota-value">—</strong>
+        <span class="mini-meter" aria-hidden="true"><span id="quota-fill"></span></span>
+      </button>
+      <button class="account-button" id="account-button" type="button" data-action="account"><span class="account-dot"></span>ChatGPT</button>
+    </div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Dự án và chương">
+      <div class="side-group">
+        <div class="side-heading">Dự án <button type="button" class="icon-button" data-action="new-project" aria-label="Thêm dự án" title="Thêm dự án">＋</button></div>
+        <nav class="side-items" id="project-list" aria-label="Dự án"></nav>
+        <div id="project-actions" class="sidebar-project-actions" hidden>
+          <button type="button" class="button small" data-action="project-style">Phong cách hình ảnh</button>
+          <button type="button" class="button small danger" data-action="trash-project">Xóa dự án</button>
+        </div>
+      </div>
+      <div class="side-group chapters">
+        <div class="side-heading">Chương <button type="button" class="icon-button" id="new-chapter" data-action="new-chapter" aria-label="Nhập chương" title="Nhập chương">＋</button></div>
+        <nav class="side-items" id="chapter-list" aria-label="Chương"></nav>
+      </div>
+      <nav class="side-tools" aria-label="Công cụ">
+        <button class="side-row" type="button" data-action="page" data-value="flow"><span class="nav-icon" aria-hidden="true">▤</span>Quy trình</button>
+        <button class="side-row" type="button" data-action="page" data-value="library"><span class="nav-icon" aria-hidden="true">◫</span>Thư viện video</button>
+        <button class="side-row" type="button" data-action="panel" data-value="chat" id="side-chat"><span class="nav-icon" aria-hidden="true">✦</span>Chat Codex</button>
+        <button class="side-row" type="button" data-action="page" data-value="trash"><span class="nav-icon" aria-hidden="true">▱</span>Thùng rác</button>
+        <button class="side-row" id="project-settings" type="button" data-action="settings"><span class="nav-icon" aria-hidden="true">⚙</span>Cài đặt dự án</button>
+      </nav>
+    </aside>
+    <main id="workspace" class="workspace">
+      <p class="loading" role="status">Đang mở dự án…</p>
+    </main>
+  </div>
+  <div class="toast-region" id="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal"><div id="modal-body"></div></dialog>
+</body>
+</html>

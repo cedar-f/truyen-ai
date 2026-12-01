@@ -1,0 +1,939 @@
+"""Chapter stages, agent handoffs and manual image jobs."""
+from __future__ import annotations
+
+import re
+import tempfile
+import time
+from pathlib import Path
+
+from PIL import Image, UnidentifiedImageError
+
+from . import scene_art
+from .agents import Codex
+from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, validate
+from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
+
+
+def split_source(source: str, limit: int) -> list[str]:
+    if limit < 120:
+        raise StoryError("Mỗi đoạn cần giới hạn ít nhất 120 ký tự.")
+    paragraphs = [part.strip() for part in re.split(r"\n[ \t]*\n+", source) if part.strip()]
+    parts = []
+    for paragraph in paragraphs:
+        if len(paragraph) <= limit:
+            parts.append(paragraph)
+            continue
+        sentences = re.split(r"(?<=[.!?…])\s+", paragraph)
+        for sentence in sentences:
+            while len(sentence) > limit:
+                end = sentence.rfind(" ", 0, limit + 1)
+                end = end if end > 0 else limit
+                parts.append(sentence[:end])
+                sentence = sentence[end:].lstrip()
+            if sentence:
+                parts.append(sentence)
+    chunks = []
+    current = ""
+    for part in parts:
+        combined = f"{current}\n\n{part}" if current else part
+        if len(combined) > limit:
+            chunks.append(current)
+            current = part
+        else:
+            current = combined
+    if current:
+        chunks.append(current)
+    if not chunks:
+        raise StoryError("Văn bản chương rỗng.")
+    return chunks
+
+
+def adjacent_context(text: str, *, start: bool, budget: int = 240) -> str:
+    sentences = re.split(r"(?<=[.!?…])\s+", text)
+    ordered = sentences if start else list(reversed(sentences))
+    selected = []
+    for sentence in ordered:
+        if len(" ".join([*selected, sentence])) > budget:
+            break
+        selected.append(sentence)
+    if selected:
+        return " ".join(selected if start else reversed(selected))
+    if start:
+        excerpt = text[:budget].rsplit(" ", 1)[0]
+        return excerpt + "…"
+    return "…" + text[-budget:].split(" ", 1)[-1]
+
+
+def prompts_from_script(request: dict) -> dict:
+    style = request["style"]
+    shots = []
+    for scene in request["scenes"]:
+        mode = NARRATIVE_MODES.get(scene.get("narrative_mode"), "")
+        details = [
+            f"{person['name']}. " + " ".join(
+                part for part in (person["outfit"], person["props"]) if part
+            )
+            for person in scene["cast"]
+        ]
+        prompt = "\n".join(filter(None, [
+            "Tạo một tranh minh họa ngang 16:9 độc lập cho video truyện.",
+            style,
+            f"Lớp kể {mode}." if mode else "",
+            f"Bối cảnh {scene['location']}. {scene['shot']}",
+            f"Biểu cảm theo diễn xuất trong thoại: {scene['acting']}." if scene.get("acting") else "",
+            "Giữ nhận diện từ ảnh mẫu được đính kèm của từng nhân vật." if details else "",
+            *details,
+            "Thể hiện biểu cảm và ánh sáng theo bố cục. Khung hình hoàn chỉnh, bỏ chữ và bong bóng thoại.",
+        ]))
+        shots.append({"scene_id": scene["scene_id"], "prompt": prompt})
+    references = [
+        {
+            "character_id": person["character_id"],
+            "prompt": f"Tạo một tờ mẫu gốc của {person['name']} với mặt chính diện, góc ba phần tư, nghiêng "
+                      f"và toàn thân. Tất cả các góc cùng khuôn mặt. Bỏ chữ và nhãn. {style}",
+        }
+        for person in request["new_characters"]
+    ]
+    return {"shots": shots, "references": references}
+
+
+class ChapterRun:
+    def __init__(self, store: Store, story_id: str, number: int, *, runner=None, log=print):
+        self.store, self.story_id, self.number = store, story_id, number
+        self.story = store.story(story_id)
+        self.chapter = store.chapter(story_id, number)
+        self.path = store.chapter_dir(story_id, number)
+        self.runner = runner or Codex(store.project, self.path / "jobs", log=log)
+
+    def segment_payload(self, segments: list[str], index: int) -> dict:
+        excerpt = segments[index]
+        continuity = self.store.continuity(self.story_id, self.number, excerpt)
+        return {
+            "story": self.story["title"],
+            "chapter": self.chapter["title"],
+            "segment_id": f"d{index + 1:03d}",
+            "source": excerpt,
+            "previous_context": adjacent_context(segments[index - 1], start=False) if index else "",
+            "next_context": adjacent_context(segments[index + 1], start=True) if index + 1 < len(segments) else "",
+            "continuity": continuity["reports"],
+            "relevant_states": continuity["relevant_states"],
+        }
+
+    def source(self) -> str:
+        return (self.path / "source.txt").read_text(encoding="utf-8-sig")
+
+    def update_source(self, contents: str, expected_revision: str) -> bool:
+        value = contents.replace("\r\n", "\n").replace("\r", "\n").strip().removeprefix("\ufeff").strip()
+        if not value:
+            raise StoryError("Văn bản chương cần có nội dung.")
+        value += "\n"
+        with self.store.lock(self.story_id):
+            previous = self.source()
+            revision = digest(previous)
+            if expected_revision != revision:
+                raise StoryError("Văn bản đã thay đổi trong cửa sổ khác. Tải lại trước khi lưu.")
+            if value == previous:
+                return False
+            root = self.path / "versions"
+            root.mkdir(exist_ok=True)
+            archive = Path(tempfile.mkdtemp(prefix=f"source-{revision[:12]}-", dir=root))
+            for name in ("source.txt", "segments.json", "image-jobs.json"):
+                original = self.path / name
+                if original.is_file():
+                    write_bytes(archive / name, original.read_bytes())
+
+            # Keep the approved handoff and media for prior exports. Only reset the active draft.
+            moved = []
+            try:
+                for name in (
+                    "reading.json", "script.json", "review.json", "approved.json", "audio.json",
+                    "studio/steps.json", "studio/step-runs.json", "studio/candidate.json", "studio/flow-status.json",
+                ):
+                    original = self.path / name
+                    if original.is_file():
+                        target = archive / name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        original.replace(target)
+                        moved.append((original, target))
+                write_bytes(self.path / "source.txt", value.encode("utf-8"))
+            except OSError:
+                for original, target in reversed(moved):
+                    target.replace(original)
+                raise
+            return True
+
+    def segments(self) -> list[str]:
+        file = self.path / "segments.json"
+        if not file.exists():
+            raise StoryError("Hãy chạy bước dựng kịch bản trước.")
+        data = read_json(file)
+        if digest(self.source()) != data["source_hash"]:
+            raise StoryError("Văn bản nguồn đã đổi. Chạy lại Đọc hiểu hoặc Dựng kịch bản.")
+        return data["segments"]
+
+    def _chunk_source(self, limit: int, scene_limit: int) -> list[str]:
+        if not 1 <= scene_limit <= 8:
+            raise StoryError("Số cảnh mỗi đoạn phải nằm trong khoảng 1–8.")
+        path = self.path / "segments.json"
+        source = self.source()
+        revision = digest(source)
+        if path.is_file():
+            previous = read_json(path)
+            if previous["source_hash"] == revision:
+                return previous["segments"]
+            if (self.path / "script.json").exists() or (self.path / "approved.json").exists():
+                raise StoryError("Văn bản nguồn đã đổi. Dùng Sửa văn bản chương trong Studio để tạo bản mới.")
+            limit, scene_limit = previous["limit"], previous["scene_limit"]
+        segments = split_source(source, limit)
+        write_json(path, {"source_hash": revision, "segments": segments, "limit": limit, "scene_limit": scene_limit})
+        return segments
+
+    def _write_sections(self, segments: list[str], facts_by_segment: list | None = None) -> dict:
+        scene_limit = read_json(self.path / "segments.json")["scene_limit"]
+        sections = []
+        previous_scene = {}
+        canonical = [ref["name"] for ref in self.store.references(self.story_id).values()]
+        for index, _ in enumerate(segments):
+            base = self.segment_payload(segments, index)
+            tag = base["segment_id"]
+            facts = self.runner.run("read", tag, base) if facts_by_segment is None else facts_by_segment[index]
+            script = self.runner.run("write", tag, {
+                **base, "facts": facts, "previous_scene": previous_scene,
+                "scene_limit": scene_limit,
+                "existing_names": canonical,
+            })
+            scenes = script["scenes"]
+            if not 1 <= len(scenes) <= scene_limit:
+                raise StoryError(f"{tag} có {len(scenes)} cảnh, cần từ 1 đến {scene_limit}.")
+            sections.append({"segment_id": tag, "scenes": scenes})
+            previous_scene = {
+                key: scenes[-1][key] for key in ("title", "timeline", "location", "cast", "narrative_mode")
+                if key in scenes[-1]
+            }
+            canonical = list(dict.fromkeys(canonical + [c["name"] for s in scenes for c in s["cast"]]))
+        return {"sections": sections}
+
+    def draft(self, limit: int = 1600, scene_limit: int = 4) -> dict:
+        with self.store.lock(self.story_id):
+            segments = self._chunk_source(limit, scene_limit)
+            path = self.path / "script.json"
+            if not path.exists():
+                write_json(path, self._write_sections(segments))
+            return self._review()
+
+    def read_source(self, limit: int = 1600, scene_limit: int = 4) -> dict:
+        with self.store.lock(self.story_id):
+            segments = self._chunk_source(limit, scene_limit)
+            sections = []
+            for index in range(len(segments)):
+                base = self.segment_payload(segments, index)
+                tag = base["segment_id"]
+                sections.append({"segment_id": tag, "facts": self.runner.run("read", tag, base)})
+            record = {"segments_hash": digest(json_text(segments)), "sections": sections}
+            write_json(self.path / "reading.json", record)
+            return record
+
+    def write_script(self) -> dict:
+        with self.store.lock(self.story_id):
+            segments = self.segments()
+            reading_path = self.path / "reading.json"
+            if not reading_path.is_file():
+                raise StoryError("Chạy Đọc hiểu trước khi viết kịch bản.")
+            reading = read_json(reading_path)
+            if (reading["segments_hash"] != digest(json_text(segments))
+                    or len(reading["sections"]) != len(segments)):
+                raise StoryError("Chạy lại Đọc hiểu để cập nhật phân đoạn.")
+            value = self._write_sections(segments, [section["facts"] for section in reading["sections"]])
+            self.save_script(value, locked=True)
+            return value
+
+    def save_script(self, value: dict, *, locked: bool = False, expected_revision: str | None = None) -> bool:
+        if not locked:
+            with self.store.lock(self.story_id):
+                return self.save_script(value, locked=True, expected_revision=expected_revision)
+        path = self.path / "script.json"
+        previous = read_json(path) if path.is_file() else None
+        checksum = digest(json_text(previous)) if previous is not None else ""
+        if expected_revision is not None and expected_revision != checksum:
+            raise StoryError("Kịch bản đã thay đổi. Nạp lại bản hiện tại trước khi lưu.")
+        self.validate_script(value)
+        if previous == value:
+            return False
+        if previous is not None:
+            write_json(self.path / "versions" / f"script-{checksum[:12]}.json", previous)
+        write_json(path, value)
+        return True
+
+    def script(self) -> dict:
+        path = self.path / "script.json"
+        if not path.is_file():
+            raise StoryError("Chưa có bản kịch bản.")
+        record = read_json(path)
+        self.validate_script(record)
+        return record
+
+    def validate_script(self, record: dict) -> None:
+        if not isinstance(record, dict) or not isinstance(record.get("sections"), list):
+            raise StoryError("script.json cần mảng sections.")
+        expected = [f"d{i + 1:03d}" for i in range(len(self.segments()))]
+        if (any(not isinstance(row, dict) for row in record["sections"])
+                or [row.get("segment_id") for row in record["sections"]] != expected):
+            raise StoryError("Mã đoạn trong script.json cần khớp và giữ thứ tự của segments.json.")
+        count = 0
+        for row in record["sections"]:
+            validate(row.get("scenes"), array(STORED_SCENE), row["segment_id"])
+            if not row["scenes"]:
+                raise StoryError(f"{row['segment_id']} cần ít nhất một cảnh.")
+            for scene in row["scenes"]:
+                count += 1
+                if not all(scene[key].strip() for key in ("title", "timeline", "shot")):
+                    raise StoryError(f"Cảnh {count} cần tiêu đề, mốc và mô tả hình.")
+                names = [character_key(c["name"]) for c in scene["cast"] if c["name"].strip()]
+                if len(set(names)) != len(scene["cast"]):
+                    raise StoryError(f"Cảnh {count} có tên nhân vật rỗng hoặc trùng.")
+                if not scene["lines"] or any(
+                    not line["speaker"].strip() or not line["text"].strip() for line in scene["lines"]
+                ):
+                    raise StoryError(f"Cảnh {count} cần lời đọc có người nói.")
+                if any(not 0 <= line.get("pause_ms", 200) <= 3000 for line in scene["lines"]):
+                    raise StoryError(f"Cảnh {count} cần khoảng nghỉ từ 0 đến 3000 ms.")
+
+    def review(self) -> dict:
+        with self.store.lock(self.story_id):
+            return self._review()
+
+    def _review(self) -> dict:
+        script = self.script()
+        sections = []
+        segments = self.segments()
+        for i, section in enumerate(script["sections"]):
+            base = self.segment_payload(segments, i)
+            result = self.runner.run("review", section["segment_id"], {**base, "scenes": section["scenes"]})
+            if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
+                raise StoryError(f"Kiểm định trả sai số cảnh tại {section['segment_id']}.")
+            sections.append({"segment_id": section["segment_id"], **result})
+        report = {"script_hash": digest(json_text(script)), "sections": sections}
+        write_json(self.path / "review.json", report)
+        return report
+
+    def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "") -> dict:
+        with self.store.lock(self.story_id):
+            script = self.script()
+            report_path = self.path / "review.json"
+            if not report_path.exists():
+                raise StoryError("Hãy kiểm định kịch bản trước khi duyệt.")
+            report = read_json(report_path)
+            if report["script_hash"] != digest(json_text(script)):
+                raise StoryError("Kịch bản vừa thay đổi. Hãy kiểm định lại.")
+            if expected_review_revision and expected_review_revision != digest(json_text(report)):
+                raise StoryError("Báo cáo kiểm định vừa thay đổi. Mở lại báo cáo trước khi duyệt.")
+            errors = [issue for part in report["sections"] for issue in part["issues"] if issue["severity"] == "error"]
+            if errors and not accept_errors:
+                raise StoryError(f"Còn {len(errors)} lỗi trong review.json. Sửa và kiểm định lại hoặc xác nhận đã đọc lỗi.")
+            approved = {"script_hash": report["script_hash"], "script": script, "review": report["sections"]}
+            write_json(self.path / "approved.json", approved)
+            return approved
+
+    def approve_manually(self, expected_revision: str) -> dict:
+        with self.store.lock(self.story_id):
+            script = self.script()
+            revision = digest(json_text(script))
+            if not expected_revision or revision != expected_revision:
+                raise StoryError("Kịch bản vừa thay đổi. Mở lại bản hiện tại trước khi duyệt.")
+            try:
+                report = read_json(self.path / "review.json")
+            except FileNotFoundError:
+                report = {}
+            approved = {
+                "script_hash": revision, "script": script, "review": [],
+                "approval_method": "manual", "approved_at": time.time(),
+            }
+            if report.get("script_hash") == revision:
+                approved["review"] = report["sections"]
+            else:
+                approved["handoff_events"] = self._reading_events()
+            write_json(self.path / "approved.json", approved)
+            return approved
+
+    def _reading_events(self) -> list[dict]:
+        try:
+            reading = read_json(self.path / "reading.json")
+        except FileNotFoundError:
+            return []
+        if reading["segments_hash"] != digest(json_text(self.segments())):
+            return []
+        events = []
+        for part in reading["sections"]:
+            for fact in part["facts"]["events"]:
+                words = (fact[key].strip() for key in ("actor", "action", "target", "when"))
+                description = " ".join(filter(None, words))
+                if description:
+                    events.append({"segment_id": part["segment_id"], "text": description})
+        return events
+
+    def approved(self) -> dict:
+        path = self.path / "approved.json"
+        if not path.exists():
+            raise StoryError("Cần duyệt kịch bản trước khi chuẩn bị ảnh hoặc tiếng.")
+        return read_json(path)
+
+    @staticmethod
+    def scenes(approved: dict) -> list[dict]:
+        result = []
+        for section in approved["script"]["sections"]:
+            for scene in section["scenes"]:
+                tag = f"s{len(result) + 1:03d}"
+                lines = [dict(line, id=f"{tag}-l{i + 1:02d}") for i, line in enumerate(scene["lines"])]
+                result.append({**scene, "scene_id": tag, "segment_id": section["segment_id"], "lines": lines})
+        return result
+
+    def prepare(self, local_prompts: bool = False, *, instructions: str = "", regenerate: bool = False) -> dict:
+        with self.store.lock(self.story_id):
+            approved = self.approved()
+            plan_path = self.path / "image-jobs.json"
+            previous_plan = read_json(plan_path) if plan_path.exists() else None
+            same_script = previous_plan and previous_plan["script_hash"] == approved["script_hash"]
+            if same_script and not regenerate and self.plan_style(previous_plan) == self.story["style"]:
+                return previous_plan
+
+            extra_jobs = (previous_plan or {}).get("extra_reference_jobs", {})
+            scenes = self.scenes(approved)
+            same_style = previous_plan and self.plan_style(previous_plan) == self.story["style"]
+            previous = self.store.continuity(self.story_id, self.number)
+            states = {(row["character_id"], row["timeline"]): row for row in previous["all_states"]}
+            known = self.store.references(self.story_id)
+            references, jobs = {}, []
+            locations = {state["timeline"]: state["location"] for state in states.values() if state.get("location")}
+            for scene in scenes:
+                timeline = slug(scene["timeline"]) or "hien-tai"
+                scene["location"] = scene["location"].strip() or locations.get(timeline, "Địa điểm chưa xác định")
+                locations[timeline] = scene["location"]
+                for cast in scene["cast"]:
+                    name = cast["name"].strip()
+                    key = character_key(name)
+                    before = states.get((key, timeline), {})
+                    state = {
+                        "character_id": key, "name": name, "timeline": timeline, "location": scene["location"],
+                        "outfit": cast["outfit"].strip() or before.get("outfit", ""),
+                        "props": cast["props"].strip() or before.get("props", ""),
+                    }
+                    cast.update(state)
+                    states[(key, timeline)] = state
+                    references[key] = known.get(key, {"character_id": key, "name": name, "version": 0, "file": "", "origin": ""})
+
+            library = scene_art.background_library(self)
+            old_groups = (previous_plan or {}).get("scene_groups", {})
+            if same_script and same_style and any(group.get("edited") for group in old_groups.values()):
+                groups = old_groups
+            else:
+                groups = scene_art.scene_groups(
+                    scenes, runner=None if local_prompts else self.runner, library=library,
+                    style=self.story["style"], instructions=instructions,
+                )
+            plan = {
+                "script_hash": approved["script_hash"], "scenes": scenes, "references": references,
+                "jobs": jobs, "states": list(states.values()),
+                "prompt_source": "script" if local_prompts else "codex", "style": self.story["style"],
+                "scene_groups": groups,
+                "background_jobs": dict((previous_plan or {}).get("background_jobs", {})) if same_script and same_style else {},
+            }
+            by_shot = {}
+            for group in groups.values():
+                scene_art.bind_background(self, plan, group, library)
+                for tag in group["shots"]:
+                    by_shot[tag] = group["id"]
+            # One small turn at a time even when the chapter has many frames.
+            prepared_refs = set()
+            for start in range(0, len(scenes), 2):
+                batch = scenes[start:start + 2]
+                keys = {c["character_id"] for s in batch for c in s["cast"]}
+                new_keys = sorted(k for k in keys if not references[k]["file"] and k not in prepared_refs)
+                model_keys = [key for key in new_keys if f"ref-{key}" not in extra_jobs]
+                request = {
+                    "style": "\n".join(filter(None, (self.story["style"], instructions))),
+                    "scenes": [
+                        {**{key: scene[key] for key in ("scene_id", "timeline", "location", "shot", "cast", "narrative_mode")
+                            if key in scene},
+                         "acting": self.acting(scene),
+                         "staging": groups[by_shot[scene["scene_id"]]]["staging"][:1000]}
+                        for scene in batch
+                    ],
+                    "characters": [references[key] for key in sorted(keys)],
+                    "new_characters": [references[key] for key in model_keys],
+                }
+                def check_art(result):
+                    shot_ids = sorted(row["scene_id"] for row in result["shots"])
+                    ref_ids = sorted(row["character_id"] for row in result["references"])
+                    prompts = result["shots"] + result["references"]
+                    if (shot_ids != sorted(scene["scene_id"] for scene in batch)
+                            or ref_ids != model_keys or any(not row["prompt"].strip() for row in prompts)):
+                        raise StoryError(f"Agent hình trả sai công việc ở {batch[0]['scene_id']}.")
+
+                art = prompts_from_script(request) if local_prompts else self.runner.run(
+                    "art", batch[0]["scene_id"], request, check=check_art)
+                check_art(art)
+                shot_prompts = {entry["scene_id"]: entry["prompt"].strip() for entry in art["shots"]}
+                ref_prompts = {entry["character_id"]: entry["prompt"].strip() for entry in art["references"]}
+                for key in new_keys:
+                    tag = f"ref-{key}"
+                    if tag in extra_jobs:
+                        jobs.append(dict(extra_jobs[tag]))
+                    else:
+                        jobs.append(self.new_job(tag, "reference", references[key]["name"], ref_prompts[key], [], key))
+                prepared_refs.update(new_keys)
+                for scene in batch:
+                    tag = scene["scene_id"]
+                    needed = list(dict.fromkeys(c["character_id"] for c in scene["cast"]))
+                    job = self.new_job(tag, "shot", scene["title"], shot_prompts[tag], needed)
+                    job["group"] = by_shot[tag]
+                    jobs.append(job)
+
+            if previous_plan:
+                old_jobs = {job["id"]: job for job in previous_plan["jobs"]}
+                for job in jobs:
+                    old = old_jobs.get(job["id"])
+                    if old and old["references"] == job["references"] and all(
+                        previous_plan["references"].get(key, {}).get("file") == references[key]["file"]
+                        for key in job["references"]
+                    ):
+                        if same_script and same_style and old.get("custom_prompt"):
+                            job.update(prompt=old["prompt"], custom_prompt=True)
+                        approval = old["approved"] and same_style and old["prompt"] == job["prompt"]
+                        if approval or same_script:
+                            job.update(file=old["file"], origin=old["origin"], approved=approval)
+                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration") if key in old})
+            extra_jobs = {tag: job for tag, job in extra_jobs.items() if job["character_id"] not in references}
+            if extra_jobs:
+                plan["extra_reference_jobs"] = extra_jobs
+            write_json(plan_path, plan)
+            return plan
+
+    @staticmethod
+    def acting(scene):
+        cast = {person["name"] for person in scene["cast"]}
+        cues = [
+            f"{line['speaker']} ({EMOTIONS[line['emotion']][0].lower()})"
+            for line in scene["lines"]
+            if line.get("kind") == "thoai" and line.get("emotion") in EMOTIONS
+            and line["speaker"] in cast
+        ]
+        return ", ".join(dict.fromkeys(cues))[:480]
+
+    def edit_scene_group(self, tag: str, revision: str, variant: str, staging: str, split_at: str = "") -> str:
+        if not staging:
+            raise StoryError("Nhập cách bố trí hoặc nhịp mở cảnh.")
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            groups = plan.get("scene_groups", {})
+            group = groups.get(tag)
+            if not group or scene_art.group_revision(plan, group) != revision:
+                raise StoryError("Cụm cảnh vừa thay đổi. Nạp lại trước khi lưu.")
+            if split_at:
+                if split_at not in group["shots"][1:]:
+                    raise StoryError("Chọn khung sau khung mở cảnh để tách.")
+                index = group["shots"].index(split_at)
+                remaining = group["shots"][index:]
+                group.update(shots=group["shots"][:index], edited=True)
+                tag = "canh-" + split_at
+                opening = next(scene for scene in plan["scenes"] if scene["scene_id"] == split_at)
+                group = {**group, "id": tag, "shots": remaining, "staging": scene_art.opening_staging(opening)}
+                groups[tag] = group
+                for item in plan["jobs"]:
+                    if item["id"] in remaining:
+                        item["group"] = tag
+            else:
+                if group["variant"] == variant and group["staging"] == staging:
+                    return tag
+                group.update(variant=variant, staging=staging, edited=True)
+            scene_art.bind_background(self, plan, group, scene_art.background_library(self))
+            write_json(self.path / "image-jobs.json", plan)
+        return tag
+
+    def add_reference_job(self, name: str, prompt: str) -> str:
+        name, prompt = name.strip(), prompt.strip()
+        if not name or not prompt:
+            raise StoryError("Nhập tên và chỉ dẫn tạo hình nhân vật.")
+        key = character_key(name)
+        tag = f"ref-{key}"
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            extra_jobs = plan.setdefault("extra_reference_jobs", {})
+            if key in plan["references"] or tag in extra_jobs:
+                raise StoryError(f"Nhân vật {name} đã có mẫu trong chương.")
+            job = self.new_job(tag, "reference", name, prompt, [], key)
+            existing = self.store.references(self.story_id).get(key)
+            if existing and self.store.asset(existing["file"]).is_file():
+                job.update(file=existing["file"], origin=existing["origin"], approved=True)
+            extra_jobs[tag] = job
+            write_json(self.path / "image-jobs.json", plan)
+        return tag
+
+    @staticmethod
+    def image_plan_hash(plan: dict) -> str:
+        # Extra character samples do not affect the frames or handoff for this chapter.
+        fields = {key: value for key, value in plan.items() if key != "extra_reference_jobs"}
+        if "background_jobs" in fields:
+            fields["background_jobs"] = {tag: fields["background_jobs"][tag]
+                                         for tag in ChapterRun.active_background_ids(plan)}
+        return digest(json_text(fields))
+
+    @staticmethod
+    def new_job(tag, kind, title, prompt, references, character_id="") -> dict:
+        return {
+            "id": tag, "kind": kind, "title": title, "prompt": prompt, "references": references,
+            "character_id": character_id, "file": "", "origin": "", "approved": False,
+        }
+
+    def plan_style(self, plan: dict) -> str:
+        baseline = self.story.get("style_baseline")
+        return plan.get("style", self.story["style"] if baseline is None else baseline)
+
+    def plan(self) -> dict:
+        path = self.path / "image-jobs.json"
+        if not path.exists():
+            raise StoryError("Hãy chuẩn bị công việc hình ảnh trước.")
+        plan = read_json(path)
+        if plan["script_hash"] != self.approved()["script_hash"]:
+            raise StoryError("Kịch bản vừa được duyệt lại. Hãy chuẩn bị hình cho bản mới.")
+        if self.plan_style(plan) != self.story["style"]:
+            raise StoryError("Phong cách hình ảnh đã thay đổi. Hãy chuẩn bị lại công việc hình.")
+        return plan
+
+    @staticmethod
+    def active_background_ids(plan: dict) -> list[str]:
+        return list(dict.fromkeys(group["background"] for group in plan.get("scene_groups", {}).values()))
+
+    @staticmethod
+    def shot_basis(plan: dict, job: dict) -> str:
+        group = plan["scene_groups"][job["group"]]
+        background = plan["background_jobs"][group["background"]]
+        files = [plan["references"][key]["file"] for key in job["references"]]
+        return digest(json_text([
+            group["id"], group["staging"], background["id"], background["file"], background["version"],
+            background["prompt"], files, job["prompt"],
+        ]))
+
+    def previous_shot(self, plan: dict, job: dict) -> dict | None:
+        if not job.get("group"):
+            return None
+        members = plan["scene_groups"][job["group"]]["shots"]
+        index = members.index(job["id"])
+        if index:
+            earlier = self.job(plan, members[index - 1])
+            if self.job_status(plan, earlier) in {"Chờ duyệt", "Đã duyệt"}:
+                report_file = self.path / "studio" / "image-reviews" / (earlier["id"] + ".json")
+                report = read_json(report_file) if report_file.is_file() else {}
+                flagged = (report.get("issues") and report.get("file") == earlier["file"]
+                           and report.get("image_basis") == earlier["image_basis"])
+                if not flagged:
+                    return earlier
+        return None
+
+    @staticmethod
+    def background_ref(background, role="background") -> dict:
+        name = " · ".join(filter(None, (background["location"], background["variant"])))
+        return {"name": name, "file": background["file"], "version": background["version"], "role": role}
+
+    def background_base(self, plan, job):
+        base = job.get("base") or plan.get("background_jobs", {}).get(job.get("base_id"))
+        if base and base.get("approved", True) and base["file"] and self.store.asset(base["file"]).is_file():
+            return base
+        return None
+
+    def reference_paths(self, plan: dict, job: dict) -> list[Path]:
+        return [self.store.asset(ref["file"]) for ref in self.image_request(plan, job)["references"] if ref["file"]]
+
+    def job_status(self, plan: dict, job: dict) -> str:
+        models = [plan["references"][key]["file"] for key in job["references"]]
+        if any(not file or not self.store.asset(file).is_file() for file in models):
+            return "Chờ mẫu"
+        base_id = job.get("base_id")
+        if (base_id and base_id in self.active_background_ids(plan)
+                and (not job["file"] or job.get("needs_regeneration")) and self.background_base(plan, job) is None):
+            return "Chờ bối cảnh"
+        if job.get("group"):
+            group = plan["scene_groups"][job["group"]]
+            background = plan["background_jobs"][group["background"]]
+            if not background["approved"] or not background["file"] or not self.store.asset(background["file"]).is_file():
+                return "Chờ bối cảnh"
+        if job["file"] and self.store.asset(job["file"]).is_file():
+            if job.get("needs_regeneration") or (
+                job.get("group") and job.get("image_basis") != self.shot_basis(plan, job)
+            ):
+                return "Cần tạo lại"
+            return "Đã duyệt" if job["approved"] else "Chờ duyệt"
+        return "Chờ ảnh"
+
+    @staticmethod
+    def image_jobs(plan: dict) -> list[dict]:
+        return [
+            *(plan["background_jobs"][tag] for tag in ChapterRun.active_background_ids(plan)),
+            *plan["jobs"], *plan.get("extra_reference_jobs", {}).values(),
+        ]
+
+    def image_batch_items(self, plan: dict, kind: str, revisions, status: str, *, excluded=()) -> list[dict]:
+        if kind not in {"reference", "background", "shot"}:
+            raise StoryError("Chọn mẫu nhân vật, bối cảnh hoặc khung truyện.")
+        eligible = {"Chờ ảnh", "Cần tạo lại"} if status == "Chờ ảnh" else {status}
+        items = [item for item in self.image_jobs(plan)
+                 if item["kind"] == kind and item["id"] not in excluded and self.job_status(plan, item) in eligible]
+        expected = {item["id"]: self.image_request(plan, item)["revision"] for item in items}
+        if revisions != expected:
+            raise StoryError("Danh sách ảnh vừa thay đổi. Hãy xem lại trước khi xử lý tất cả.")
+        if not items:
+            raise StoryError("Không có ảnh cần tạo." if status == "Chờ ảnh" else "Không có ảnh đang chờ duyệt.")
+        return items
+
+    @staticmethod
+    def job(plan: dict, job_id: str) -> dict:
+        job = next((job for job in plan["jobs"] if job["id"] == job_id), None)
+        job = job or plan.get("extra_reference_jobs", {}).get(job_id)
+        if job is None and job_id in ChapterRun.active_background_ids(plan):
+            job = plan["background_jobs"][job_id]
+        if job is None:
+            raise StoryError(f"Không tìm thấy công việc {job_id}.")
+        return job
+
+    def image_request(self, plan: dict, job: dict, *, with_previous=True) -> dict:
+        references = [{**plan["references"][key], "role": "character"} for key in job["references"]]
+        style = self.plan_style(plan)
+        details = [f"Mã việc {job['id']} · {job['title']}"]
+        keep, change = "", ""
+        if job["kind"] == "reference":
+            details.append(
+                "Tạo một ảnh mẫu nhân vật nằm ngang. Thể hiện chính diện, góc ba phần tư, góc nghiêng và toàn thân "
+                "với cùng khuôn mặt, tỷ lệ cơ thể, ngoại trang và đạo cụ. Nền đơn giản, ánh sáng rõ."
+            )
+        elif job["kind"] == "background":
+            details.append("Tạo một ảnh toàn cảnh thiết lập không gian ngang 16:9, nền rõ từng lớp. "
+                           "Lưu ảnh này làm mẫu bối cảnh để giữ vị trí các dấu mốc khi đổi góc máy.")
+            if base := self.background_base(plan, job):
+                references.append(self.background_ref(base, "base"))
+        else:
+            details.append("Tạo một khung tranh ngang 16:9 với bố cục hoàn chỉnh, dùng được làm một cảnh trong video.")
+        if style and style not in job["prompt"]:
+            details.append("Phong cách hình ảnh của bộ\n" + style)
+        details.append("Chỉ dẫn hình ảnh\n" + job["prompt"])
+        if job["kind"] == "shot":
+            scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), None)
+            if scene:
+                details.append(f"Bối cảnh {scene['location']}.")
+                cast = [
+                    " · ".join(filter(None, (
+                        person["name"],
+                        f"Ngoại trang {person['outfit']}" if person.get("outfit") else "",
+                        f"Đạo cụ {person['props']}" if person.get("props") else "",
+                    )))
+                    for person in scene["cast"]
+                ]
+                if cast:
+                    details.append("Vai trong khung\n" + "\n".join(cast))
+                mode = scene.get("narrative_mode")
+                if mode in NARRATIVE_MODES:
+                    details.append("Lớp kể của hình " + NARRATIVE_MODES[mode].lower() +
+                                   ". Thể hiện bằng bố cục và ánh sáng theo phong cách của bộ.")
+                narration = " ".join(line["text"] for line in scene.get("lines", [])[:3])
+                if narration:
+                    details.append("Lời đọc quanh khung để đối chiếu ngữ cảnh\n" + narration[:520])
+                    details.append("Vẽ khoảnh khắc trong mô tả khung. Các sự kiện và vai chỉ được nhắc đến giữ ở ngoài khung.")
+                if job.get("group"):
+                    group = plan["scene_groups"][job["group"]]
+                    background = plan["background_jobs"][group["background"]]
+                    keep = "\n".join(filter(None, (
+                        f"Giữ mặt bằng và dấu mốc của ảnh chuẩn {background['title']}. "
+                        "Đổi góc nhìn theo cỡ cảnh, giữ trục nhân vật và hướng nhìn trừ khi kịch bản đổi vị trí.",
+                        group["staging"], scene_art.mode_note(group),
+                    )))
+                    acting = self.acting(scene)
+                    change = scene["shot"] + (f"\nSắc thái thoại để tham khảo {acting}. "
+                                              "Ưu tiên diễn biến được mô tả trong khung." if acting else "")
+                    details.extend(["Chi tiết cần giữ\n" + keep, "Thay đổi ở khung này\n" + change])
+                    if background["approved"] and self.store.asset(background["file"]).is_file():
+                        references.append(self.background_ref(background))
+                    earlier = self.previous_shot(plan, job) if with_previous else None
+                    if earlier:
+                        references.append({"name": earlier["id"] + " · " + earlier["title"],
+                                           "file": earlier["file"], "version": 0, "role": "previous"})
+        if references:
+            roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh",
+                     "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh"}
+            names = []
+            for ref in references:
+                version = f" · v{ref['version']}" if ref["version"] else ""
+                file = Path(ref["file"]).name if ref["file"] else "chờ duyệt ảnh mẫu"
+                names.append(f"{file} · {roles[ref['role']]} · {ref['name']}{version}")
+            details.append("Vai trò của ảnh tham chiếu\n" + "\n".join(names))
+            if job["references"]:
+                details.append("Giữ khuôn mặt, độ tuổi, tỷ lệ và nét riêng của từng vai từ ảnh mẫu. "
+                               "Theo ngoại trang và đạo cụ ghi cho cảnh.")
+            if any(ref["role"] == "previous" for ref in references):
+                details.append("Dùng khung trước để nối cử chỉ, ánh mắt và biểu cảm của vai còn trong khung. "
+                               "Bám hành động và góc máy của khung này.")
+        if job.get("group") or job["kind"] == "background":
+            details.append("Ưu tiên ảnh gốc độ phân giải cao, rõ mặt và chi tiết chính, ít nhiễu và không nhòe ngoài chủ ý.")
+        details.append("Xuất một ảnh PNG, JPEG hoặc WebP. Bỏ chữ, nhãn thời điểm, logo, watermark và bong bóng thoại.")
+        prompt = "\n\n".join(details)
+        revision = digest(json_text([plan["script_hash"], prompt, references, job["file"], job["approved"],
+                                     job.get("image_basis"), job.get("needs_regeneration")]))
+        return {"prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change}
+
+    def export_job(self, job_id: str) -> Path:
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            job = self.job(plan, job_id)
+            if self.job_status(plan, job) in {"Chờ mẫu", "Chờ bối cảnh"}:
+                raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi xuất bộ tệp của khung.")
+            request = self.image_request(plan, job)
+            references = request["references"]
+            manifest = {
+                "story_id": self.story_id, "chapter": self.number,
+                "job_id": job_id, "title": job["title"], "prompt": request["prompt"],
+                "provider": "gemini-apps", "suggested_image_name": f"{job_id}.png",
+                "references": [{"name": ref["name"], "version": ref["version"], "role": ref["role"],
+                                "file": Path(ref["file"]).name} for ref in references if ref["file"]],
+            }
+            key = digest(json_text(manifest))[:12]
+            folder = self.path / "gemini" / job_id / key
+            for reference in (item for item in references if item["file"]):
+                source = self.store.asset(reference["file"])
+                target = folder / source.name
+                if not target.exists():
+                    write_bytes(target, source.read_bytes())
+            write_bytes(folder / "prompt.txt", (request["prompt"] + "\n").encode("utf-8"))
+            write_json(folder / "job.json", manifest)
+            return folder
+
+    def edit_image_prompt(self, job_id: str, prompt: str, *, expected_revision="") -> None:
+        if not prompt.strip():
+            raise StoryError("Prompt ảnh cần có nội dung.")
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            job = self.job(plan, job_id)
+            if expected_revision and self.image_request(plan, job)["revision"] != expected_revision:
+                raise StoryError("Công việc ảnh vừa thay đổi. Nạp lại trước khi sửa.")
+            if job["prompt"] != prompt.strip():
+                job.update(prompt=prompt.strip(), approved=False, custom_prompt=True)
+                if job["kind"] == "background" and job["file"]:
+                    job["needs_regeneration"] = True
+                write_json(self.path / "image-jobs.json", plan)
+
+    def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "") -> Path:
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            job = self.job(plan, job_id)
+            if self.job_status(plan, job) in {"Chờ mẫu", "Chờ bối cảnh"}:
+                raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi nhập khung.")
+            if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision or
+                                      digest(json_text(self.script())) != plan["script_hash"]):
+                raise StoryError("Cảnh, prompt hoặc ảnh mẫu vừa thay đổi. Nạp lại để chọn đúng bản ảnh.")
+            try:
+                with Image.open(file) as image:
+                    format_name = image.format
+                    image.load()
+                    size = image.size
+                    if image.getexif().get(274) in (5, 6, 7, 8):
+                        size = size[::-1]
+            except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+                raise StoryError(f"Không mở được ảnh {file}.") from exc
+            ext = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}.get(format_name)
+            if ext is None:
+                raise StoryError("Hỗ trợ ảnh PNG, JPEG và WebP.")
+            data = file.read_bytes()
+            target = self.path / "assets" / f"{job_id}-{digest(data)[:12]}.{ext}"
+            relative = self.store.relative(target)
+            if not target.exists():
+                write_bytes(target, data)
+            if job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
+                job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False)
+                job.pop("needs_regeneration", None)
+                if job.get("group"):
+                    job.update(image_basis=self.shot_basis(plan, job), size=list(size))
+                elif job.get("base_id") and (base := self.background_base(plan, job)):
+                    job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}
+                if job["kind"] == "reference":
+                    key = job["character_id"]
+                    if key in plan["references"]:
+                        plan["references"][key]["file"] = ""
+                        for shot in plan["jobs"]:
+                            if key in shot["references"]:
+                                shot["approved"] = False
+            write_json(self.path / "image-jobs.json", plan)
+            return target
+
+    def approve_image(self, job_id: str, *, expected_revision="") -> None:
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            job = self.job(plan, job_id)
+            if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision
+                                      or plan["script_hash"] != digest(json_text(self.script()))):
+                raise StoryError("Công việc ảnh vừa thay đổi. Xem lại ảnh hiện tại trước khi duyệt.")
+            status = self.job_status(plan, job)
+            if status not in {"Chờ duyệt", "Đã duyệt"}:
+                raise StoryError(f"Công việc {job_id} đang {status.lower()}.")
+            self._mark_image_approved(plan, job)
+            write_json(self.path / "image-jobs.json", plan)
+
+    def approve_image_batch(self, kind: str, revisions, *, excluded=()) -> int:
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            if plan["script_hash"] != digest(json_text(self.script())):
+                raise StoryError("Kịch bản vừa thay đổi. Duyệt kịch bản trước khi duyệt ảnh.")
+            items = self.image_batch_items(plan, kind, revisions, "Chờ duyệt", excluded=excluded)
+            for item in items:
+                self._mark_image_approved(plan, item)
+            write_json(self.path / "image-jobs.json", plan)
+            return len(items)
+
+    def _mark_image_approved(self, plan: dict, job: dict) -> None:
+        if job["kind"] == "reference":
+            reference = self.store.add_reference(self.story_id, job["title"], job["file"], job["origin"])
+            if job["character_id"] in plan["references"]:
+                plan["references"][job["character_id"]] = reference
+        elif job["kind"] == "background":
+            if not job["approved"]:
+                job["version"] = scene_art.approve_background(self, job, self.plan_style(plan))
+        job["approved"] = True
+
+    def handoff(self, plan: dict, approved: dict | None = None) -> dict:
+        approved = approved if approved is not None else self.approved()
+        continuity = {
+            field: [{"segment_id": part["segment_id"], "text": text}
+                    for part in approved["review"] for text in part[field]]
+            for field in ("events", "open_threads", "revealed")
+        }
+        if "handoff_events" in approved:
+            continuity["events"] = approved["handoff_events"]
+        result = {
+            **continuity,
+            "states": plan["states"],
+            "characters": [ref["name"] for ref in plan["references"].values()],
+            "references": list(plan["references"].values()),
+        }
+        if "scene_groups" in plan:
+            result["backgrounds"] = [
+                {key: plan["background_jobs"][tag][key] for key in ("id", "location", "variant", "file", "version")}
+                for tag in self.active_background_ids(plan)
+            ]
+        return result
+
+    def status(self) -> str:
+        if not (self.path / "approved.json").exists():
+            return "Chờ duyệt kịch bản" if (self.path / "script.json").exists() else "Chưa dựng"
+        plan_path = self.path / "image-jobs.json"
+        if not plan_path.exists():
+            return "Chờ chuẩn bị hình"
+        plan = read_json(plan_path)
+        if plan["script_hash"] != self.approved()["script_hash"]:
+            return "Chờ chuẩn bị hình"
+        if any(self.job_status(plan, item) != "Đã duyệt" for item in self.image_jobs(plan)
+               if item["id"] not in plan.get("extra_reference_jobs", {})):
+            return "Chờ ảnh hoặc duyệt"
+        published_path = self.path / "published.json"
+        if published_path.exists():
+            published = read_json(published_path)
+            audio_path = self.path / "audio.json"
+            audio_hash = digest(json_text(read_json(audio_path))) if audio_path.exists() else ""
+            if (published["plan_hash"] == self.image_plan_hash(plan) and published["audio_hash"] == audio_hash
+                    and self.store.asset(published["video"]).is_file()):
+                return "Đã xuất video"
+        return "Sẵn sàng ráp khi có giọng"

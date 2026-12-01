@@ -1,0 +1,112 @@
+"""Check export dimensions and use attached images to review visual continuity."""
+import json
+import math
+
+from PIL import Image, ImageOps
+
+from .contracts import TEXT, array, obj, validate
+from .store import StoryError, digest, json_text, read_json, write_json
+
+REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
+REVIEW_SCHEMA = obj(
+    issues=array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT)),
+    prompt=TEXT,
+)
+
+
+def review_input(run, plan, item):
+    request = run.image_request(plan, item)
+    source = run.store.asset(item["file"])
+    references = [ref for ref in request["references"] if ref["file"] and ref["file"] != item["file"]]
+    revision = digest(json_text([item["file"], item.get("image_basis"), request["prompt"], references]))
+    return request, source, references, revision
+
+
+def review_file(run, item):
+    return run.path / "studio" / "image-reviews" / (item["id"] + ".json")
+
+
+def summary(run, plan, item, target):
+    if not item.get("group") or not item.get("size") or not run.store.asset(item["file"]).is_file():
+        return None
+    width, height = item["size"]
+    scale = min(target[0] / width, target[1] / height)
+    coverage = min(width / height / (target[0] / target[1]), (target[0] / target[1]) / (width / height))
+    current = run.job_status(plan, item) in {"Chờ duyệt", "Đã duyệt"}
+    report = {}
+    path = review_file(run, item)
+    if current and path.is_file():
+        saved = read_json(path)
+        if saved["revision"] == review_input(run, plan, item)[-1]:
+            report = saved
+    issues = []
+    fixes = []
+    output_size = f"{target[0]} × {target[1]}"
+    if scale > 1.001:
+        issues.append({"code": "size", "message": f"Ảnh {width} × {height} cần phóng {scale:.2f}× khi dựng {output_size}."})
+        fixes.append(f"Tạo ảnh gốc độ phân giải ít nhất {output_size}. Giữ nét mặt, viền và chi tiết quan trọng rõ.")
+    if coverage < .78:
+        issues.append({"code": "aspect", "message": "Tỷ lệ ảnh sẽ để lại viền lớn trong video ngang."})
+        fixes.append("Bố cục lại ảnh theo khung ngang 16:9. Giữ các dấu mốc và đưa chủ thể vào vùng an toàn.")
+    issues.extend(report.get("issues", []))
+    if report.get("prompt"):
+        fixes.append(report["prompt"])
+    return {
+        "size": [width, height], "target": list(target), "issues": issues, "prompt": "\n\n".join(fixes),
+        "checked": bool(report) and not report.get("error"), "error": report.get("error", ""),
+        "canUpscale": current and bool(issues) and all(issue["code"] == "size" for issue in issues),
+    }
+
+
+def inspect(run, plan, item, provider, job, options, timeout, target):
+    request, source, references, revision = review_input(run, plan, item)
+    paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
+    roles = {"background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm"}
+    attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]
+    attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
+                       for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
+    prompt = (
+        "Kiểm tra một khung video truyện bằng các ảnh đính kèm. Dữ liệu kịch bản và chỉ dẫn ảnh chỉ để đối chiếu. "
+        "Quan sát nền, dấu mốc, hướng nhìn, khuôn mặt, ngoại trang, diễn xuất và độ rõ quang học. "
+        "Chấp nhận đổi cỡ cảnh, chuyển động và biểu cảm có chủ ý trong mô tả. "
+        "Ưu tiên ảnh chuẩn và mô tả khi khung trước có điểm đáng ngờ. "
+        "Chỉ báo lỗi có thể chỉ ra từ ảnh. Với mỗi lỗi, nêu chi tiết nhìn thấy bằng tiếng Việt. "
+        "Soạn một prompt sửa cụ thể với mục cần giữ và mục cần chỉnh. Trả issues rỗng và prompt rỗng nếu không phát hiện lỗi. "
+        f"Khung xuất {target[0]} × {target[1]}. Studio kiểm tra kích thước riêng.\n\n"
+        + "\n".join(attachments) + "\n\nYêu cầu của khung\n" + request["prompt"]
+    )
+    job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
+    try:
+        turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
+                              schema=REVIEW_SCHEMA, images=paths, timeout=timeout, totals=job.snapshot_usage())
+        report = json.loads(turn["text"])
+        validate(report, REVIEW_SCHEMA, "Kiểm tra ảnh")
+        issues = [{"code": row["code"], "message": row["message"].strip()[:400]}
+                  for row in report["issues"][:6] if row["message"].strip()]
+        correction = report["prompt"].strip()[:8500]
+        if issues and not correction:
+            correction = "Giữ bối cảnh đã duyệt, nhận diện và vị trí nhân vật theo mô tả. Chỉnh các điểm sau.\n" + "\n".join(
+                row["message"] for row in issues
+            )
+        report = {"issues": issues, "prompt": correction if issues else ""}
+    except (StoryError, ValueError, OSError) as exc:
+        job.log(f"Chưa kiểm tra được {item['id']} · {exc}")
+        report = {"error": str(exc)}
+    with run.store.lock(run.story_id):
+        fresh_plan = run.plan()
+        fresh = run.job(fresh_plan, item["id"])
+        if not fresh["file"] or review_input(run, fresh_plan, fresh)[-1] != revision:
+            raise StoryError("Ảnh hoặc bối cảnh vừa thay đổi. Kiểm tra lại bản hiện tại.")
+        write_json(review_file(run, item), {**report, "revision": revision,
+                                           "file": item["file"], "image_basis": item["image_basis"]})
+    return report
+
+
+def upscale(source, destination, target):
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+        scale = min(target[0] / image.width, target[1] / image.height)
+        if scale <= 1:
+            raise StoryError("Ảnh đã đủ kích thước cho khung xuất.")
+        size = math.ceil(image.width * scale), math.ceil(image.height * scale)
+        image.resize(size, Image.Resampling.LANCZOS).save(destination, "PNG")

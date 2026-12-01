@@ -1,0 +1,959 @@
+"""Studio regressions for resumable flows and draft handoff."""
+from base64 import b64encode
+from io import BytesIO
+import json
+import tempfile
+import time
+import unittest
+import wave
+from pathlib import Path
+from queue import Queue
+from threading import Event
+from types import SimpleNamespace
+from uuid import uuid4
+
+from PIL import Image
+
+from truyen_ai.agents import CodexTimeout
+from truyen_ai.contracts import CONTRACTS
+from truyen_ai.image_review import REVIEW_SCHEMA
+from truyen_ai.media import RATE, ffmpeg, import_audio
+from truyen_ai.store import Store, StoryError, digest, json_text, read_json, write_json
+from truyen_ai.studio import Studio
+from truyen_ai.studio_repairs import REPAIR_SCHEMA
+from truyen_ai.studio_flow import AI_ACTIONS, LEGACY_IMAGE_GATE, default_flow, ordered
+from truyen_ai.studio_state import ChapterState
+from truyen_ai.web_auth import ChatGPTLogin
+
+
+class SampleCodex:
+    def __init__(self):
+        self.requests = []
+        self.review_event = "Mây đợi ở bến."
+
+    def options(self, model, effort):
+        return {"model": model or "fixture-model", "effort": effort or "low"}
+
+    def status(self):
+        return {"state": "signed-out"}
+
+    def turn(self, prompt, options, *, schema=None, emit, **kwargs):
+        self.requests.append((schema, prompt, options))
+        if schema is None:
+            return {"thread": kwargs.get("thread_id") or uuid4().hex, "text": "Phản hồi mẫu.",
+                    "usage": {}, "model": options["model"]}
+        if schema == CONTRACTS["read"]:
+            result = {"events": [], "speakers": [], "uncertainties": []}
+        elif schema == CONTRACTS["write"]:
+            result = {"scenes": [{
+                "title": "Bến sông", "location": "Bến", "timeline": "hien-tai",
+                "narrative_mode": "hien-tai", "shot": "Mây ngồi bên bến.",
+                "cast": [], "lines": [{
+                    "speaker": "Mây", "listener": "", "text": "Tôi đợi ở đây.",
+                    "kind": "ke", "emotion": "tu-nhien", "pause_ms": 200,
+                }],
+            }]}
+        elif schema == CONTRACTS["review"]:
+            result = {"issues": [], "events": [self.review_event], "open_threads": [], "revealed": []}
+        elif schema == REVIEW_SCHEMA:
+            if not kwargs["images"]:
+                raise AssertionError("Visual check must inspect actual images")
+            result = {"issues": [], "prompt": ""}
+        else:
+            raise AssertionError("Unknown model request")
+        emit(usage={"total": {"totalTokens": 16, "inputTokens": 12, "outputTokens": 4}})
+        return {"text": json.dumps(result)}
+
+
+class StudioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.project = Path(__file__).resolve().parents[1]
+        self.data = Path(self.temp.name)
+        self.store = Store(self.project, self.data)
+        self.story = "ben-song"
+        self.store.add_story(self.story, "Bến sông")
+        for number in (1, 2):
+            self.store.add_chapter(self.story, number, f"Chương {number}", "Mây ngồi bên bến sông.")
+        self.provider = SampleCodex()
+        self.config = SimpleNamespace(codex="codex", timeout=10)
+        self.studio = Studio(self.store, self.config, provider=self.provider)
+        self.chapter = self.studio.chapter(self.story, 1)
+
+    def background(self, scope="2", step="", *, next_chapter=False):
+        started = self.studio.start_flow(self.story, 1, {"scope": scope, "step": step, "next": next_chapter})
+        updated = self.wait_job(started)
+        self.assertNotEqual("error", updated["state"], updated["message"])
+        return updated
+
+    def wait_job(self, started):
+        for _ in range(300):
+            updated = self.studio.jobs.get(started["id"])
+            if updated["ended"]:
+                return updated
+            time.sleep(.02)
+        self.fail("Studio job did not finish")
+
+    def view(self):
+        return self.studio.view(self.story, 1)
+
+    def image(self, tag="s001"):
+        return next(job for job in self.view()["images"] if job["id"] == tag)
+
+    def approve_sets(self, source):
+        for job in self.view()["images"]:
+            if job["kind"] == "background" and job["status"] != "Đã duyệt":
+                self.chapter.import_image(job["id"], source, "fixture")
+                self.chapter.approve_image(job["id"])
+
+    def configure(self, step, **values):
+        flow = self.view()["flows"]["2"]
+        node = next(node for node in flow["nodes"] if node["id"] == step)
+        node.update(values)
+        self.studio.set_flow(self.story, "2", flow)
+
+    def finalize_artifacts(self):
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.assertEqual("approve-sets", self.background("1")["step"])
+        source = self.data / "art.png"
+        Image.new("RGB", (160, 90), "#234251").save(source)
+        self.approve_sets(source)
+        self.chapter.import_image("s001", source, "fixture")
+        self.chapter.approve_image("s001")
+        speech = self.data / "voice.wav"
+        with wave.open(str(speech), "wb") as file:
+            file.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            file.writeframes(b"\0" * (RATE // 2))
+        import_audio(self.chapter, "s001-l01", speech)
+
+    def test_flow_resumes_at_review_and_publishes_only_the_current_candidate(self):
+        self.configure("write", description="Giữ câu ngắn", prompt="Thử mô tả bến.", settings={
+            "model": "writing-model", "effort": "medium",
+        })
+        self.configure("voice", settings={"voiceMode": "manual"})
+        first = self.background("1")
+        self.assertEqual(("waiting", "1", "2", "approve-script"),
+                         (first["state"], first["rootScope"], first["scope"], first["step"]))
+        self.assertEqual(48, first["usage"]["totalTokens"])
+        self.assertEqual(first["flowVersions"]["2"], self.view()["flows"]["2"]["version"])
+        _, prompt, model = self.provider.requests[1]
+        self.assertIn("Giữ câu ngắn", prompt)
+        self.assertIn("Thử mô tả bến.", prompt)
+        self.assertEqual({"model": "writing-model", "effort": "medium"}, model)
+
+        self.studio = Studio(Store(self.project, self.data), self.config, provider=self.provider)
+        self.assertEqual("approve-script", self.view()["flowJob"]["step"])
+        self.finalize_artifacts()
+        self.assertEqual("approve-video", self.background("1")["step"])
+        self.assertFalse((self.chapter.path / "published.json").exists())
+        first_candidate = self.view()["candidateRevision"]
+        with self.assertRaisesRegex(StoryError, "Bản xem vừa thay đổi"):
+            self.studio.confirm(self.chapter, "2", "approve-video", revision="outdated")
+        self.studio.confirm(self.chapter, "2", "approve-video", revision=first_candidate)
+
+        published = read_json(self.chapter.path / "published.json")
+        self.provider.review_event = "Mây đợi thuyền qua."
+        self.configure("review", prompt="Cập nhật diễn biến.")
+        self.background(step="review")
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.assertEqual("approve-video", self.background("1")["step"])
+        updated = self.view()
+        self.assertNotEqual(first_candidate, updated["candidateRevision"])
+        self.assertEqual("preview", updated["videos"][0]["state"])
+        self.assertEqual(published, read_json(self.chapter.path / "published.json"))
+        self.studio.confirm(self.chapter, "2", "approve-video", revision=updated["candidateRevision"])
+        self.assertEqual(published["video"], read_json(self.chapter.path / "published.json")["video"])
+        following = self.background("1", next_chapter=True)
+        self.assertEqual(2, following["chapter"])
+        self.assertIn("Mây đợi thuyền qua.", self.provider.requests[-3][1])
+
+    def test_editing_writer_in_legacy_chapter_reopens_reading(self):
+        self.background(step="read")
+        self.background(step="write")
+        self.background(step="review")
+        (self.chapter.path / "reading.json").unlink()
+        (self.chapter.path / "studio" / "steps.json").unlink()
+        self.assertEqual("done", self.view()["steps"]["2"][0]["status"])
+        self.configure("write", prompt="Viết lại lời kể cho đoạn mở.")
+        rows = self.view()["steps"]["2"]
+        self.assertEqual(("ready", "blocked"), (rows[0]["status"], rows[1]["status"]))
+        self.assertEqual("approve-script", self.background()["step"])
+        self.assertTrue((self.chapter.path / "reading.json").is_file())
+
+    def test_saving_script_reopens_review_and_checks_revision(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        before = self.view()
+        script = read_json(self.chapter.path / "script.json")
+        line = script["sections"][0]["scenes"][0]["lines"][0]
+        line["text"] = "Tôi đã chờ từ lúc trời còn tối."
+        revision = before["scriptRevision"]
+
+        self.assertTrue(self.studio.update_script(self.chapter, script, revision))
+        current = self.view()
+        statuses = {node["action"]: node["status"] for node in current["steps"]["2"]}
+        self.assertEqual(("ready", "blocked"), (statuses["review"], statuses["approve-script"]))
+        self.assertFalse(current["approved"])
+        self.assertFalse(self.studio.update_script(self.chapter, script, current["scriptRevision"]))
+        self.assertEqual(before["script"], read_json(
+            self.chapter.path / "versions" / f"script-{revision[:12]}.json"
+        ))
+        with self.assertRaisesRegex(StoryError, "Kịch bản đã thay đổi"):
+            self.studio.update_script(self.chapter, before["script"], revision)
+        self.background(step="review")
+        self.assertIn(line["text"], self.provider.requests[-1][1])
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.assertTrue(self.view()["approved"])
+
+    def test_replacing_source_reopens_reading_and_preserves_published_video(self):
+        self.configure("voice", settings={"voiceMode": "manual"})
+        self.background()
+        self.finalize_artifacts()
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-video")
+        before = self.view()
+        published = read_json(self.chapter.path / "published.json")
+        revision = before["sourceRevision"]
+        source = "Mây sang cầu vào buổi chiều."
+
+        self.assertFalse(self.studio.update_source(self.chapter, before["source"], revision))
+        self.assertTrue(self.studio.update_source(self.chapter, source, revision))
+        current = self.view()
+        self.assertEqual(source + "\n", current["source"])
+        self.assertEqual(("ready", "blocked"), tuple(node["status"] for node in current["steps"]["2"][:2]))
+        self.assertIsNone(current["script"])
+        self.assertIsNone(current["flowJob"])
+        self.assertFalse(current["approved"])
+        self.assertEqual(published, read_json(self.chapter.path / "published.json"))
+        self.assertEqual(before["videos"][0]["video"], current["videos"][0]["video"])
+        old = next((self.chapter.path / "versions").glob(f"source-{revision[:12]}-*"))
+        self.assertEqual(before["source"], (old / "source.txt").read_text(encoding="utf-8"))
+        self.assertEqual(before["script"], read_json(old / "script.json"))
+        self.assertTrue((old / "audio.json").is_file())
+        with self.assertRaisesRegex(StoryError, "Văn bản đã thay đổi"):
+            self.studio.update_source(self.chapter, "Nguồn cũ.", revision)
+        self.background(step="read")
+        self.assertIn(source, self.provider.requests[-1][1])
+
+    def test_edited_legacy_script_survives_rerunning_an_earlier_step(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        (self.chapter.path / "reading.json").unlink()
+        (self.chapter.path / "studio" / "steps.json").unlink()
+        self.configure("read", prompt="Bổ sung bối cảnh của cảnh mở.")
+
+        view = self.view()
+        edited = "Tôi nhìn thuyền từ bên kia bến."
+        script = view["script"]
+        script["sections"][0]["scenes"][0]["lines"][0]["text"] = edited
+        self.assertTrue(self.studio.update_script(self.chapter, script, view["scriptRevision"]))
+        self.provider.requests.clear()
+        self.assertEqual("approve-script", self.background()["step"])
+        self.assertEqual([CONTRACTS["read"], CONTRACTS["review"]],
+                         [request[0] for request in self.provider.requests])
+        self.assertIn(edited, self.provider.requests[-1][1])
+        self.assertEqual(script, self.view()["script"])
+
+        self.background(step="write")
+        self.assertNotEqual(script, self.view()["script"])
+
+    def test_trash_restore_and_reuse_the_original_project_code(self):
+        self.store.add_reference(self.story, "Mây", "stories/ben-song/anh.png", "fixture")
+        original = self.chapter.source()
+        self.studio.trash_project(self.story)
+        self.assertEqual([], self.store.stories())
+        self.assertEqual(original, self.chapter.source())
+        with self.assertRaisesRegex(StoryError, "Chưa có bộ"):
+            self.studio.view(self.story, 1)
+        row = self.store.trashed_stories()[0]
+        self.assertEqual((self.story, 2), (row["id"], row["chapters"]))
+        duplicate = self.store.add_story(self.story, "Bến sông")
+        self.assertEqual("ben-song-2", duplicate)
+        self.store.add_story("ben-phu", "BẾN SÔNG (2)")
+        restored = self.studio.restore_project(self.story, row["deleted_at"])
+        self.assertEqual({"id": self.story, "title": "Bến sông (3)"}, restored)
+        self.assertEqual(original, self.view()["source"])
+
+        self.studio.trash_project(self.story)
+        deleted_at = self.store.trashed_stories()[0]["deleted_at"]
+        with self.assertRaisesRegex(StoryError, "đã thay đổi"):
+            self.studio.purge_project(self.story, row["deleted_at"])
+        self.studio.purge_project(self.story, deleted_at)
+        self.assertFalse(self.chapter.path.exists())
+        self.assertEqual([], self.store.chapters(self.story))
+        self.assertEqual({}, self.store.references(self.story))
+        self.assertEqual(self.story, self.store.add_story(self.story, "Bến sông"))
+        self.assertEqual([], self.store.chapters(self.story))
+        self.assertEqual([], self.store.trashed_stories())
+
+    def test_style_change_reopens_art_but_preserves_the_script(self):
+        self.studio.set_style(self.story, "Tranh mực")
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.assertEqual("approve-sets", self.background()["step"])
+        original = self.view()
+        old_prompt = self.image()["detailedPrompt"]
+        self.assertIn("Tranh mực", old_prompt)
+
+        self.studio.set_style(self.story, "Tranh giấy cắt")
+        updated = self.view()
+        states = {row["id"]: row["status"] for row in updated["steps"]["2"]}
+        self.assertEqual(("done", "done", "done", "ready", "blocked"),
+                         tuple(states[key] for key in ("read", "write", "review", "art", "gemini")))
+        self.assertEqual(original["script"], updated["script"])
+        self.assertTrue(updated["approved"])
+        self.assertEqual("approve-sets", self.background()["step"])
+        self.assertIn("Tranh giấy cắt", self.image()["detailedPrompt"])
+
+    def test_metadata_keeps_completed_steps_and_their_original_models(self):
+        # A blocked step can be configured before any of its inputs exist.
+        self.assertEqual("blocked", self.view()["steps"]["2"][1]["status"])
+        self.configure("write", prompt="Biên tập rõ người nói.", settings={"model": "first-model"})
+        self.background()
+        completed = self.view()["steps"]["2"]
+        first_log = completed[1]["lastRun"]
+        self.assertEqual(["first-model"], first_log["models"])
+        self.assertGreaterEqual(first_log["ended"], first_log["started"])
+        self.assertGreater(first_log["usage"]["inputTokens"], 0)
+
+        self.configure("write", title="Biên kịch mới", note="Nhãn tham khảo", settings={"model": "future-model"})
+        self.studio.set_defaults(self.story, {"model": "other-default", "effort": "medium"})
+        reopened = self.view()["steps"]["2"]
+        self.assertEqual([row["status"] for row in completed], [row["status"] for row in reopened])
+        self.assertEqual(first_log, reopened[1]["lastRun"])
+        self.assertEqual("future-model", reopened[1]["settings"]["model"])
+
+        self.configure("write", prompt="Thêm lời bình về con thuyền.")
+        updated = self.view()["steps"]["2"]
+        self.assertEqual(("done", "ready", "blocked"), tuple(row["status"] for row in updated[:3]))
+        self.assertEqual(first_log, updated[1]["lastRun"])
+
+    def test_configuration_saved_during_reading_applies_to_the_next_step(self):
+        original = self.provider.turn
+        entered, release = Event(), Event()
+
+        def pause_reading(prompt, options, *, schema=None, **kwargs):
+            if schema == CONTRACTS["read"]:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("Reading was not released")
+            return original(prompt, options, schema=schema, **kwargs)
+
+        self.provider.turn = pause_reading
+        started = self.studio.start_flow(self.story, 1, {"scope": "2"})
+        try:
+            self.assertTrue(entered.wait(4))
+            with self.assertRaisesRegex(StoryError, "đang chạy"):
+                self.studio.trash_project(self.story)
+            self.configure("write", prompt="Dùng chỉ dẫn vừa được lưu.")
+        finally:
+            release.set()
+        self.assertEqual("waiting", self.wait_job(started)["state"])
+        written = next(prompt for schema, prompt, _ in self.provider.requests if schema == CONTRACTS["write"])
+        self.assertIn("Dùng chỉ dẫn vừa được lưu.", written)
+
+    def test_separate_chats_preserve_context_and_delete_the_selected_history(self):
+        chats_dir = self.chapter.path / "studio"
+        write_json(chats_dir / "chat.json", {"thread": "old-codex-thread", "messages": [], "totals": {}})
+        self.assertEqual("legacy", self.view()["chatId"])
+        first = self.studio.create_chat(self.chapter)["id"]
+        other = self.studio.create_chat(self.chapter)["id"]
+        begin = self.studio.start_chat
+        first_job = self.wait_job(begin(self.chapter, {"chatId": first, "message": "Phân tích đoạn mở."}))
+        self.assertEqual("done", first_job["state"])
+        thread = read_json(chats_dir / "chats" / f"{first}.json")["thread"]
+        self.assertEqual("done", self.wait_job(begin(self.chapter, {"chatId": first, "message": "Nói rõ hơn."}))["state"])
+        self.assertEqual(thread, read_json(chats_dir / "chats" / f"{first}.json")["thread"])
+        self.assertEqual("done", self.wait_job(begin(self.chapter, {"chatId": other, "message": "Xem lời thoại."}))["state"])
+        self.assertNotEqual(thread, read_json(chats_dir / "chats" / f"{other}.json")["thread"])
+        self.assertEqual("Phân tích đoạn mở.", self.studio.view(self.story, 1, first)["chat"][0]["text"])
+        self.studio.delete_chat(self.chapter, first)
+        self.assertEqual({other, "legacy"}, {row["id"] for row in self.view()["chats"]})
+        self.assertFalse((chats_dir / "chats" / f"{first}.json").exists())
+        self.assertEqual("Xem lời thoại.", self.studio.view(self.story, 1, other)["chat"][0]["text"])
+
+    def test_codex_retries_only_a_confirmed_timeout_and_keeps_the_step_log(self):
+        original = self.provider.turn
+        attempts = []
+
+        def once(prompt, options, **kwargs):
+            attempts.append(options)
+            if len(attempts) == 1:
+                raise CodexTimeout("Codex hết thời gian chờ.")
+            return original(prompt, options, **kwargs)
+
+        self.provider.turn = once
+        completed = self.background(step="read")
+        self.assertEqual(2, len(attempts))
+        report = self.view()["steps"]["2"][0]["lastRun"]
+        self.assertEqual(completed["id"], report["job"])
+        self.assertTrue(any("Tự động thử lại" in entry["text"] for entry in report["logs"]))
+
+        def other_error(*args, **kwargs):
+            attempts.append(kwargs)
+            raise StoryError("Hạn mức Codex đã hết.")
+
+        self.provider.turn = other_error
+        self.configure("read", prompt="Phân biệt người kể và người nói.")
+        failed = self.wait_job(self.studio.start_flow(self.story, 1, {"scope": "2", "step": "read"}))
+        self.assertEqual("error", failed["state"])
+        self.assertEqual(3, len(attempts))
+        self.assertEqual("Hạn mức Codex đã hết.", self.view()["steps"]["2"][0]["lastRun"]["message"])
+
+    def test_older_step_records_are_preserved_across_model_changes(self):
+        self.background()
+        path = self.chapter.path / "studio" / "steps.json"
+        records = read_json(path)
+        revisions = {}
+        for step in ordered(self.view()["flows"]["2"]["nodes"]):
+            old_mark = digest(json_text({
+                "node": step, "after": [revisions[key] for key in step["after"]],
+                "defaults": {"model": "older-model"} if step["action"] in AI_ACTIONS and step["id"] != "art" else {},
+            }))[:16]
+            record = records.get("2:" + step["id"])
+            if record:
+                record.pop("format")
+                record["mark"] = old_mark
+            revisions[step["id"]] = digest(json_text([old_mark, record["job"] if record else None]))[:16]
+        write_json(path, records)
+        write_json(self.store.story_dir(self.story) / "studio" / "settings.json", {"model": "older-model"})
+        self.assertEqual(["done"] * 3, [row["status"] for row in self.view()["steps"]["2"][:3]])
+        self.studio.set_defaults(self.story, {"model": "newer-model"})
+        self.assertEqual(["done"] * 3, [row["status"] for row in self.view()["steps"]["2"][:3]])
+
+    def test_app_server_timeout_is_retryable_when_codex_confirms_interrupt(self):
+        notifications = Queue()
+        provider = ChatGPTLogin("unused")
+        calls = []
+
+        def request(method, params, **kwargs):
+            calls.append(method)
+            if method == "turn/start":
+                return {"turn": {"id": "turn-test"}}
+            notifications.put({"method": "turn/completed", "params": {
+                "turn": {"id": "turn-test", "status": "interrupted"},
+            }})
+            return {}
+
+        provider._request = request
+        with self.assertRaises(CodexTimeout):
+            provider._run_turn(notifications, "thread-test", "Nội dung", {}, None, lambda **kwargs: None, 0)
+        self.assertEqual(["turn/start", "turn/interrupt"], calls)
+
+    def test_script_approval_with_errors_requires_the_review_that_was_seen(self):
+        self.background()
+        path = self.chapter.path / "review.json"
+        review = read_json(path)
+        issue = {"scene": 1, "severity": "error", "message": "Cần sửa lời của nhân vật."}
+        review["sections"][0]["issues"] = [issue]
+        write_json(path, review)
+        shown = self.view()
+        approve = self.studio.confirm
+        with self.assertRaisesRegex(StoryError, "Còn 1 lỗi"):
+            approve(self.chapter, "2", "approve-script", review_revision=shown["reviewRevision"])
+        with self.assertRaisesRegex(StoryError, "Mở báo cáo hiện tại"):
+            approve(self.chapter, "2", "approve-script", accept_errors=True)
+        self.assertFalse(self.view()["approved"])
+
+        issue["message"] = "Cần sửa lời của người kể."
+        write_json(path, review)
+        with self.assertRaisesRegex(StoryError, "Báo cáo kiểm định vừa thay đổi"):
+            approve(self.chapter, "2", "approve-script", review_revision=shown["reviewRevision"], accept_errors=True)
+        self.assertFalse(self.view()["approved"])
+
+        approve(self.chapter, "2", "approve-script", review_revision=self.view()["reviewRevision"], accept_errors=True)
+        current = self.view()
+        self.assertTrue(current["approved"])
+        steps = {row["id"]: row for row in current["steps"]["2"]}
+        self.assertEqual("ready", steps["art"]["status"])
+        self.assertIn("chấp nhận 1 lỗi", steps["approve-script"]["lastRun"]["message"])
+
+    def test_script_repairs_select_scenes_and_keep_the_users_edited_text(self):
+        self.background()
+        path = self.chapter.path / "review.json"
+        report = read_json(path)
+        report["sections"][0]["issues"] = [
+            {"scene": 1, "severity": "error", "message": "Cần làm rõ người kể."},
+            {"scene": 1, "severity": "warning", "message": "Xem lại nhịp đọc."},
+        ]
+        write_json(path, report)
+        shown = self.view()
+        review_revision = shown["reviewRevision"]
+        original = shown["script"]
+        calls = []
+
+        def suggest(prompt, options, *, schema, **kwargs):
+            self.assertEqual(REPAIR_SCHEMA, schema)
+            self.assertIn("Cần làm rõ người kể.", prompt)
+            self.assertNotIn("Xem lại nhịp đọc.", prompt)
+            calls.append(1)
+            scene = json.loads(json.dumps(original["sections"][0]["scenes"][0]))
+            scene["lines"][0]["text"] = "Tôi vẫn đợi thuyền."
+            return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Làm rõ lời kể.", "revised": scene}]}),
+                    "model": options["model"]}
+
+        self.provider.turn = suggest
+        task = self.studio.start_script_repairs(self.chapter, review_revision)
+        self.assertEqual("done", self.wait_job(task)["state"])
+        state = self.view()
+        self.assertEqual(original, state["script"])
+        self.assertFalse(state["approved"])
+        self.assertEqual([1], calls)
+        self.assertIsNone(self.studio.start_script_repairs(self.chapter, review_revision))
+        proposal = state["scriptRepairs"]["suggestions"]["d001:1"]["revised"]
+        proposal["lines"][0]["text"] = "Tôi đợi chuyến đò qua bến."
+        with self.assertRaisesRegex(StoryError, "mỗi cảnh"):
+            self.studio.apply_script_repairs(self.chapter, review_revision, [{"id": "d001:2", "revised": proposal}])
+        with self.assertRaisesRegex(StoryError, "Báo cáo kiểm định vừa thay đổi"):
+            self.studio.apply_script_repairs(self.chapter, "other-revision", [{"id": "d001:1", "revised": proposal}])
+
+        self.studio.apply_script_repairs(self.chapter, review_revision, [{"id": "d001:1", "revised": proposal}])
+        updated = self.view()
+        self.assertEqual(proposal, updated["script"]["sections"][0]["scenes"][0])
+        self.assertFalse(updated["approved"])
+        self.assertIsNone(updated["scriptRepairs"])
+        steps = {row["action"]: row["status"] for row in updated["steps"]["2"]}
+        self.assertEqual(("done", "ready", "blocked"), (steps["write"], steps["review"], steps["approve-script"]))
+        archived = self.chapter.path / "versions" / f"script-{shown['scriptRevision'][:12]}.json"
+        self.assertEqual(original, read_json(archived))
+
+    def test_script_repairs_resume_a_missing_scene_and_save_its_explanation(self):
+        self.background()
+        view = self.view()
+        script = view["script"]
+        scenes = script["sections"][0]["scenes"]
+        other = json.loads(json.dumps(scenes[0]))
+        other["title"] = "Sang bến"
+        scenes.append(other)
+        self.studio.update_script(self.chapter, script, view["scriptRevision"])
+        self.background(step="review")
+
+        report_path = self.chapter.path / "review.json"
+        report = read_json(report_path)
+        report["sections"][0]["issues"] = [
+            {"scene": number, "severity": "error", "message": "Xem lại lời kể."} for number in (1, 2)
+        ]
+        write_json(report_path, report)
+        revision = self.view()["reviewRevision"]
+        first = json.loads(json.dumps(scenes[0]))
+        first["lines"][0]["text"] = "Tôi vẫn đợi ở bến."
+        cache = self.chapter.path / "studio" / "repairs" / f"{revision}.json"
+        write_json(cache, {"suggestions": {"d001:1": {"reason": "Làm rõ điểm chờ.", "revised": first}},
+                           "completed": ["d001"], "complete": True})
+        self.assertFalse(self.view()["scriptRepairs"]["complete"])
+
+        def suggest(prompt, options, *, schema, **kwargs):
+            payload = json.loads(prompt.split("\n\n", 1)[1])
+            self.assertEqual([2], payload["allowed_scenes"])
+            return {"text": json.dumps({"fixes": [{"scene": 2, "reason": "Lời kể phù hợp với nguồn.", "revised": None}]}),
+                    "model": options["model"]}
+
+        self.provider.turn = suggest
+        task = self.studio.start_script_repairs(self.chapter, revision)
+        self.assertEqual("done", self.wait_job(task)["state"])
+        results = self.view()["scriptRepairs"]
+        self.assertTrue(results["complete"])
+        self.assertEqual({"d001:2": "Lời kể phù hợp với nguồn."}, results["notes"])
+        self.assertEqual(first, results["suggestions"]["d001:1"]["revised"])
+        self.assertIsNone(self.studio.start_script_repairs(self.chapter, revision))
+
+    def test_manual_script_approval_skips_review_and_continues_to_images(self):
+        self.background(step="read")
+        self.background(step="write")
+        reading_path = self.chapter.path / "reading.json"
+        reading = read_json(reading_path)
+        reading["sections"][0]["facts"]["events"] = [
+            {"actor": "Mây", "action": "đợi", "target": "thuyền", "when": "ở bến"}
+        ]
+        write_json(reading_path, reading)
+
+        view = self.view()
+        self.assertTrue(view["canApproveManually"])
+        self.assertEqual("", view["reviewRevision"])
+        with self.assertRaisesRegex(StoryError, "Kịch bản vừa thay đổi"):
+            self.studio.approve_script_manually(self.chapter, "stale-revision")
+        self.assertFalse(self.view()["approved"])
+
+        self.studio.approve_script_manually(self.chapter, view["scriptRevision"])
+        self.studio = Studio(self.store, self.config, provider=self.provider)
+        approved = self.view()
+        steps = {row["action"]: row for row in approved["steps"]["2"]}
+        self.assertTrue(approved["approved"])
+        self.assertTrue(approved["manualApproval"])
+        self.assertFalse(approved["canApproveManually"])
+        self.assertEqual("done", steps["review"]["status"])
+        self.assertTrue(steps["review"]["skipped"])
+        self.assertEqual("skipped", steps["review"]["lastRun"]["state"])
+        self.assertEqual("done", steps["approve-script"]["status"])
+        self.assertEqual("ready", steps["art"]["status"])
+        self.assertFalse((self.chapter.path / "review.json").is_file())
+        self.assertEqual("approve-sets", self.background("1")["step"])
+        self.assertEqual([CONTRACTS["read"], CONTRACTS["write"]], [item[0] for item in self.provider.requests])
+        plan = self.chapter.plan()
+        self.assertEqual(
+            [{"segment_id": "d001", "text": "Mây đợi thuyền ở bến"}],
+            self.chapter.handoff(plan)["events"],
+        )
+
+        script = approved["script"]
+        script["sections"][0]["scenes"][0]["lines"][0]["text"] = "Tôi đợi thêm một lúc."
+        self.studio.update_script(self.chapter, script, approved["scriptRevision"])
+        changed = self.view()
+        steps = {row["action"]: row for row in changed["steps"]["2"]}
+        self.assertFalse(changed["approved"])
+        self.assertTrue(changed["canApproveManually"])
+        self.assertEqual("ready", steps["review"]["status"])
+        self.assertFalse(steps["review"]["skipped"])
+        self.assertEqual("blocked", steps["art"]["status"])
+
+    def test_manual_script_approval_keeps_the_report_from_a_completed_review(self):
+        self.background()
+        prior = self.view()
+        self.studio.approve_script_manually(self.chapter, prior["scriptRevision"])
+        current = self.view()
+        self.assertTrue(current["manualApproval"])
+        self.assertEqual(prior["reviewRevision"], current["reviewRevision"])
+        self.assertEqual(prior["review"]["sections"], self.chapter.approved()["review"])
+        review = next(row for row in current["steps"]["2"] if row["action"] == "review")
+        self.assertFalse(review["skipped"])
+        self.assertEqual("done", review["lastRun"]["state"])
+
+    def test_extra_character_sample_keeps_current_frames_and_is_reused_on_approval(self):
+        self.background()
+        self.finalize_artifacts()
+        before = self.chapter.plan()
+        tag = self.chapter.add_reference_job("Mây", "Tạo hình Mây khi đang đi đường.")
+        draft = next(job for job in self.view()["images"] if job["id"] == tag)
+        self.assertTrue(draft["extraReference"])
+        self.assertEqual("Chờ ảnh", draft["status"])
+        self.assertTrue(ChapterState(self.chapter).images_ok)
+
+        with self.assertRaisesRegex(StoryError, "đã có mẫu"):
+            self.chapter.add_reference_job(" mây ", "Mẫu trùng tên.")
+        self.chapter.import_image(tag, self.data / "art.png", "fixture", expected_revision=draft["imageRevision"])
+        self.assertEqual("Chờ duyệt", self.chapter.job_status(self.chapter.plan(), self.chapter.job(self.chapter.plan(), tag)))
+        self.chapter.approve_image(tag)
+        after = self.chapter.plan()
+        self.assertEqual(self.chapter.image_plan_hash(before), self.chapter.image_plan_hash(after))
+        self.assertEqual(self.chapter.handoff(before), self.chapter.handoff(after))
+        self.assertTrue(ChapterState(self.chapter).images_ok)
+        self.assertIn("Mây", [item["name"] for item in self.view()["references"]])
+
+        revised = self.chapter.script()
+        revised["sections"][0]["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "", "props": ""}]
+        self.studio.update_script(self.chapter, revised, self.view()["scriptRevision"])
+        self.studio.approve_script_manually(self.chapter, self.view()["scriptRevision"])
+        self.background(step="art")
+        latest = self.view()
+        self.assertEqual(["Mây"], [row["name"] for row in latest["chapterReferences"]])
+        self.assertEqual(["Mây"], [row["name"] for row in self.image()["referenceImages"] if row["role"] == "character"])
+
+    def test_codex_image_goes_to_the_selected_job_and_checks_its_revision(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        background = self.data / "background.png"
+        Image.new("RGB", (160, 90), "#c28453").save(background)
+        self.approve_sets(background)
+        image = self.image()
+        self.assertIn("16:9", image["detailedPrompt"])
+        self.assertIn(image["prompt"], image["detailedPrompt"])
+        picture = BytesIO()
+        Image.new("RGB", (160, 90), "#c5976f").save(picture, format="PNG")
+        started, release = Event(), Event()
+
+        def generate(prompt, options, references, **kwargs):
+            self.assertEqual(image["detailedPrompt"], prompt)
+            self.assertEqual([self.store.asset(image["referenceImages"][0]["file"])], references)
+            started.set()
+            self.assertTrue(release.wait(4))
+            return {"image": picture.getvalue(), "model": "fixture-model"}
+
+        self.provider.generate_image = generate
+        job = self.studio.start_image(self.chapter, image["id"], image["imageRevision"])
+        try:
+            self.assertTrue(started.wait(4))
+            self.chapter.edit_image_prompt(image["id"], "Khung tranh đổi ánh sáng.")
+        finally:
+            release.set()
+        self.assertEqual("error", self.wait_job(job)["state"])
+        self.assertEqual("", self.image()["image"])
+
+        current = self.image()
+        self.provider.generate_image = lambda *args, **kwargs: {"image": picture.getvalue(), "model": "fixture-model"}
+        job = self.studio.start_image(self.chapter, current["id"], current["imageRevision"])
+        self.assertEqual("done", self.wait_job(job)["state"])
+        current = self.image()
+        self.assertEqual(("Chờ duyệt", "codex-imagegen"), (current["status"], current["origin"]))
+        self.assertNotEqual("", current["image"])
+        self.chapter.approve_image(current["id"])
+        self.assertEqual("Đã duyệt", self.image()["status"])
+
+    def test_codex_image_transport_uses_the_attachment_and_accepts_an_image_only_turn(self):
+        codex = ChatGPTLogin("unused", self.data)
+        codex._start = lambda: None
+        reference = self.data / "reference.png"
+        Image.new("RGB", (32, 24), "#255c5d").save(reference)
+        blob = reference.read_bytes()
+        observed = [{"sha256": digest(blob), "path": str(reference)}]
+
+        def send(method, params, **kwargs):
+            if method == "modelProvider/capabilities/read":
+                return {"imageGeneration": True}
+            if method == "thread/start":
+                return {"thread": {"id": "image-thread"}}
+            if method == "turn/start":
+                self.assertEqual({"type": "localImage", "path": str(reference)}, params["input"][1])
+                queue = codex.turns["image-thread"]
+                item = {
+                    "type": "imageGeneration", "status": "completed",
+                    "result": b64encode(blob).decode("ascii"), "inputImages": list(observed),
+                }
+                queue.put({"method": "item/completed", "params": {"turnId": "image-turn", "item": item}})
+                queue.put({"method": "turn/completed", "params": {"turn": {"id": "image-turn", "status": "completed"}}})
+                return {"turn": {"id": "image-turn"}}
+            return {}
+
+        codex._request = send
+        self.assertEqual(blob, codex.generate_image("Phong cảnh", {}, [reference])["image"])
+        observed.clear()
+        with self.assertRaisesRegex(StoryError, "chưa dùng đúng bộ ảnh"):
+            codex.generate_image("Phong cảnh", {}, [reference])
+
+    def test_flow_2_waits_for_new_character_models_then_for_story_frames(self):
+        self.background(step="read")
+        self.background(step="write")
+        view = self.view()
+        script = view["script"]
+        scene = script["sections"][0]["scenes"][0]
+        scene["cast"].append({"name": "Mây", "outfit": "Áo chàm", "props": ""})
+        self.studio.update_script(self.chapter, script, view["scriptRevision"])
+        self.background(step="review")
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        first = self.background()
+        self.assertEqual("approve-characters", first["step"])
+        view = self.view()
+        rows = {row["action"]: row["status"] for row in view["steps"]["2"]}
+        self.assertEqual(("waiting", "blocked"), (rows["approve-characters"], rows["gemini"]))
+        reference = next(job for job in view["images"] if job["kind"] == "reference")
+        self.assertEqual("Chờ mẫu", next(job["status"] for job in view["images"] if job["kind"] == "shot"))
+
+        path = self.data / "new-model.png"
+        Image.new("RGB", (160, 90), "#545855").save(path)
+        self.chapter.import_image(reference["id"], path, "fixture")
+        self.assertEqual("approve-characters", self.background()["step"])
+        self.chapter.approve_image(reference["id"])
+        self.assertEqual("approve-sets", self.background()["step"])
+        self.assertEqual("Chờ bối cảnh", self.image()["status"])
+        self.approve_sets(path)
+        self.assertEqual("gemini", self.background()["step"])
+        view = self.view()
+        self.assertEqual(["Mây"], [image["name"] for image in view["chapterReferences"]])
+        frame = next(job for job in view["images"] if job["kind"] == "shot")
+        self.assertEqual("Chờ ảnh", frame["status"])
+        self.assertIn("Mây", frame["detailedPrompt"])
+        self.assertIn("Áo chàm", frame["detailedPrompt"])
+        self.assertIn(scene["lines"][0]["text"], frame["detailedPrompt"])
+        self.chapter.import_image(frame["id"], path, "fixture")
+        self.chapter.approve_image(frame["id"])
+        rows = {row["action"]: row["status"] for row in self.view()["steps"]["2"]}
+        self.assertEqual(("done", "done", "ready"), (rows["approve-characters"], rows["gemini"], rows["voice"]))
+
+    def test_image_batches_resume_missing_shots_and_approve_only_current_images(self):
+        self.background(step="read")
+        self.background(step="write")
+        view = self.view()
+        script = view["script"]
+        scene = script["sections"][0]["scenes"][0]
+        script["sections"][0]["scenes"] = [
+            {**scene, "title": "Bến vắng"},
+            {**scene, "title": "Mặt sông"},
+            {**scene, "title": "Hai bạn", "cast": [
+                {"name": name, "outfit": "Áo chàm", "props": ""} for name in ("Mây", "Gió")
+            ]},
+        ]
+        self.studio.update_script(self.chapter, script, view["scriptRevision"])
+        self.studio.approve_script_manually(self.chapter, self.view()["scriptRevision"])
+        self.background(step="art")
+
+        picture = BytesIO()
+        Image.new("RGB", (1280, 720), "#234251").save(picture, "PNG")
+        background = self.data / "background.png"
+        Image.new("RGB", (160, 90), "#f3b599").save(background)
+        self.approve_sets(background)
+        calls = []
+
+        def generate(prompt, options, references, **kwargs):
+            tag = prompt.split()[2]
+            calls.append(tag)
+            if tag == "s002" and calls.count(tag) == 1:
+                raise StoryError("Đã hết hạn mức thử nghiệm.")
+            if tag == "s002":
+                self.assertEqual(2, len(references))
+                self.assertTrue(any(path.name.startswith("s001-") for path in references))
+            if tag == "s003":
+                self.assertEqual(4, len(references))
+            return {"image": picture.getvalue(), "model": options["model"]}
+
+        self.provider.generate_image = generate
+
+        def revisions(kind, status):
+            statuses = {status, "Cần tạo lại"} if status == "Chờ ảnh" else {status}
+            return {item["id"]: item["imageRevision"] for item in self.view()["images"]
+                    if item["kind"] == kind and item["status"] in statuses}
+
+        def generate_batch(kind):
+            return self.wait_job(self.studio.start_image_batch(self.chapter, kind, revisions(kind, "Chờ ảnh")))
+
+        self.assertEqual({"s001", "s002"}, set(revisions("shot", "Chờ ảnh")))
+        failed = generate_batch("shot")
+        self.assertEqual(("error", 1, "s002"), (failed["state"], failed["value"]["completed"], failed["value"]["current"]))
+        self.assertEqual(["s001", "s002"], calls)
+        self.assertEqual({"s001"}, set(revisions("shot", "Chờ duyệt")))
+        self.assertEqual({"s003"}, set(revisions("shot", "Chờ mẫu")))
+        self.assertEqual("done", generate_batch("shot")["state"])
+        self.assertEqual(["s001", "s002", "s002"], calls)
+
+        old = revisions("shot", "Chờ duyệt")
+        self.chapter.edit_image_prompt("s001", "Chiều muộn trên bến vắng.")
+        with self.assertRaisesRegex(StoryError, "Danh sách ảnh vừa thay đổi"):
+            self.studio.approve_image_batch(self.chapter, "shot", old)
+        self.assertEqual("Cần tạo lại", self.image()["status"])
+        self.assertEqual("done", generate_batch("shot")["state"])
+        self.assertEqual({"s001", "s002"}, set(revisions("shot", "Chờ duyệt")))
+        self.assertEqual(2, self.studio.approve_image_batch(self.chapter, "shot", revisions("shot", "Chờ duyệt")))
+
+        models = generate_batch("reference")
+        self.assertEqual(("done", 2), (models["state"], models["value"]["completed"]))
+        self.assertEqual(2, self.studio.approve_image_batch(
+            self.chapter, "reference", revisions("reference", "Chờ duyệt"),
+        ))
+        self.assertEqual({"s003"}, set(revisions("shot", "Chờ ảnh")))
+        self.assertEqual("done", generate_batch("shot")["state"])
+        self.assertEqual(1, self.studio.approve_image_batch(self.chapter, "shot", revisions("shot", "Chờ duyệt")))
+        nodes = {node["action"]: node for node in self.view()["steps"]["2"]}
+        self.assertEqual("ready", nodes["voice"]["status"])
+        self.assertEqual(["fixture-model"], nodes["gemini"]["lastRun"]["models"])
+
+    def test_existing_image_gate_migrates_without_changing_downstream_revisions(self):
+        old_flow = default_flow("2")
+        old_flow["nodes"] = [node for node in old_flow["nodes"] if node["action"] not in {"approve-characters", "approve-sets"}]
+        gate = next(node for node in old_flow["nodes"] if node["action"] == "gemini")
+        gate.update(title=LEGACY_IMAGE_GATE[0], description=LEGACY_IMAGE_GATE[1], after=["art"],
+                    settings={"model": "previous-model"}, note="Prompt chung")
+        folder = self.store.story_dir(self.story) / "studio"
+        write_json(folder / "flow-2.json", old_flow)
+        previous = {node["id"]: node for node in ChapterState(self.chapter).nodes("2", old_flow, {})}
+        current = self.view()
+        nodes = {node["id"]: node for node in current["steps"]["2"]}
+        self.assertEqual(["art"], nodes["approve-characters"]["after"])
+        self.assertEqual(["approve-characters"], nodes["approve-sets"]["after"])
+        self.assertEqual(["approve-sets"], nodes["gemini"]["after"])
+        self.assertEqual("Duyệt khung truyện", nodes["gemini"]["title"])
+        self.assertEqual("Prompt chung", nodes["gemini"]["note"])
+        self.assertEqual("previous-model", nodes["approve-characters"]["settings"]["model"])
+        for tag in ("art", "gemini", "voice", "render"):
+            self.assertEqual(previous[tag]["mark"], nodes[tag]["mark"])
+        self.studio.set_flow(self.story, "2", current["flows"]["2"])
+        self.assertEqual(current["flows"]["2"], self.view()["flows"]["2"])
+
+    def test_visual_repair_uses_current_image_and_leaves_flagged_frames_out_of_batch_approval(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        self.configure("render", settings={"resolution": "1080p"})
+        source = self.data / "background.png"
+        Image.new("RGB", (160, 90), "#244057").save(source)
+        self.approve_sets(source)
+        picture = self.data / "shot.png"
+        Image.new("RGB", (320, 180), "#4b7a71").save(picture)
+        draft = self.image()
+        self.studio.upload(self.chapter, "image", draft["id"], picture, "nhap-tep", revision=draft["imageRevision"])
+        self.wait_job(self.view()["imageJob"])
+        model_turn = self.provider.turn
+
+        def inspect(prompt, options, *, schema=None, emit, **kwargs):
+            if schema != REVIEW_SCHEMA:
+                return model_turn(prompt, options, schema=schema, emit=emit, **kwargs)
+            self.assertEqual(2, len(kwargs["images"]))
+            original = kwargs["images"][0].name.startswith("s001-" + digest(picture.read_bytes())[:12])
+            issues = [{"code": "background", "message": "Cầu gỗ lệch sang bờ đối diện."}] if original else []
+            return {"text": json.dumps({"issues": issues, "prompt": "Đưa cầu về vị trí trên ảnh chuẩn." if original else ""})}
+
+        self.provider.turn = inspect
+        current = self.image()
+        self.assertEqual("done", self.wait_job(self.studio.start_image_audit(
+            self.chapter, current["id"], current["imageRevision"],
+        ))["state"])
+        current = self.image()
+        self.assertEqual(["size", "background"], [issue["code"] for issue in current["quality"]["issues"]])
+        self.assertIn("Đưa cầu về", current["quality"]["prompt"])
+        with self.assertRaises(StoryError):
+            self.studio.approve_image_batch(self.chapter, "shot", {"s001": current["imageRevision"]})
+
+        generated = BytesIO()
+        Image.new("RGB", (1280, 720), "#674642").save(generated, "PNG")
+
+        def repair(prompt, options, references, **kwargs):
+            self.assertIn("Giữ nét mực, đưa cầu về gần bờ.", prompt)
+            self.assertIn(self.store.asset(current["file"]), references)
+            return {"image": generated.getvalue(), "model": options["model"]}
+
+        self.provider.generate_image = repair
+        self.assertEqual("done", self.wait_job(self.studio.start_image(
+            self.chapter, current["id"], current["imageRevision"], repair="Giữ nét mực, đưa cầu về gần bờ."
+        ))["state"])
+        current = self.image()
+        self.assertTrue(current["quality"]["canUpscale"])
+        self.assertEqual("done", self.wait_job(self.studio.start_image_audit(
+            self.chapter, current["id"], current["imageRevision"], upscale=True,
+        ))["state"])
+        current = self.image()
+        self.assertEqual([1920, 1080], current["quality"]["size"])
+        self.assertEqual([], current["quality"]["issues"])
+        self.assertEqual(1, self.studio.approve_image_batch(self.chapter, "shot", {"s001": current["imageRevision"]}))
+        self.configure("voice", settings={"voiceMode": "manual"})
+        speech = self.data / "voice.wav"
+        with wave.open(str(speech), "wb") as file:
+            file.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            file.writeframes(b"\0" * (RATE // 2))
+        import_audio(self.chapter, "s001-l01", speech)
+        self.background(step="render")
+        output = read_json(self.chapter.path / "studio" / "candidate.json")
+        frame = self.data / "frame.png"
+        ffmpeg("-i", self.store.asset(output["video"]), "-frames:v", "1", frame)
+        with Image.open(frame) as rendered:
+            self.assertEqual((1920, 1080), rendered.size)
+
+    def test_scene_variant_and_staging_only_reopen_frames_in_the_edited_group(self):
+        self.background("2")
+        view = self.view()
+        script = view["script"]
+        scene = script["sections"][0]["scenes"][0]
+        script["sections"][0]["scenes"] = [
+            scene, {**scene, "narrative_mode": "suy-nghi", "title": "Nhìn ra sông trong ý nghĩ"},
+        ]
+        self.studio.update_script(self.chapter, script, view["scriptRevision"])
+        self.studio.approve_script_manually(self.chapter, self.view()["scriptRevision"])
+        self.background(step="art")
+        path = self.data / "background.png"
+        Image.new("RGB", (160, 90), "#4e6856").save(path)
+        groups = self.view()["sceneGroups"]
+        self.assertEqual([["s001"], ["s002"]], [group["shots"] for group in groups])
+        self.assertEqual(groups[0]["background"], groups[1]["background"])
+        group = groups[1]
+        self.studio.edit_scene_group(self.chapter, group["id"], group["revision"], "Bến sau lũ", "Cầu trôi nửa nhịp.", "")
+        variant = next(job for job in self.view()["images"] if job.get("variant") == "Bến sau lũ")
+        self.assertEqual("Chờ bối cảnh", variant["status"])
+        self.approve_sets(path)
+        self.assertEqual(["base"], [item["role"] for item in self.image(variant["id"])["referenceImages"]])
+        for tag in ["s001", "s002"]:
+            self.chapter.import_image(tag, path, "fixture")
+            self.chapter.approve_image(tag)
+        self.assertEqual(["background"], [item["role"] for item in self.image("s002")["referenceImages"]])
+
+        group = self.view()["sceneGroups"][1]
+        self.studio.edit_scene_group(self.chapter, group["id"], group["revision"], group["variant"], "Mây nhìn về phía cầu.", "")
+        self.assertEqual("Đã duyệt", self.image()["status"])
+        self.assertEqual("Cần tạo lại", self.image("s002")["status"])

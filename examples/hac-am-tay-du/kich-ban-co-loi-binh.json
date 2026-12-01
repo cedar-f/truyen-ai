@@ -1,0 +1,557 @@
+{
+  "sections": [
+    {
+      "segment_id": "d001",
+      "scenes": [
+        {
+          "title": "Mưa rơi ở Linh Sơn",
+          "narrative_mode": "hien-tai",
+          "timeline": "linh-son-sau-phong-hieu",
+          "location": "Linh Sơn",
+          "shot": "Cảnh neo dưới mái hiên màu lam xám sau ngày nhận phong hiệu. Ngộ Không ngồi bên bậc đá nhìn ra màn mưa. Trán trần.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Sau khi nhận phong hiệu Đấu Chiến Thắng Phật, ta ở lại Linh Sơn. Bên màn mưa, ta nhớ đến buổi mình quỳ trước Như Lai.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 510
+            }
+          ]
+        },
+        {
+          "title": "Lúc vòng kim cô rời trán",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-phong-hieu",
+          "location": "Điện Đại Lôi Âm Tự",
+          "shot": "Hồi tưởng ánh vàng. Như Lai hiện rõ mặt trên tòa sen đá. Ngộ Không quỳ bên dưới, vòng rời trán. Kim Thiền Tử đứng một bên, đầu trần và tay giữ chuỗi hạt.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Vòng đã rời trán. Vị trí chiếc vòng cạnh bàn tay là chi tiết dàn cảnh."
+            },
+            {
+              "name": "Như Lai",
+              "outfit": "Áo vàng đất phủ lớp vải nâu sẫm, tóc xoăn có nhục kế và dái tai dài.",
+              "props": "Đĩa hào quang vàng đục."
+            },
+            {
+              "name": "Đường Tăng",
+              "outfit": "Áo ngà, choàng đỏ nâu và chuỗi hạt gỗ, để đầu trần.",
+              "props": "Chuỗi hạt gỗ."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Trong ký ức, ta quỳ giữa Đại Lôi Âm Tự. Vòng vừa rời trán, ta bỗng nhớ ra mình là ai.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Như Lai",
+              "listener": "Tôn Ngộ Không",
+              "text": "Thuở đại náo Thiên Cung, ngươi đã thua. Sau năm trăm năm dưới Ngũ Hành Sơn, ngươi vẫn quỳ trước mặt ta.",
+              "kind": "thoai",
+              "emotion": "kien-dinh",
+              "pause_ms": 440
+            },
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Như Lai",
+              "text": "Gậy có mất thì sao? Ngươi cũng chỉ là một phân thân.",
+              "kind": "thoai",
+              "emotion": "kien-dinh",
+              "pause_ms": 390
+            }
+          ]
+        },
+        {
+          "title": "Như Lai đặt điều kiện",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-phong-hieu",
+          "location": "Điện Đại Lôi Âm Tự",
+          "shot": "Cảnh trung Như Lai nói trên tòa đá. Nhìn rõ mặt, dái tai, áo vàng và lòng bàn tay mở. Ngộ Không ở mép tiền cảnh. Kim Thiền Tử ở ngoài khung.",
+          "cast": [
+            {
+              "name": "Như Lai",
+              "outfit": "Áo vàng đất phủ lớp vải nâu sẫm, tóc xoăn có nhục kế và dái tai dài.",
+              "props": "Đĩa hào quang vàng đục."
+            },
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán đã rời vòng. Vòng ở ngoài khung."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Như Lai quay sang sư phụ ta, Kim Thiền Tử. Ông gọi ta là đại đồ đệ của người, rồi cho ta hai ngả.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Như Lai",
+              "listener": "Tôn Ngộ Không",
+              "text": "Chịu nhận danh hiệu Đấu Chiến Thắng Phật, ngươi sẽ được trả gậy Như Ý. Nếu từ chối, bầy khỉ ở Hoa Quả Sơn sẽ bị đưa đến Tây Thiên.",
+              "kind": "thoai",
+              "emotion": "kien-dinh",
+              "pause_ms": 520
+            }
+          ]
+        },
+        {
+          "title": "Nghĩ đến bầy khỉ",
+          "narrative_mode": "suy-nghi",
+          "timeline": "suy-nghi-hoa-qua-son",
+          "location": "Hoa Quả Sơn trong suy nghĩ",
+          "shot": "Bầy khỉ ở bên ghềnh nước quê nhà trong lớp mực loang xanh rêu. Chỉ gợi điều Ngộ Không lo mất, bầy khỉ vẫn ở cạnh thác.",
+          "cast": [],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Nghe nhắc Hoa Quả Sơn, ta nghĩ ngay tới bầy khỉ ở quê nhà.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Người dẫn chuyện",
+              "listener": "Khán giả",
+              "text": "Như Lai vừa hứa trả gậy, vừa đặt số phận bầy khỉ vào lựa chọn ấy. Đến đó, câu trả lời của Ngộ Không đã liên quan đến cả Hoa Quả Sơn.",
+              "kind": "binh",
+              "emotion": "tram-lang",
+              "pause_ms": 455
+            }
+          ]
+        },
+        {
+          "title": "Tiếng thở dài của sư phụ",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-phong-hieu",
+          "location": "Điện Đại Lôi Âm Tự",
+          "shot": "Trở lại điện vàng. Kim Thiền Tử cúi mắt và thở dài, hai tay chắp trước chuỗi hạt. Ngộ Không lặng đi. Cảnh mở d002 cắt về mái hiên Linh Sơn.",
+          "cast": [
+            {
+              "name": "Đường Tăng",
+              "outfit": "Áo ngà, choàng đỏ nâu và chuỗi hạt gỗ, để đầu trần.",
+              "props": "Chuỗi hạt gỗ."
+            },
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán đã rời vòng. Vòng ở ngoài khung."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Cơn giận trong ta nguội đi. Trong điện, sư phụ chỉ thở dài.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 560
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "segment_id": "d002",
+      "scenes": [
+        {
+          "title": "Trở lại dưới mái hiên",
+          "narrative_mode": "hien-tai",
+          "timeline": "linh-son-sau-phong-hieu",
+          "location": "Linh Sơn",
+          "shot": "Cắt về đúng mái hiên, cột đá và mưa lam xám. Ngộ Không mở mắt, nhìn về phía giọt nước rơi.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Ta lại nhìn mưa rơi ở Linh Sơn. Những ngày ấy, lúc ngắm trăng hay đón bình minh, ta vẫn nghĩ mãi về chuyện quy phục.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 510
+            }
+          ]
+        },
+        {
+          "title": "Một câu hỏi về quy phục",
+          "narrative_mode": "suy-nghi",
+          "timeline": "suy-nghi-quy-phuc",
+          "location": "Linh Sơn trong suy nghĩ",
+          "shot": "Mặt nghiêng Ngộ Không hòa mực vào bóng mái điện kéo dài. Nền phẳng xanh xám và mép giấy nhòe. Bóng là ẩn dụ của suy nghĩ, không gian mang tính nội tâm.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Theo ta, yêu quái có năng lực thường bị các thế lực lớn thu phục. Kẻ vượt khỏi tầm kiểm soát thì bị trừ bỏ.",
+              "kind": "ke",
+              "emotion": "kien-dinh",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Người dẫn chuyện",
+              "listener": "Khán giả",
+              "text": "Đó là cách Ngộ Không nhìn lại vị trí của mình sau khi được phong hiệu.",
+              "kind": "binh",
+              "emotion": "tram-lang",
+              "pause_ms": 455
+            }
+          ]
+        },
+        {
+          "title": "Nhớ thời dưới núi",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-ngu-hanh-son",
+          "location": "Ngũ Hành Sơn",
+          "shot": "Vách núi phủ lên phần thân Ngộ Không. Đầu và cánh tay lộ trong khe đá, áo cũ dính bụi, trán trần. Xa phía trên có bóng các vị Phật đang tụng kinh.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo vải sờn, tóc và vai bám bụi đá.",
+              "props": "Không đeo vòng kim cô."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Ta nhớ những ngày dưới Ngũ Hành Sơn. Các vị Phật tụng kinh trên núi. Theo ta, họ muốn độ hóa ta.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Năm trăm năm dưới núi dạy ta kìm mình và biết chờ.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 490
+            }
+          ]
+        },
+        {
+          "title": "Đi lấy kinh cùng Đường Tăng",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-tay-hanh",
+          "location": "Đường sang Tây Thiên",
+          "shot": "Khung trung ấm, hai thầy trò đi trên đường núi. Đường Tăng lên hình rõ mặt trong áo đỏ vàng và đội mũ hành hương. Ngộ Không đi cạnh với vòng trên trán, bước chân kiềm chế.",
+          "cast": [
+            {
+              "name": "Đường Tăng",
+              "outfit": "Áo cà sa ô vuông đỏ đất viền vàng trên áo ngà, mũ hành hương năm cánh.",
+              "props": "Tích trượng có vòng kim loại."
+            },
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Vòng kim cô đeo trên trán."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Về sau, khi theo sư phụ Đường Tăng đi lấy kinh, ta giấu sức mạnh và chờ thời cơ.",
+              "kind": "ke",
+              "emotion": "kien-dinh",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Người dẫn chuyện",
+              "listener": "Khán giả",
+              "text": "Có thể thấy sự nhẫn nhịn Ngộ Không học được dưới núi trong cách ông giấu sức trên đường lấy kinh.",
+              "kind": "binh",
+              "emotion": "tram-lang",
+              "pause_ms": 455
+            }
+          ]
+        },
+        {
+          "title": "Bàn tay chạm trán",
+          "narrative_mode": "hien-tai",
+          "timeline": "linh-son-sau-phong-hieu",
+          "location": "Linh Sơn",
+          "shot": "Cận mặt thật Ngộ Không dưới đúng mái hiên, mưa ở ngoài, tay chạm trán trần. Tông lam xám. Ánh nhìn dừng ở xa.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Dưới mái hiên, ký ức về cuộc cược ngày trước với Như Lai lại trở về.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 560
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "segment_id": "d003",
+      "scenes": [
+        {
+          "title": "Ngỡ đã đến chân trời",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-cuoc-cuoc",
+          "location": "Mây trong cuộc cược",
+          "shot": "Ký ức từ góc nhìn Ngộ Không. Những cột đá tròn vươn lên trong mây và trông như tận cùng trời. Chưa hé hình bàn tay ở khung này.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Trước cả chuyến đi lấy kinh, ta đã có một cuộc cược với Như Lai. Ta thấy những cột lớn giữa mây và ngỡ đó là cột chống trời.",
+              "kind": "ke",
+              "emotion": "cang-thang",
+              "pause_ms": 470
+            }
+          ]
+        },
+        {
+          "title": "Bàn tay hiện rõ",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-cuoc-cuoc",
+          "location": "Mây trong cuộc cược",
+          "shot": "Theo ký ức Ngộ Không, những cột ấy hiện thành ngón tay. Mặt Như Lai và bàn tay đều nhìn rõ. Ngộ Không nhỏ ở dưới, dừng lại.",
+          "cast": [
+            {
+              "name": "Như Lai",
+              "outfit": "Áo vàng đất phủ lớp vải nâu sẫm, tóc xoăn có nhục kế và dái tai dài.",
+              "props": "Mở bàn tay giữa mây."
+            },
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Theo điều ta nhớ, Như Lai đã biến bàn tay thành những cột ấy. Ta chịu thua rồi, ông vẫn hạ tay trấn áp ta.",
+              "kind": "ke",
+              "emotion": "kien-dinh",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Người dẫn chuyện",
+              "listener": "Khán giả",
+              "text": "Theo lời Ngộ Không, chính chuyện xảy ra sau khi ông nhận thua khiến ông cảm thấy mình bị lừa.",
+              "kind": "binh",
+              "emotion": "tram-lang",
+              "pause_ms": 455
+            }
+          ]
+        },
+        {
+          "title": "Cái tên còn lại",
+          "narrative_mode": "hien-tai",
+          "timeline": "linh-son-sau-phong-hieu",
+          "location": "Linh Sơn",
+          "shot": "Trở về mái hiên và bậc đá hiện tại trong màu lam xám. Nhắc lại đúng bố cục mở đầu. Ngộ Không không đeo vòng.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Mưa vẫn rơi ngoài hiên Linh Sơn. Người ta giờ gọi ta là Đấu Chiến Thắng Phật. Cái tên Tề Thiên Đại Thánh thì mờ dần.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 530
+            }
+          ]
+        },
+        {
+          "title": "Hai người bạn trong trí nhớ",
+          "narrative_mode": "suy-nghi",
+          "timeline": "suy-nghi-dong-doi",
+          "location": "Chân dung trong suy nghĩ",
+          "shot": "Hai chân dung tách nhau trong lớp giấy loang. Bát Giới mặt lợn và cầm cào chín răng. Sa Tăng râu rậm và chuỗi hạt lớn. Đây là hai hình dung đặt cạnh nhau.",
+          "cast": [
+            {
+              "name": "Trư Bát Giới",
+              "outfit": "Áo đường trường xanh than, đai màu gạch.",
+              "props": "Cào chín răng."
+            },
+            {
+              "name": "Sa Tăng",
+              "outfit": "Áo xanh xám, râu sẫm.",
+              "props": "Chuỗi hạt gỗ lớn và nguyệt nha sạn."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Ta nghĩ đến hai người từng đứng về phía mình. Thiên Bồng nay là Bát Giới. Quyển Liêm nay là Sa Tăng. Cả hai đã được phong hiệu. Các lực lượng cũ thì đã tản đi.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 390
+            },
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Riêng ta vẫn âm thầm tu luyện, và đã tiến thêm một bước.",
+              "kind": "ke",
+              "emotion": "kien-dinh",
+              "pause_ms": 500
+            }
+          ]
+        },
+        {
+          "title": "Quan Âm và chiếc vòng",
+          "narrative_mode": "suy-nghi",
+          "timeline": "suy-nghi-quan-am",
+          "location": "Hình dung về Quan Thế Âm",
+          "shot": "Chân dung Quan Âm áo trắng ngà và bình nhỏ, tách khỏi hình vòng kim cô ở lớp mực nhạt bên cạnh. Hai biểu tượng đi cùng lời Ngộ Không. Chưa đưa cảnh trao vòng lên hình.",
+          "cast": [
+            {
+              "name": "Quan Thế Âm",
+              "outfit": "Áo trắng ngà điểm xanh nhạt, khăn trùm trắng.",
+              "props": "Bình sứ và cành dương liễu. Vòng kim cô hiện riêng như một hình dung."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Còn có một chuyện ta vẫn nhớ. Theo ta, chính Quan Âm đã khiến ta mang vòng kim cô.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 410
+            }
+          ]
+        },
+        {
+          "title": "Những lần Đường Tăng niệm chú",
+          "narrative_mode": "hoi-tuong",
+          "timeline": "hoi-uc-tay-hanh",
+          "location": "Đường lấy kinh",
+          "shot": "Hồi tưởng ấm màu giấy vàng. Đường Tăng mặc áo cà sa đỏ đất, mặt rõ khi trì niệm với chuỗi hạt. Ngộ Không có vòng trên trán và đưa tay lên thái dương.",
+          "cast": [
+            {
+              "name": "Đường Tăng",
+              "outfit": "Áo cà sa ô vuông đỏ đất viền vàng trên áo ngà, mũ hành hương năm cánh.",
+              "props": "Chuỗi hạt gỗ."
+            },
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Vòng kim cô đeo trên trán."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Mỗi lần sư phụ niệm chú, vòng lại siết và đầu ta đau nhói.",
+              "kind": "ke",
+              "emotion": "cang-thang",
+              "pause_ms": 480
+            }
+          ]
+        },
+        {
+          "title": "Điều Ngộ Không kể về linh hải",
+          "narrative_mode": "suy-nghi",
+          "timeline": "suy-nghi-linh-hai",
+          "location": "Hình dung về linh hải",
+          "shot": "Vòng tròn cũ giữa gợn mực xanh. Dáng Như Lai mờ trong mực tượng trưng cho thần niệm trong lời Ngộ Không. Đây là hình dung về linh hải.",
+          "cast": [
+            {
+              "name": "Như Lai",
+              "outfit": "Hình bóng mờ của gương mặt mẫu, tóc xoăn và dái tai dài.",
+              "props": "Bóng thần niệm hiện trong minh họa."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Tôn Ngộ Không",
+              "listener": "Lời kể",
+              "text": "Theo điều ta từng trải, mỗi lần ấy, chiếc vòng dẫn thần niệm Như Lai vào linh hải để tranh đoạt linh uẩn.",
+              "kind": "ke",
+              "emotion": "tram-lang",
+              "pause_ms": 560
+            }
+          ]
+        },
+        {
+          "title": "Câu hỏi dưới mái hiên",
+          "narrative_mode": "hien-tai",
+          "timeline": "linh-son-sau-phong-hieu",
+          "location": "Linh Sơn",
+          "shot": "Cắt lại mặt Ngộ Không dưới mái hiên và mưa hiện tại. Trán để trần. Kết ở ánh mắt đang suy nghĩ.",
+          "cast": [
+            {
+              "name": "Tôn Ngộ Không",
+              "outfit": "Áo quấn than xanh, đai đỏ son và quấn vải ở cổ tay.",
+              "props": "Trán để trần, tay không cầm gậy."
+            }
+          ],
+          "lines": [
+            {
+              "speaker": "Người dẫn chuyện",
+              "listener": "Khán giả",
+              "text": "Trở lại mái hiên Linh Sơn. Nếu lời Ngộ Không đúng, linh uẩn là gì, và vì sao lại quan trọng đến thế?",
+              "kind": "binh",
+              "emotion": "tram-lang",
+              "pause_ms": 455
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

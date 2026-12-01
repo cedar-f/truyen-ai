@@ -1,0 +1,179 @@
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+from PIL import Image
+
+from truyen_ai.media import RATE, export_vbee, ffmpeg, import_audio, import_vbee, load_audio, render, synthesize
+from truyen_ai.store import Store, StoryError, read_json, write_json
+from truyen_ai.voices import VBEE_ORIGIN
+from truyen_ai.workflow import ChapterRun, split_source
+
+
+class LocalAgentFixture:
+    def run(self, role, unit, payload, check=None):
+        if role == "read":
+            return {"events": [], "speakers": [], "uncertainties": []}
+        if role == "write":
+            return {"scenes": [{
+                "title": "Mở đầu", "timeline": "hien-tai", "location": "Bến sông",
+                "shot": "Mây nhìn ra bến sông", "cast": [{"name": "Mây", "outfit": "", "props": ""}],
+                "lines": [{"speaker": "Mây", "listener": "Lời kể", "text": "Tôi chờ bên bờ."}],
+            }]}
+        if role == "review":
+            return {"issues": [], "events": ["Mây chờ thuyền."], "open_threads": ["Thuyền chưa sang."],
+                    "revealed": ["Biết nơi Mây chờ."]}
+        if role == "art":
+            return {"shots": [{"scene_id": s["scene_id"], "prompt": s["shot"]} for s in payload["scenes"]],
+                    "references": [{"character_id": c["character_id"], "prompt": c["name"]}
+                                   for c in payload["new_characters"]]}
+        if role == "scene-art":
+            return {"openings": [{"shot": s["id"], "variant": "", "layout": "Một cây liễu bên cầu gỗ.",
+                                  "staging": "Mây nhìn xuống mặt sông."}
+                                 for s in payload["scenes"][:1] if payload["starts_new_location_block"]]}
+        raise AssertionError(role)
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.store = Store(self.root, self.root / "data")
+        self.store.add_story("ben-song", "Bến sông")
+        self.store.add_chapter("ben-song", 1, "Chờ thuyền", "Mây chờ bên bờ.")
+        self.run1 = self.chapter("ben-song", 1)
+        self.image1 = self.root / "test.png"
+        Image.new("RGB", (120, 90), "#246557").save(self.image1)
+        self.voice = self.root / "test.wav"
+        with wave.open(str(self.voice), "wb") as stream:
+            stream.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            stream.writeframes(b"\0" * (RATE // 2))
+
+    def chapter(self, story, number):
+        return ChapterRun(self.store, story, number, runner=LocalAgentFixture())
+
+    def test_chunking_preserves_vietnamese_text(self):
+        text = "Tiếng bước chân vang nhẹ. " * 35 + "\n\n" + "Đ ngắn khác."
+        chunks = split_source(text, 132)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(value) <= 132 for value in chunks))
+        self.assertEqual("".join(text.split()), "".join("".join(chunks).split()))
+
+    def test_changed_script_requires_fresh_review(self):
+        self.run1.draft()
+        path = self.run1.path / "script.json"
+        changed = read_json(path)
+        changed["sections"][0]["scenes"][0]["lines"][0]["text"] = "Tôi bước đến bờ."
+        write_json(path, changed)
+        with self.assertRaisesRegex(StoryError, "kiểm định lại"):
+            self.run1.approve()
+        self.run1.review()
+        self.run1.approve()
+        self.assertEqual(self.run1.scenes(self.run1.approved())[0]["lines"][0]["text"], "Tôi bước đến bờ.")
+
+    def test_import_render_and_reuse_only_within_story(self):
+        self.run1.draft()
+        file = self.run1.path / "script.json"
+        present = read_json(file)
+        present["sections"][0]["scenes"][0]["cast"][0]["outfit"] = "Áo màu chàm"
+        write_json(file, present)
+        self.run1.review()
+        self.run1.approve()
+        plan = self.run1.prepare()
+        ref = next(j for j in plan["jobs"] if j["kind"] == "reference")
+        background, = plan["background_jobs"].values()
+        self.assertIn("cây liễu", background["prompt"])
+        with self.assertRaisesRegex(StoryError, "Duyệt mẫu nhân vật"):
+            self.run1.import_image("s001", self.image1, "fixture")
+        for tag in (ref["id"], background["id"], "s001"):
+            self.run1.import_image(tag, self.image1, "fixture")
+            self.run1.approve_image(tag)
+        bundle = self.run1.export_job("s001")
+        request = read_json(bundle / "job.json")
+        self.assertEqual(request["job_id"], "s001")
+        self.assertEqual(request["references"][0]["version"], 1)
+        self.assertTrue((bundle / request["references"][0]["file"]).is_file())
+        import_audio(self.run1, "s001-l01", self.voice)
+        output = render(self.run1, log=lambda _: None)
+        self.assertTrue(self.store.asset(output["video"]).stat().st_size > 0)
+        self.assertIn("Tôi chờ bên bờ.", self.store.asset(output["subtitles"]).read_text(encoding="utf-8"))
+        self.assertEqual("Đã xuất video", self.run1.status())
+
+        self.store.add_chapter("ben-song", 2, "Qua sông", "Mây thấy thuyền.")
+        second = self.chapter("ben-song", 2)
+        second.draft()
+        second.approve()
+        following = second.prepare()
+        self.assertEqual([j["kind"] for j in following["jobs"]], ["shot"])
+        self.assertEqual(request["references"][1]["file"],
+                         Path(following["background_jobs"][background["id"]]["file"]).name)
+        self.assertTrue(following["background_jobs"][background["id"]]["approved"])
+        self.assertEqual(following["scenes"][0]["cast"][0]["outfit"], "Áo màu chàm")
+        self.assertEqual(self.store.continuity("ben-song", 2, "Mây")["reports"][0]["chapter"], 1)
+
+        self.store.add_story("mua-he", "Mùa hè")
+        self.store.add_chapter("mua-he", 1, "Đầu truyện", "Mây chờ ở đây.")
+        another = self.chapter("mua-he", 1)
+        another.draft()
+        another.approve()
+        other_plan = another.prepare()
+        self.assertIn("reference", [j["kind"] for j in other_plan["jobs"]])
+        self.assertFalse(other_plan["background_jobs"][background["id"]]["approved"])
+
+    def test_vbee_bundle_rejects_audio_after_script_changes(self):
+        self.run1.draft()
+        self.run1.approve()
+        folder = export_vbee(self.run1)
+        self.assertEqual((folder / "s001-l01.txt").read_text(encoding="utf-8").strip(), "Tôi chờ bên bờ.")
+        (folder / "s001-l01.wav").write_bytes(self.voice.read_bytes())
+        self.assertEqual(import_vbee(self.run1, folder), 1)
+        self.assertEqual(load_audio(self.run1)["s001-l01"]["origin"], VBEE_ORIGIN)
+        self.assertEqual(synthesize(self.run1), 0)
+
+        path = self.run1.path / "script.json"
+        changed = read_json(path)
+        changed["sections"][0]["scenes"][0]["lines"][0]["text"] = "Tôi đi qua bờ."
+        write_json(path, changed)
+        self.run1.review()
+        self.run1.approve()
+        with self.assertRaisesRegex(StoryError, "xuất bộ tệp mới"):
+            import_vbee(self.run1, folder)
+
+    def test_scene_labels_can_be_hidden_selectively_or_together(self):
+        self.run1.draft()
+        path = self.run1.path / "script.json"
+        edited = read_json(path)
+        scenes = edited["sections"][0]["scenes"]
+        scenes[0]["narrative_mode"] = "hien-tai"
+        scenes.extend({**scenes[0], "narrative_mode": mode} for mode in ("hoi-tuong", "suy-nghi"))
+        write_json(path, edited)
+        self.run1.review()
+        self.run1.approve()
+        plan = self.run1.prepare(local_prompts=True)
+        self.assertIn("Hồi tưởng", self.run1.job(plan, "s002")["prompt"])
+        for job in self.run1.image_jobs(plan):
+            self.run1.import_image(job["id"], self.image1, "fixture")
+            self.run1.approve_image(job["id"])
+        for job in ("s001", "s002", "s003"):
+            import_audio(self.run1, f"{job}-l01", self.voice)
+        labeled = render(self.run1, log=lambda _: None)
+        without_thought = render(self.run1, log=lambda _: None, hide_thought_labels=True)
+        without_labels = render(self.run1, log=lambda _: None, hide_scene_labels=True)
+        variants = (labeled, without_thought, without_labels)
+        self.assertEqual(len({item["video"] for item in variants}), 3)
+        self.assertEqual(len({item["audio_hash"] for item in variants}), 1)
+
+        frame = self.root / "rendered.png"
+        for result, expected in (
+            (labeled, (True, True, True)),
+            (without_thought, (True, True, False)),
+            (without_labels, (False, False, False)),
+        ):
+            for second, has_label in enumerate(expected):
+                ffmpeg("-ss", second, "-i", self.store.asset(result["video"]), "-frames:v", "1", frame)
+                with Image.open(frame) as image:
+                    # Read the label outline where the source image has dark padding.
+                    red, _, _ = image.getpixel((86, 25))
+                self.assertEqual(red > 100, has_label)

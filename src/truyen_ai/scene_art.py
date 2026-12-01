@@ -1,0 +1,142 @@
+"""Scene groups and approved background versions shared by chapters of a story."""
+from itertools import groupby
+
+from .contracts import NARRATIVE_MODES
+from .store import StoryError, character_key, digest, json_text, read_json, write_json
+
+
+def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""):
+    def scene_key(scene):
+        return character_key(scene["location"]), scene["timeline"], scene.get("narrative_mode") or "hien-tai"
+
+    result = {}
+    for (_, timeline, mode), members in groupby(scenes, key=scene_key):
+        shots = list(members)
+        first_id = shots[0]["scene_id"]
+        location = shots[0]["location"]
+        openings = {first_id: {}}
+        if runner:
+            nearby = [{"variant": row["variant"], "prompt": row["prompt"][:600]}
+                      for row in (library or {}).values()
+                      if character_key(row["location"]) == character_key(location) and row["style"] == style]
+            last_opening = {}
+            for start in range(0, len(shots), 6):
+                batch = shots[start:start + 6]
+                ids = [row["scene_id"] for row in batch]
+
+                def check(result):
+                    proposed_ids = [row["shot"] for row in result["openings"]]
+                    if (proposed_ids != [tag for tag in ids if tag in proposed_ids]
+                            or not start and proposed_ids[:1] != ids[:1]):
+                        raise StoryError(f"Agent dựng bối cảnh trả sai mã khung ở {ids[0]}.")
+
+                proposed = runner.run("scene-art", ids[0], {
+                    "location": location, "timeline": timeline, "narrative_mode": mode,
+                    "style": style, "instructions": instructions, "approved_sets": nearby[:8],
+                    "starts_new_location_block": not start,
+                    "previous_opening": last_opening,
+                    "previous_shot": scene_context(shots[start - 1]) if start else None,
+                    "scenes": [scene_context(shot) for shot in batch],
+                }, check=check)
+                check(proposed)
+                for row in proposed["openings"]:
+                    last_opening = {field: row[field].strip()[:limit]
+                                    for field, limit in (("variant", 100), ("layout", 4000), ("staging", 4000))}
+                    openings[row["shot"]] = last_opening
+        for shot in shots:
+            shot_id = shot["scene_id"]
+            if shot_id in openings:
+                opening = openings[shot_id]
+                tag = "canh-" + shot_id
+                result[tag] = {
+                    "id": tag, "location": location, "timeline": timeline, "mode": mode,
+                    "shots": [], "variant": opening.get("variant", ""), "layout": opening.get("layout", ""),
+                    "staging": opening.get("staging") or opening_staging(shot),
+                }
+            result[tag]["shots"].append(shot_id)
+    return result
+
+
+def scene_context(scene):
+    return {
+        "id": scene["scene_id"], "title": scene["title"], "shot": scene["shot"][:850],
+        "cast": scene["cast"],
+        "lines": [{key: line[key] for key in ("speaker", "listener", "emotion") if key in line}
+                  | {"text": line["text"][:240]} for line in scene["lines"][:4]],
+    }
+
+
+def opening_staging(scene):
+    cast = ", ".join(person["name"] for person in scene["cast"])
+    return "\n".join(filter(None, (
+        "Dữ kiện mở cảnh dùng để giữ vị trí, hướng nhìn và ánh sáng. Góc máy chọn riêng cho từng khung.",
+        scene["shot"][:3000], f"Vai ở nhịp mở cảnh · {cast[:400]}." if cast else "",
+    )))
+
+
+def background_id(location, variant, style):
+    return "nen-" + digest(json_text([character_key(location), character_key(variant), style]))[:14]
+
+
+def background_prompt(group):
+    parts = [f"Toàn cảnh thiết lập tại {group['location']}."]
+    if group["variant"]:
+        parts.append("Biến thể bối cảnh " + group["variant"] + ".")
+    parts.append(group["layout"] or "Xác lập mặt bằng, lối vào, đường chân trời và các dấu mốc dễ nhận ra khi đổi góc máy.")
+    parts.append("Dữ kiện mở cảnh. Lấy chi tiết kiến trúc, thiên nhiên, ánh sáng và vật cố định. "
+                 "Áp dụng trạng thái của biến thể nếu đã nêu.\n" + group["staging"])
+    parts.append("Một ảnh không gian hoàn chỉnh, nền rõ và có chiều sâu. Bỏ nhân vật, chữ và nhãn.")
+    return "\n\n".join(parts)
+
+
+def library_file(run):
+    return run.store.story_dir(run.story_id) / "backgrounds.json"
+
+
+def background_library(run):
+    path = library_file(run)
+    return read_json(path) if path.is_file() else {}
+
+
+def approve_background(run, job, style):
+    library = background_library(run)
+    old = library.get(job["id"], {})
+    version = old.get("version", 0)
+    if old.get("file") != job["file"] or old.get("prompt") != job["prompt"]:
+        version += 1
+    entry = {key: job[key] for key in ("id", "location", "variant", "file", "prompt", "origin")}
+    library[job["id"]] = {**entry, "style": style, "version": version}
+    write_json(library_file(run), library)
+    return version
+
+
+def bind_background(run, plan, group, library):
+    style = run.plan_style(plan)
+    location = group["location"]
+    identity = location if location != "Địa điểm chưa xác định" else f"{location} · {run.number} · {group['id']}"
+    tag = background_id(identity, group["variant"], style)
+    group["background"] = tag
+    jobs = plan["background_jobs"]
+    if tag in jobs:
+        return
+    job = run.new_job(tag, "background", " · ".join(filter(None, (group["location"], group["variant"]))),
+                      background_prompt(group), [])
+    job.update(location=group["location"], variant=group["variant"], version=0)
+    saved = library.get(tag)
+    if saved and run.store.asset(saved["file"]).is_file():
+        job.update(**{key: saved[key] for key in ("file", "prompt", "origin", "version")}, approved=True)
+    elif group["variant"]:
+        job["base_id"] = background_id(identity, "", style)
+        base = library.get(job["base_id"])
+        if base and run.store.asset(base["file"]).is_file():
+            job["base"] = base
+    jobs[tag] = job
+
+
+def group_revision(plan, group):
+    return digest(json_text([plan["script_hash"], group]))
+
+
+def mode_note(group):
+    mode = NARRATIVE_MODES.get(group["mode"], "")
+    return f"Lớp kể {mode.lower()}. Dùng ánh sáng và chất liệu để thể hiện." if mode else ""

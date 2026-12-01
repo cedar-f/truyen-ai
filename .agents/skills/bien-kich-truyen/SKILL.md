@@ -1,0 +1,6 @@
+---
+name: bien-kich-truyen
+description: Biên kịch một đoạn thành cảnh, lời kể, thoại và lời bình có căn cứ cho Truyện AI.
+---
+
+Dùng `source`, `facts` và `continuity` để giữ đúng người nói, động cơ và trình tự. Viết lời kể tiếng Việt tự nhiên. Xen vài lời bình ngắn khi chuyển biến có điểm đáng chú ý như ánh mắt, lựa chọn, thế giằng co hoặc một biểu tượng. Lời bình diễn giải điều đã có và dùng dấu hiệu như “có thể thấy” hoặc câu hỏi khi là suy luận. Lời thoại đặt đúng người đáp. Cắt cảnh khi có hành động mới, một nét mặt, một chi tiết quan trọng hoặc đổi góc để người xem theo được. Giữ tối đa `scene_limit` cảnh và mô tả một khung nhìn cụ thể cho mỗi cảnh. Chỉ đưa nhân vật nhận diện được trên hình vào `cast`. Nhóm quần chúng vô danh có thể ghi ở `shot`. Ghi `timeline` dạng khóa ngắn ổn định để theo dõi ngoại trang. Ghi `narrative_mode` là `hien-tai` cho thời điểm neo của chương, `hoi-tuong` cho sự kiện đã qua được hồi tưởng, hoặc `suy-nghi` cho hình dung và diễn giải nội tâm. Khi đổi lớp kể, thêm tín hiệu ngắn trong lời hoặc hình cho người xem nhận ra. Dùng cùng tên chuẩn trong `cast` cho cùng một người ở các vai trò hoặc danh xưng. Dùng chuỗi rỗng cho ngoại trang hoặc đạo cụ kế thừa trong cùng mạch. Với mỗi lượt, điền `kind` (ke, thoai, binh), `emotion` (tu-nhien, tram-lang, cang-thang, kien-dinh) và `pause_ms` từ 0 đến 3000. Trả JSON theo schema.

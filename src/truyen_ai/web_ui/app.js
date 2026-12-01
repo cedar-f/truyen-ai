@@ -1,0 +1,1617 @@
+import {h, statusIcon, button, option, empty, callout, live, modelFields, videoPlayer, videoButtons,
+  localDate, durationText, stepLog, stepStudio, stepForm, usageHTML, reviewIssues, reviewIssueList,
+  imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
+import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows} from "/editors.js";
+
+const $ = selector => document.querySelector(selector);
+const clone = value => JSON.parse(JSON.stringify(value));
+const modal = $("#modal");
+const panelNames={step:"Bước",source:"Văn bản",script:"Kịch bản",chat:"Chat AI"};
+const drafts = new Map();
+const configDrafts = new Map();
+const chatDrafts = new Map();
+const chapterKey = () => app.story+":"+app.chapter;
+const configKey = () => app.story+":"+app.scope+":"+app.node;
+const chatKey = () => chapterKey()+":"+app.chatId;
+const currentChatJob = () => app.chatJobs.get(app.chatId);
+function editorDrafts() {
+  const key=chapterKey();
+  if (!drafts.has(key)) drafts.set(key,{});
+  return drafts.get(key);
+}
+function repairDraft() {
+  const current=editorDrafts();
+  const revision=app.data.reviewRevision;
+  if (current.repairs?.revision!==revision) {
+    current.repairs={revision,edits:new Map(),selected:new Map(),scene:"",starting:false,error:""};
+  }
+  return current.repairs;
+}
+function selectedRepair(draft) {
+  return repairRows(app.data,draft).find(row=>row.id===draft.scene);
+}
+function editableRepairScene(draft,pick) {
+  if (!draft.edits.has(pick.id)) draft.edits.set(pick.id,clone(pick.sceneValue));
+  draft.selected.set(pick.id,true);
+  return draft.edits.get(pick.id);
+}
+const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", write:"✎", review:"✓",
+  "approve-script":"✓", art:"◈", "approve-characters":"♙", "approve-sets":"▧", gemini:"◇",
+  voice:"♫", render:"▶", "approve-video":"✓", ai:"✦", manual:"✓"};
+const app = {
+  boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
+  node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
+  ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(),
+  flowJob:null, repairJob:null, imageJob:null, auditionJob:null, selectedSample:null,
+};
+let toastTimer = 0;
+let channel = null;
+let channelKey = "";
+const flowStatuses = ["done","skipped","ready","waiting","blocked","running","error"];
+const completedState = state => state==="done" || state==="skipped";
+
+async function request(path, options = {}) {
+  const payload = options.body;
+  const headers = {};
+  if (payload !== undefined) {
+    headers["X-Studio-Token"] = app.boot.token;
+    headers["Content-Type"] = options.raw ? "application/octet-stream" : "application/json";
+  }
+  const response = await fetch(path, {
+    method: payload === undefined ? "GET" : "POST", headers,
+    ...(payload === undefined ? {} : {body: options.raw ? payload : JSON.stringify(payload)}),
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || "Yêu cầu chưa hoàn tất.");
+  return value;
+}
+const query = values => new URLSearchParams(values).toString();
+const context = values => ({story:app.story, chapter:app.chapter, ...values});
+const action = (path, values = {}) => request("/api/"+path,{body:context(values)});
+
+function notice(message, error = false) {
+  clearTimeout(toastTimer);
+  $("#toast").innerHTML = '<div class="toast'+(error?" error":"")+'">'+h(message)+'</div>';
+  toastTimer = setTimeout(()=>$("#toast").replaceChildren(), error?8500:3900);
+}
+function showDialog(title, content) {
+  $("#modal-body").innerHTML='<div class="dialog-head"><h2>'+h(title)+'</h2>'+
+    '<button type="button" class="icon-button" data-action="close" aria-label="Đóng">×</button></div>'+
+    '<div class="dialog-content">'+content+'</div>';
+  if (!modal.open) modal.showModal();
+}
+function saveSelection() {
+  localStorage.setItem("truyen-studio-selection",JSON.stringify({
+    story:app.story,chapter:app.chapter,scope:app.scope,panel:app.panel,chatId:app.chatId,
+  }));
+}
+function currentProject() {
+  return app.boot.projects.find(project=>project.id===app.story);
+}
+function steps() {
+  return app.data?.steps[app.scope] || [];
+}
+function currentNode() {
+  if (app.edit) return app.edit.nodes.find(node=>node.id===app.node);
+  return steps().find(node=>node.id===app.node);
+}
+function chooseNode() {
+  const rows=steps();
+  const waiting = rows.find(row=>row.status==="waiting");
+  app.node=(waiting || rows.find(row=>row.action==="render" && app.data.videos.length) ||
+    rows.find(row=>row.action==="chapter") || rows.find(row=>row.status==="ready") || rows[0])?.id || "";
+}
+function stepRun(node) {
+  const job=app.flowJob;
+  const key=app.scope+":"+node.id;
+  let latest=job?.stepRuns?.[key];
+  if (job && !job.stepRuns && job.scope===app.scope && job.step===node.id && ["waiting","error"].includes(job.state)) {
+    latest={job:job.id,state:job.state,ended:job.ended,message:job.message,models:job.model?[job.model]:[]};
+  }
+  const saved=node.lastRun;
+  const timestamp=run=>run?.ended??run?.started??0;
+  const image=app.imageJob?.stepRuns?.[key];
+  if (image && timestamp(image)>=timestamp(latest)) latest=image;
+  return latest && timestamp(latest)>=timestamp(saved)?latest:saved;
+}
+function visibleState(node) {
+  const image=app.imageJob;
+  if (live(image) && image.scope===app.scope && image.step===node.id) return "running";
+  const actual=app.flowJob;
+  const run=stepRun(node);
+  if (live(actual) && !actual.stepRuns && actual.scope===app.scope && actual.step===node.id) return "running";
+  if (live(actual) && run?.job===actual.id) {
+    if (run.state==="running" || run.state==="done") return run.state;
+    if (run.state==="waiting" && node.status!=="done") return "waiting";
+  }
+  if (run?.state==="error" && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return "error";
+  return node.skipped?"skipped":node.status;
+}
+async function loadView(preserve = true) {
+  const epoch=++app.viewEpoch;
+  if (!app.chapter) {
+    app.data=null;
+  } else {
+    const data = await request("/api/view?"+query(context({chatId:app.chatId})));
+    if (epoch!==app.viewEpoch) return;
+    app.data=data;
+    if (app.flowJob?.sourceRevision && app.flowJob.sourceRevision!==data.sourceRevision) app.flowJob=null;
+    app.flowJob=laterJob(app.flowJob,data.flowJob);
+    if (app.imageJob?.sourceRevision!==data.sourceRevision) app.imageJob=null;
+    app.imageJob=laterJob(app.imageJob,data.imageJob);
+    if (app.repairJob?.reviewRevision!==data.reviewRevision || !data.scriptRepairs) app.repairJob=null;
+    app.repairJob=laterJob(app.repairJob,data.repairJob);
+    app.chatId=data.chatId??"";
+    if (data.chatJob) app.chatJobs.set(data.chatId,laterJob(currentChatJob(),data.chatJob));
+    const stopped=data.flowJob;
+    const pending=stopped?.state==="waiting" && data.steps[stopped.scope]?.find(
+      row=>row.id===stopped.step && row.status==="waiting",
+    );
+    if (!preserve && pending) {
+      app.scope=stopped.scope;
+      app.node=pending.id;
+      app.tab="studio";
+    } else if (!preserve || !currentNode()) chooseNode();
+  }
+  saveSelection();
+  render();
+  connectUpdates();
+}
+async function refreshCatalogue() {
+  app.boot=await request("/api/bootstrap");
+}
+async function selectProject(story) {
+  app.story=story;
+  const project=currentProject();
+  app.chapter=(project?.chapters.find(row=>!row.published) || project?.chapters.at(-1))?.number || 0;
+  app.scope="2"; app.page="flow"; app.edit=null; app.tab="studio";
+  resetChapterView(); app.libraryChoice="";
+  await loadView(false);
+}
+async function selectChapter(number) {
+  app.chapter=Number(number); app.edit=null; app.tab="studio";
+  resetChapterView();
+  if (app.page==="library") app.page="flow";
+  await loadView(false);
+}
+function resetChapterView() {
+  channel?.close();
+  channel=null;
+  channelKey="";
+  app.ui={}; app.chatId=""; app.chatJobs.clear();
+  app.flowJob=null; app.repairJob=null; app.imageJob=null; app.auditionJob=null; app.selectedSample=null;
+}
+async function showPage(page) {
+  app.page=page;
+  const story=app.story;
+  if (page==="trash") {
+    const rows=await request("/api/trash");
+    if (app.page!==page) return;
+    app.trash=rows;
+  }
+  if (page==="library" && story) {
+    const versions=await request("/api/library?"+query({story}));
+    if (app.page!==page || app.story!==story) return;
+    app.library=versions;
+  }
+  render();
+}
+function nav() {
+  const project=currentProject();
+  $("#project-list").innerHTML=app.boot.projects.map(row=>
+    '<button class="side-row'+(app.story===row.id?" selected":"")+'" type="button" data-action="project" data-value="'+h(row.id)+'">'+
+    '<span class="project-mark">'+h(row.title.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase())+'</span>'+
+    '<span class="truncate" title="'+h(row.title)+'">'+h(row.title)+'</span></button>').join("");
+  $("#chapter-list").innerHTML=(project?.chapters || []).map(row=>
+    '<button class="side-row'+(app.chapter===row.number?" selected":"")+'" type="button" data-action="chapter" data-value="'+row.number+'">'+
+    '<span class="chapter-number">'+String(row.number).padStart(2,"0")+'</span><span class="truncate">'+h(row.title)+'</span></button>').join("");
+  $("#new-chapter").disabled=!project;
+  $("#project-settings").disabled=!project;
+  $("#project-actions").hidden=!project;
+  $("#project-actions [data-action='project-style']").disabled=live(app.flowJob);
+  $("#side-chat").disabled=!app.data||!!app.edit;
+  $("#side-chat").classList.toggle("selected",app.page==="flow"&&app.panel==="chat");
+  document.querySelectorAll('[data-action="page"]').forEach(item=>item.classList.toggle("selected",app.page===item.dataset.value));
+}
+
+function pageHeader(title, subtitle, actions="") {
+  return '<header class="page-header"><div><h1>'+h(title)+'</h1><p class="page-subtitle">'+h(subtitle)+'</p></div>'+
+    (actions?'<div class="actions">'+actions+'</div>':"")+'</header>';
+}
+function presentFlow() {
+  const chapter=app.data.chapter;
+  const editing=!!app.edit;
+  const rows=editing?app.edit.nodes:steps();
+  const node=currentNode();
+  const complete=steps().filter(row=>completedState(visibleState(row))).length;
+  const flowJob=app.flowJob;
+  const working=live(flowJob);
+  const runBlocked=working || live(app.imageJob);
+  const paused=flowJob?.state==="waiting" && (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
+  const heading=pageHeader(app.data.story.title,"Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title,
+    editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
+      button("Chỉnh flow","edit-flow","", "",working)+
+      button(paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
+        paused?"resume-flow":"run-all","primary","",runBlocked)+
+      (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",runBlocked) : "")+
+      (app.scope==="1"?button("Chương kế tiếp","run-next","", "",runBlocked):""));
+  const tabs='<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+["1","2"].map(scope=>
+    '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+'"'+(editing?" disabled":"")+'>Flow '+scope+
+    (scope==="1"?" · Cả bộ":" · Từng chương")+'</button>').join("")+
+    '</div><div class="progress-caption"><strong id="progress-count" aria-live="polite">'+complete+'/'+steps().length+'</strong> bước hoàn tất</div></div>';
+  const tools=editing?'<div class="actions">'+button("Sao chép flow","copy-flow","small")+button("＋ Thêm bước","add-step","small subtle")+'</div>':"";
+  const nodes=rows.map((row,index)=>{
+    const view=editing?"":visibleState(row);
+    const kind=app.boot.actions[row.action]?.kind || "";
+    const adjacent=index>0&&row.after.length===1&&row.after[0]===rows[index-1].id;
+    const after=row.after.length && (!adjacent || editing)
+      ? "Sau "+row.after.map(id=>rows.find(item=>item.id===id)?.title||id).join(", ") : "";
+    return '<li class="flow-entry'+(adjacent?" flow-linked":"")+'"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
+      '" data-action="node" data-value="'+h(row.id)+'"><span class="node-icon '+h(kind)+'" aria-hidden="true">'+h(nodeIcons[row.action]||"·")+
+      '</span><span><span class="node-title">'+h(row.title)+'</span><span class="node-detail">'+h(after||row.note||row.description)+'</span></span>'+
+      (editing?'<small>'+String(index+1).padStart(2,"0")+'</small>':statusIcon(view,undefined,true))+'</button></li>';
+  }).join("");
+  const pipeline='<section class="panel"><header class="panel-head"><div><h2>'+ (editing?"Chỉnh quy trình":"Sơ đồ quy trình")+'</h2>'+
+    '</div>'+tools+'</header><div class="flow-board"><ol class="flow-nodes">'+nodes+'</ol></div><div id="flow-activity" class="activity"></div></section>';
+  let inspector;
+  if (!node) {
+    inspector='<section class="panel inspector"><div class="studio-body">'+empty("Chọn một bước","Mở studio để xem công việc của bước.")+'</div></section>';
+  } else {
+    const view=editing?"":visibleState(node);
+    const index=rows.findIndex(row=>row.id===node.id)+1;
+    const configured=editing||app.tab==="config";
+    const logging=!editing && app.tab==="log";
+    const draft=configured&&!editing?configDrafts.get(configKey()):null;
+    const currentData=editing ? {...app.data,flows:{...app.data.flows,[app.scope]:app.edit}} : app.data;
+    const hasSubtasks=["read","write","review","art"].includes(node.action) ||
+      (node.action==="voice" && node.settings.voiceMode!=="manual");
+    const toolsForStep=editing ? '<div class="actions">'+button("↑","move-step","small","-1",index===1)+
+      button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",rows.length===1)+'</div>':
+      button(hasSubtasks?"▷ Chạy tất cả":"▷ Chạy bước","run-step","small",node.id,runBlocked || view==="blocked");
+    const summary=!configured && node.message && ["waiting","blocked"].includes(view) ?
+      callout(node.action==="approve-script" && app.data.canApproveManually && view==="blocked" ?
+        "Bạn có thể chạy Kiểm định hoặc duyệt thủ công sau khi tự xem." : node.message,view==="blocked"?"info":""):"";
+    const repairs=node.action==="approve-script" && app.panel==="step" && !configured && !logging && app.data.scriptRepairs
+      ? repairEditor(app.boot,app.data,repairDraft(),working) : "";
+    const gatePrompt=!configured && node.prompt && ["approve-script","approve-characters","approve-sets","gemini","approve-video"].includes(node.action)
+      ? '<details><summary>Yêu cầu của bước</summary><p class="prose">'+h(node.prompt)+'</p></details>' : "";
+    inspector='<section class="panel inspector" id="inspector"><header class="panel-head"><div>'+
+      '<span class="inspector-index">Bước '+String(index).padStart(2,"0")+'</span><h2>'+h(node.title)+'</h2></div>'+toolsForStep+'</header>'+
+      (!editing?'<div class="inspector-tabs">'+Object.entries({studio:"Studio",config:"Cấu hình bước",log:"Nhật ký"}).map(([tag,title])=>
+        '<button type="button" class="'+(app.tab===tag?"selected":"")+'" data-action="tab" data-value="'+tag+
+        '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
+      '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
+        configured?stepForm(currentData,app.models,draft?.value??node,app.scope,editing):
+        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs))+'</div></section>';
+  }
+  const panel=editing?inspector:presentWorkbench(inspector,working);
+  return heading+tabs+'<div class="flow-layout">'+pipeline+panel+'</div>';
+}
+
+function presentWorkbench(inspector,working) {
+  const menu='<nav class="workbench-tabs" aria-label="Panel bên phải">'+Object.entries(panelNames).map(([id,label])=>
+    '<button type="button" class="workbench-tab'+(app.panel===id?" selected":"")+'" data-action="panel" data-value="'+id+
+    '" aria-pressed="'+(app.panel===id)+'">'+h(label)+'</button>').join("")+'</nav>';
+  const current=editorDrafts();
+  const selectors={
+    step:()=>inspector,
+    source:()=>sourceEditor(app.data,current.source,working),
+    script:()=>scriptEditor(app.boot,app.data,app.ui,current.script,working),
+    chat:()=>presentChat(),
+  };
+  return '<aside class="panel workbench" aria-label="Studio chương">'+menu+
+    '<div class="workbench-inner">'+selectors[app.panel]()+'</div></aside>';
+}
+
+function presentTrash() {
+  const rows=app.trash;
+  const list=rows.map(row=>'<article class="trash-row"><div><h2>'+h(row.title)+'</h2><p>'+
+    h(row.chapters+" chương · "+localDate(row.deleted_at))+'</p></div><div class="actions">'+
+    button("Khôi phục","restore-project","small",row.id)+
+    button("Xóa vĩnh viễn","purge-project","small danger",row.id)+'</div></article>').join("");
+  return pageHeader("Thùng rác","Dự án đã xóa")+
+    (list?'<div class="panel trash-list">'+list+'</div>':empty("Thùng rác trống","Các dự án đã xóa sẽ xuất hiện ở đây."));
+}
+function presentLibrary() {
+  const project=currentProject();
+  const result=app.library;
+  const video=result.find(item=>item.id+":"+item.chapter===app.libraryChoice) || result.find(item=>item.state!=="history") || result[0];
+  if (!video) return pageHeader("Thư viện video",project.title)+empty("Chưa có video","Bản dựng và các phiên bản đã xuất sẽ xuất hiện ở đây.");
+  const cards=result.map(row=>'<button type="button" class="panel library-card'+
+    (row.id===video.id&&row.chapter===video.chapter?" selected":"")+'" data-action="library-video" data-value="'+h(row.id+":"+row.chapter)+'">'+
+    '<div class="video-shell">'+(row.poster?'<img src="'+h(row.poster)+'" alt="" loading="lazy">':"▶")+'</div>'+
+    '<footer><strong>'+h("Chương "+row.chapter+" · "+row.title)+'</strong><span class="media-title">'+statusIcon(row.state,undefined,true)+'<small>'+
+    h(localDate(row.date))+'</small></span></footer></button>').join("");
+  return pageHeader("Thư viện video",project.title+" · "+result.length+" phiên bản")+
+    '<section class="panel library-player">'+videoPlayer(video)+'<div class="stack"><h2>'+h(video.title)+'</h2>'+
+      '<div>'+statusIcon(video.state)+'</div><p class="muted">'+h(localDate(video.date))+'</p>'+videoButtons(video)+'</div></section>'+
+    '<section class="library-grid" aria-label="Các phiên bản video">'+cards+'</section>';
+}
+
+function presentChat() {
+  const node=currentNode();
+  const working=live(currentChatJob());
+  const contextLabel="Flow "+app.scope+(node?" · "+node.title:"");
+  const history=app.data.chat.map(msg=>'<article class="message '+h(msg.role)+'"><strong>'+h(msg.role==="user"?"Bạn":msg.model||"Codex")+
+    '</strong>'+h(msg.text)+'</article>').join("");
+  const canRun=node && visibleState(node)!=="blocked";
+  const lists=app.data.chats??[];
+  const picker=lists.length?'<div class="chat-picker"><label class="field"><span>Cuộc chat</span>'+
+    '<select id="chat-picker">'+lists.map(row=>option(row.id,row.title+
+      (live(app.chatJobs.get(row.id))?" · Đang chạy":""),app.chatId)).join("")+'</select></label></div>':"";
+  return '<header class="panel-head chat-head"><div><h2>Chat Codex</h2><p id="chat-context">'+h(contextLabel)+'</p></div>'+
+    '<div class="actions">'+button("Chat mới","new-chat","small subtle")+
+    (app.chatId?button("Xóa chat","delete-chat","small danger",app.chatId,working):"")+'</div></header>'+picker+
+    '<div class="chat-settings">'+modelFields(app.models,app.chatSettings,"chat",app.data.defaults)+'</div>'+
+    '<div class="chat-messages" id="messages">'+(history||'<p class="muted chat-empty">Hỏi về chương hoặc gửi chỉ dẫn cho một bước.</p>')+
+    '<div class="chat-live" id="chat-live" aria-live="polite"></div></div><div id="chat-run-status" aria-live="polite"></div>'+
+    '<div class="activity" id="chat-usage"></div>'+
+    '<form class="chat-compose" data-form="chat"><label class="field"><span>Tin nhắn</span><textarea name="message" id="chat-message" maxlength="10000" placeholder="Giữ đúng cách xưng hô của nhân vật">'+
+    h(chatDrafts.get(chatKey())||"")+'</textarea></label><div class="actions">'+
+    '<button class="button primary" data-chat-idle'+(working?" disabled":"")+'>Gửi Codex</button>'+
+    button("Chạy bước đang chọn","run-from-chat","small","step",!canRun||live(app.flowJob))+
+    button("Chạy Flow "+app.scope,"run-from-chat","small","all",live(app.flowJob))+
+    '</div></form>';
+}
+
+function keepField(root) {
+  const field=document.activeElement;
+  if (!root?.contains(field) || !field.matches("textarea,input:not([type=file]),select")) return null;
+  let selector;
+  if (field.id) selector="#"+CSS.escape(field.id);
+  else if (field.dataset.scriptKey) {
+    selector='[data-script-key="'+field.dataset.scriptKey+'"]'+
+      (field.dataset.line===undefined?":not([data-line])":'[data-line="'+field.dataset.line+'"]')+
+      (field.dataset.cast===undefined?":not([data-cast])":'[data-cast="'+field.dataset.cast+'"]');
+  }
+  return selector?{selector,start:field.selectionStart,end:field.selectionEnd}:null;
+}
+function render() {
+  if (!app.boot) return;
+  nav();
+  const box=$("#workspace");
+  const previous=box.querySelector(".workbench-inner");
+  const panelKey=chapterKey()+":"+app.panel+(app.panel==="chat"?":"+app.chatId:"");
+  const samePanel=previous && box.dataset.panelKey===panelKey;
+  const panelScroll=samePanel?previous.scrollTop:0;
+  const focus=samePanel?keepField(previous):null;
+  const oldMessages=samePanel?$("#messages"):null;
+  const scrollChat=oldMessages&&oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight>80?
+    oldMessages.scrollTop:null;
+  if (app.page==="trash") {
+    box.innerHTML=presentTrash();
+  } else if (!app.story) {
+    box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở hai flow sản xuất.")+button("Thêm dự án","new-project","primary");
+  } else if (!app.data) {
+    box.innerHTML=pageHeader(currentProject().title,"Chưa có chương")+empty("Nhập chương truyện","Dùng văn bản tiếng Việt hoặc tệp TXT.")+button("Nhập chương","new-chapter","primary");
+  } else {
+    box.innerHTML=app.page==="library"?presentLibrary():presentFlow();
+  }
+  box.dataset.panelKey=panelKey;
+  refreshFlowBoard();
+  refreshActivity();
+  if (panelScroll && box.querySelector(".workbench-inner")) box.querySelector(".workbench-inner").scrollTop=panelScroll;
+  if (app.panel==="chat" && $("#messages")) $("#messages").scrollTop=scrollChat??$("#messages").scrollHeight;
+  const field=focus?box.querySelector(".workbench-inner "+focus.selector):null;
+  if (field && field.getClientRects().length) {
+    field.focus({preventScroll:true});
+    if (Number.isInteger(focus.start)) field.setSelectionRange(focus.start,focus.end);
+  }
+  if ($("#repair-progress")) void startScriptRepairs(true);
+}
+
+function activeFeedback(job) {
+  if (!job) return "";
+  const state=live(job)?"running":job.state;
+  const message=job.message? callout(job.message,state==="error"?"error":state==="waiting"?"":"info"):"";
+  const logs=job.logs?.length ? '<div class="step-log">'+job.logs.slice(-5).map(msg=>'<span>'+h(msg)+'</span>').join("")+'</div>':"";
+  return '<div class="media-title">'+statusIcon(state)+
+    (job.ended?'<small>'+h(localDate(job.ended))+'</small>':"")+'</div>'+message+usageHTML(job)+logs;
+}
+function refreshStepDetails() {
+  const log=$("#step-log-detail");
+  const summary=$("#step-summary");
+  const node=currentNode();
+  if (!node || (!log && !summary)) return;
+  const status=visibleState(node);
+  const latest=stepRun(node);
+  if (log) log.innerHTML=stepLog(node,status,latest);
+  if (summary) {
+    const start=latest?.started;
+    const model=latest?.models?.join(", ");
+    summary.innerHTML=statusIcon(status)+
+      (start?'<small class="muted"'+(!latest.ended?' data-step-clock="'+h(start)+'"':"")+'>'+
+        h(durationText(Math.max(0,(latest.ended??Date.now()/1000)-start)))+'</small>':"")+
+      (model?'<small class="muted">'+h(model)+'</small>':"");
+  }
+}
+function refreshRepairProgress() {
+  const box=$("#repair-progress");
+  if (!box) return;
+  const draft=repairDraft();
+  const job=app.repairJob;
+  if (app.data.scriptRepairs.complete) {
+    const {suggestions,targets}=app.data.scriptRepairs;
+    const count=Object.keys(suggestions).length;
+    const other=targets.length-count;
+    const result=count?"Đã tạo bản sửa cho "+count+" cảnh.":"AI đã rà soát các cảnh cần sửa.";
+    box.innerHTML='<p class="muted">'+h(result+(other?" Xem nhận xét ở "+other+" cảnh còn lại.":""))+'</p>';
+  } else if (live(app.flowJob)) {
+    box.innerHTML='<p class="muted">Đang chờ lượt chạy flow kết thúc.</p>';
+  } else if (draft.starting || live(job)) {
+    const progress=job?.value;
+    const label=progress?"Đang tạo đề xuất · "+progress.completed+"/"+progress.total+" đoạn":"Đang tạo đề xuất sửa…";
+    box.innerHTML='<div class="media-title">'+statusIcon("running")+'<p class="muted">'+h(label)+'</p></div>'+usageHTML(job)+
+      (job?.logs?.length?'<p class="muted">'+h(job.logs.at(-1))+'</p>':"");
+  } else if (draft.error || job?.state==="error") {
+    box.innerHTML=callout(draft.error||job.message,"error")+
+      '<div>'+button("Thử tạo lại","retry-repairs","small")+'</div>';
+  } else {
+    box.innerHTML='<p class="muted">Đang chuẩn bị tạo đề xuất…</p>';
+  }
+}
+function refreshRepairActions() {
+  const apply=$("#repair-apply");
+  if (!apply) return;
+  const draft=repairDraft();
+  const rows=repairRows(app.data,draft);
+  const count=rows.filter(row=>row.selected).length;
+  apply.disabled=!count || live(app.flowJob) || !!apply.form.dataset.submitting;
+  apply.textContent="Áp dụng"+(count?" ("+count+")":"");
+  const current=rows.find(row=>row.id===draft.scene);
+  $("#repair-include").checked=!!current?.selected;
+  if (current?.edit) {
+    $("#repair-edit-label").textContent="Bản bạn đang sửa";
+    $("#repair-reason")?.remove();
+  }
+}
+async function startScriptRepairs(automatic) {
+  const draft=repairDraft();
+  if (draft.starting || app.data.scriptRepairs.complete || live(app.flowJob) || live(app.repairJob) ||
+    (automatic && (draft.error || app.repairJob))) return;
+  const origin=chapterKey();
+  draft.starting=true;
+  draft.error="";
+  refreshRepairProgress();
+  try {
+    const result=await action("script-repairs",{reviewRevision:draft.revision});
+    if (chapterKey()===origin && app.data?.reviewRevision===draft.revision) {
+      if (result.job) applyJob(result.job);
+      else await loadView();
+    }
+  } catch (error) {
+    draft.error=error.message;
+  } finally {
+    draft.starting=false;
+    if (chapterKey()===origin) refreshRepairProgress();
+  }
+}
+function imageBatchItems(kind, generating) {
+  return app.data.images.filter(item=>item.kind===kind && (generating ?
+    ["Chờ ảnh","Cần tạo lại"].includes(item.status) : item.status==="Chờ duyệt" && !item.quality?.issues.length));
+}
+function selectImage(item) {
+  if (!item) return;
+  app.ui.imageSelections??={};
+  app.ui.imageSelections[item.kind]=item.id;
+  render();
+}
+function hasImagePromptDraft(item) {
+  const draft=app.ui.imagePrompts?.get(item.id);
+  return draft!==undefined && draft.value.trim()!==item.prompt;
+}
+function refreshImageControls() {
+  const pane=$("#image-workbench");
+  if (!pane) return;
+  const item=app.data.images.find(row=>row.id===app.ui.image);
+  if (!item) return;
+  const dirty=hasImagePromptDraft(item);
+  const locked=imageLocked(item);
+  const working=live(app.flowJob);
+  const job=app.imageJob;
+  const generating=live(job);
+  const busy=working || generating;
+  const pending=imageBatchItems(item.kind,true);
+  const review=imageBatchItems(item.kind,false);
+  const held=app.data.images.filter(row=>row.kind===item.kind && imageLocked(row)).length;
+  const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && row.quality?.issues.length).length;
+  const dirtyBatch=pending.some(hasImagePromptDraft) || review.some(hasImagePromptDraft);
+  const batchControls=[
+    ["image-run-all","Chạy tất cả",pending],["image-approve-all","Duyệt tất cả",review],
+  ];
+  for (const [action,label,items] of batchControls) {
+    const control=pane.querySelector('[data-action="'+action+'"]');
+    control.disabled=busy || !items.length || items.some(hasImagePromptDraft);
+    const caption=label+(items.length?" ("+items.length+")":"");
+    if (control.textContent!==caption) control.textContent=caption;
+  }
+  const note=pane.querySelector("#image-batch-note");
+  const noteText=[
+    pending.length?"Codex tạo lần lượt các ảnh còn thiếu.":"",
+    held?(item.kind==="background"?held+" biến thể chờ ảnh chuẩn gốc.":held+" khung cần mẫu nhân vật hoặc bối cảnh."):"",
+    flags?flags+" khung có cảnh báo cần xem riêng.":"",
+    dirtyBatch?"Lưu prompt đã chỉnh để xử lý các ảnh đó.":"",
+  ].filter(Boolean).join(" ");
+  if (note.textContent!==noteText) note.textContent=noteText;
+  note.hidden=!noteText;
+  pane.querySelector("#image-prompt-notice").hidden=!dirty;
+  pane.querySelector('[data-action="save-image-prompt"]').disabled=!dirty||busy;
+  const generate=pane.querySelector('[data-action="generate-image"]');
+  if (generate) generate.disabled=locked||dirty||busy;
+  const bundle=pane.querySelector('[data-action="bundle"]');
+  if (bundle) bundle.disabled=locked||dirty;
+  const copy=pane.querySelector('[data-action="copy-image-prompt"]');
+  if (copy) copy.disabled=dirty;
+  const approve=pane.querySelector('[data-action="approve-image"]');
+  if (approve) approve.disabled=locked||dirty||busy||item.status==="Đã duyệt";
+  const submit=pane.querySelector('[data-form="image-upload"] button[type="submit"]');
+  if (submit) submit.disabled=locked||dirty||busy||!!submit.form.dataset.submitting;
+  const repair=pane.querySelector('[data-action="image-repair-apply"]');
+  if (repair) repair.disabled=locked||dirty||busy||!imageRepairText(app.ui,item).trim();
+  pane.querySelectorAll('[data-action="image-audit"],[data-action="image-upscale"]').forEach(control=>{
+    control.disabled=locked||dirty||busy;
+  });
+  pane.querySelectorAll('[data-form="scene-group"] button,[data-form="scene-split"] button').forEach(control=>{
+    control.disabled=busy||!!control.form.dataset.submitting;
+  });
+}
+function refreshActivity() {
+  refreshStepDetails();
+  refreshRepairProgress();
+  const imageProgress=$("#image-job-progress");
+  if (imageProgress) {
+    const job=app.imageJob;
+    const batch=job?.imageBatch && $('[data-action="image-run-all"]')?.dataset.value===job.imageBatch;
+    if (batch) {
+      const progress=job.value;
+      const label=progress?"Đã tạo "+progress.completed+"/"+progress.total+" ảnh"+
+        (progress.current?" · "+progress.current:""):"Đang xếp lượt tạo ảnh";
+      imageProgress.innerHTML='<p class="label">'+h(label)+'</p>'+activeFeedback(job);
+    } else if (!job?.imageBatch && (job?.imageId||job?.step)===app.ui.image) {
+      imageProgress.innerHTML=activeFeedback(job);
+    } else {
+      imageProgress.innerHTML=live(job)?'<p class="muted">Đang xử lý một lượt tạo ảnh.</p>':"";
+    }
+  }
+  const area=$("#flow-activity");
+  if (area) area.innerHTML=activeFeedback(app.flowJob);
+  const chatBox=$("#chat-live");
+  if (chatBox) {
+    const job=currentChatJob();
+    const messages=$("#messages");
+    const atEnd=messages.scrollHeight-messages.scrollTop-messages.clientHeight<80;
+    const prompt=job?.requestText;
+    const content=job?.state==="error" ? callout(job.message,"error") : live(job) ?
+      (prompt?'<article class="message user"><strong>Bạn</strong>'+h(prompt)+'</article>':"")+
+        '<article class="message"><strong>'+h(job.model||"Codex")+'</strong>'+h(job.answer||"Đang chuẩn bị câu trả lời…")+'</article>' : "";
+    chatBox.innerHTML=content+(job?.logs?.length?
+      '<div class="step-log">'+job.logs.map(message=>'<span>'+h(message)+'</span>').join("")+'</div>':"");
+    const emptyChat=messages.querySelector(".chat-empty");
+    if (emptyChat) emptyChat.hidden=!!content;
+    if (atEnd) messages.scrollTop=messages.scrollHeight;
+  }
+  const chatRun=$("#chat-run-status");
+  if (chatRun) {
+    const job=app.flowJob;
+    if (job?.surface==="chat" && (!job.chatId || job.chatId===app.chatId)) {
+      const row=app.data.steps[job.scope]?.find(node=>node.id===job.step);
+      const state=live(job)&&job.state!=="waiting" ? "running" : job.state;
+      const waiting=state==="waiting"&&(!job.ended || row?.status==="waiting");
+      chatRun.innerHTML='<div class="chat-run-card"><div class="media-title"><strong>'+h(row?.title||"Flow "+job.rootScope)+'</strong>'+
+        (waiting?statusIcon("waiting"):state==="waiting"?statusIcon("ready","Lượt trước"):statusIcon(state))+'</div>'+
+        (job.requestText?'<p class="chat-instruction">'+h(job.requestText)+'</p>':"")+
+        (job.message&&(waiting||state==="error")?'<p class="muted">'+h(job.message)+'</p>':"")+
+        (waiting?button("Mở bước đang chờ","open-job-step","small subtle"):"")+
+        usageHTML(job)+'</div>';
+    } else chatRun.replaceChildren();
+  }
+  const counter=$("#chat-usage");
+  if (counter) counter.innerHTML=usageHTML(currentChatJob());
+  const player=$("#sample-player");
+  if (player && app.selectedSample && player.dataset.audio!==app.selectedSample.audio) {
+    player.innerHTML='<audio controls class="audio-player" preload="metadata" src="'+h(app.selectedSample.audio)+'" aria-label="Mẫu nghe thử"></audio>';
+    player.dataset.audio=app.selectedSample.audio;
+  }
+}
+
+function refreshFlowBoard() {
+  if (app.page!=="flow" || !app.data) return;
+  const rows=steps();
+  const working=live(app.flowJob);
+  const runBlocked=working || live(app.imageJob);
+  $("#project-actions [data-action='project-style']").disabled=runBlocked;
+  const view=new Map(rows.map(row=>[row.id,visibleState(row)]));
+  if (!app.edit) document.querySelectorAll(".node").forEach(item=>{
+    const state=view.get(item.dataset.value);
+    const status=item.querySelector(".status-icon");
+    if (!state || !status || status.classList.contains(state)) return;
+    item.classList.remove(...flowStatuses);
+    item.classList.add(state);
+    status.outerHTML=statusIcon(state,undefined,true);
+  });
+  const count=$("#progress-count");
+  const total=rows.filter(row=>completedState(view.get(row.id))).length+"/"+rows.length;
+  if (count && count.textContent!==total) count.textContent=total;
+  document.querySelectorAll('[data-action="edit-flow"],[data-action="approve-script-manually"]').forEach(
+    control=>{control.disabled=working;},
+  );
+  document.querySelectorAll('[data-action="run-all"],[data-action="resume-flow"],[data-action="run-next"],[data-action="run-repair-review"]').forEach(
+    control=>{control.disabled=runBlocked;},
+  );
+  document.querySelectorAll('[data-action="run-step"],[data-action="run-from-chat"]').forEach(control=>{
+    const target=control.dataset.action==="run-step"?control.dataset.value:control.dataset.value==="step"?app.node:"";
+    control.disabled=runBlocked || (!!target && view.get(target)==="blocked");
+  });
+  const stepInChat=$('[data-action="run-from-chat"][data-value="step"]');
+  if (stepInChat&&!currentNode()) stepInChat.disabled=true;
+  const send=$("[data-chat-idle]");
+  if (send) send.disabled=live(currentChatJob())||!!send.form?.dataset.submitting;
+  const deleteChat=$('[data-action="delete-chat"]');
+  if (deleteChat) deleteChat.disabled=live(currentChatJob());
+  for (const item of $("#chat-picker")?.options||[]) {
+    const chat=app.data.chats.find(row=>row.id===item.value);
+    if (chat) {
+      const label=chat.title+(live(app.chatJobs.get(chat.id))?" · Đang chạy":"");
+      if (item.textContent!==label) item.textContent=label;
+    }
+  }
+  document.querySelectorAll("[data-when-idle]").forEach(control=>{
+    const revision=control.form.dataset.form==="source-edit"?app.data.sourceRevision:app.data.scriptRevision;
+    control.disabled=working || revision!==control.form.dataset.revision || !!control.form.dataset.submitting;
+  });
+  refreshRepairActions();
+  refreshImageControls();
+}
+
+function updateHeader() {
+  const state=app.account.state;
+  const connected=state==="connected";
+  const plan=app.account.plan || "";
+  $("#account-button").innerHTML='<span class="account-dot'+(connected?" live":"")+'"></span>'+
+    (connected ? "ChatGPT"+(plan ? " "+h(plan.charAt(0).toUpperCase()+plan.slice(1)):"") :
+     state==="waiting"?"Đang đăng nhập":"Đăng nhập ChatGPT");
+  const quota=(app.account.limits||[]).find(limit=>limit.limitId==="codex") || app.account.limits?.[0];
+  const percent=quota?.primary?.usedPercent;
+  $("#quota-value").textContent=percent!=null?percent+"%":"—";
+  $("#quota-fill").style.width=(percent!=null?Math.max(0,Math.min(100,percent)):0)+"%";
+}
+let modelFetched=false;
+async function fetchAccount(refresh=false) {
+  app.account=await request("/api/account"+(refresh?"?refresh=1":""));
+  updateHeader();
+  if (app.account.state==="connected" && (!modelFetched || refresh)) {
+    app.models=await request("/api/models");
+    modelFetched=true;
+    if (app.page==="flow" && app.panel==="chat" && !app.edit) render();
+    else if ((app.tab==="config"||app.edit) && !$("#workspace input:focus, #workspace textarea:focus, #workspace select:focus")) render();
+  } else if (app.account.state!=="connected") {
+    app.models=[];
+    modelFetched=false;
+  }
+}
+function accountDialog() {
+  const connected=app.account.state==="connected";
+  const rows=(app.account.limits || []).flatMap(group=>[
+    ["Cửa sổ chính",group.primary],["Cửa sổ phụ",group.secondary],
+  ].filter(([,value])=>value).map(([label,value])=>
+    '<p><strong>'+h(label)+'</strong> · '+h(value.usedPercent)+'% đã dùng'+
+    (value.windowDurationMins?" · "+h(value.windowDurationMins)+" phút":"")+
+    (value.resetsAt?" · Làm mới "+h(localDate(value.resetsAt)):"")+'</p>')).join("");
+  showDialog("ChatGPT và hạn mức",'<div class="stack">'+
+    (connected?callout("Đã kết nối ChatGPT qua Codex.","info"):callout(app.account.notice||"Kết nối tài khoản để chạy các bước AI và chat.","info"))+
+    (rows||'<p class="muted">Chưa nhận số liệu hạn mức.</p>')+'</div>'+
+    '<div class="actions">'+button(connected?"Đăng nhập lại":"Đăng nhập ChatGPT","login","primary")+
+    button("Kiểm tra kết nối","refresh-account")+'</div>');
+}
+
+async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface=""}={}) {
+  const origin=chapterKey();
+  const scope=resume ? app.flowJob?.rootScope || app.scope : app.scope;
+  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,chatId:surface==="chat"?app.chatId:""});
+  if (chapterKey()!==origin) return;
+  app.page="flow";
+  if (job.chapter!==app.chapter) {
+    app.chapter=job.chapter;
+    app.edit=null;
+    resetChapterView();
+    await loadView(false);
+  }
+  applyJob(job);
+}
+
+function laterJob(current,incoming) {
+  if (!incoming) return current;
+  if (!current) return incoming;
+  if (current.id===incoming.id) return (incoming.sequence??0)>(current.sequence??0)?incoming:current;
+  return incoming.started>=current.started?incoming:current;
+}
+
+function openJobStep(job, keepPanel=false) {
+  if (!job?.step || !app.data.steps[job.scope]?.some(node=>node.id===job.step)) return;
+  app.scope=job.scope;
+  app.node=job.step;
+  app.tab="studio";
+  if (!keepPanel) app.panel="step";
+  saveSelection();
+}
+
+async function syncResults() {
+  const origin=chapterKey();
+  const story=app.story;
+  try {
+    await loadView();
+    if (chapterKey()===origin && app.page==="library") {
+      const versions=await request("/api/library?"+query({story}));
+      if (chapterKey()===origin && app.page==="library") {
+        app.library=versions;
+        render();
+      }
+    }
+  } catch (error) {
+    if (chapterKey()===origin) notice(error.message,true);
+  }
+}
+
+function applyJob(job, auditionRequested=false) {
+  if (!app.data || job.story!==app.story || job.chapter!==app.chapter) return;
+  if (["flow","image"].includes(job.kind) && job.sourceRevision && job.sourceRevision!==app.data.sourceRevision) return;
+  if (job.kind==="repair" && job.reviewRevision!==app.data.reviewRevision) return;
+  const key={flow:"flowJob",audition:"auditionJob",repair:"repairJob",image:"imageJob"}[job.kind];
+  if (!key && job.kind!=="chat") return;
+  const previous=key?app[key]:app.chatJobs.get(job.chatId);
+  const current=laterJob(previous,job);
+  if (current===previous) return;
+  if (key) app[key]=current;
+  else app.chatJobs.set(job.chatId,current);
+  if (!live(job) && job.kind==="audition") {
+    if (job.state==="done") app.selectedSample=job.value;
+    refreshActivity();
+    if (auditionRequested || (previous?.id===job.id && live(previous))) {
+      if (job.state==="done") {
+        notice("Đã tạo mẫu "+job.value.voice+".");
+        $("#sample-player audio")?.play().catch(()=>{});
+      } else notice(job.message,true);
+    }
+    return;
+  }
+  if (!live(job)) {
+    if (job.kind==="flow" && app.page==="flow" && !app.edit && app.tab==="studio" && ["waiting","error"].includes(job.state)) {
+      openJobStep(job,true);
+      render();
+    }
+    void syncResults();
+  } else if (job.imageBatch && job.value?.completed>(previous?.id===job.id?previous.value?.completed??0:0)) {
+    void syncResults();
+  }
+  refreshFlowBoard();
+  refreshActivity();
+}
+
+function connectUpdates() {
+  const key=app.data?chapterKey():"";
+  if (key===channelKey) return;
+  channel?.close();
+  channelKey=key;
+  channel=key?new EventSource("/api/events?"+query(context())):null;
+  const stream=channel;
+  if (stream) stream.onmessage=event=>{
+    if (channel===stream) JSON.parse(event.data).forEach(job=>applyJob(job));
+  };
+}
+
+function modelValue(prefix) {
+  return {model:$("#"+prefix+"-model")?.value || "", effort:$("#"+prefix+"-effort")?.value || ""};
+}
+function modelChange(select) {
+  const prefix=select.dataset.prefix, field=$("#"+prefix+"-effort");
+  if (!field) return;
+  const inherited=prefix==="project"?"":app.data?.defaults?.model;
+  const chosen=app.models.find(item=>item.id===(select.value||inherited))||app.models.find(item=>item.default);
+  const names={none:"Không",minimal:"Tối thiểu",low:"Thấp",medium:"Vừa",high:"Cao",xhigh:"Rất cao",max:"Tối đa",ultra:"Ultra"};
+  field.innerHTML=option("","Mặc định theo model","")+(chosen?.efforts||[]).map(level=>option(level,names[level]||level,"")).join("");
+}
+
+function applyNode(form, node) {
+  const data=new FormData(form);
+  const choices=modelValue("step");
+  for (const key of ["artMode","voiceMode","sceneLabels","resolution"]) {
+    if (data.has(key)) choices[key]=data.get(key);
+  }
+  for (const [key,value] of Object.entries(choices)) if (!value) delete choices[key];
+  const after=app.edit ? data.getAll("after") : node.after;
+  return {...node,title:String(data.get("title")||"").trim(),note:String(data.get("note")||"").trim(),
+    description:data.get("description"),prompt:data.get("prompt"),settings:choices,after};
+}
+function collectDraft() {
+  const form=$('[data-form="step-config"]');
+  if (app.edit && form && currentNode()) {
+    const node=currentNode();
+    const index=app.edit.nodes.indexOf(node);
+    app.edit.nodes[index]=applyNode(form,node);
+  }
+}
+function scriptDraft() {
+  const current=editorDrafts();
+  if (!current.script) {
+    const form=$('[data-form="script-edit"]');
+    current.script={value:clone(app.data.script),revision:form.dataset.revision};
+    $("#script-editor-status").innerHTML=statusIcon("ready","Chưa lưu");
+  }
+  return current.script;
+}
+function selectedScene(script) {
+  const rows=sceneRows(script);
+  return (rows.find(row=>row.id===app.ui.scene)||rows[0])?.scene;
+}
+function parseScript(value) {
+  let script;
+  try {script=JSON.parse(value);} catch {throw Error("JSON kịch bản chưa hợp lệ.");}
+  if (!Array.isArray(script?.sections) || !script.sections.every(section=>
+    Array.isArray(section?.scenes) && section.scenes.every(scene=>Array.isArray(scene?.lines) &&
+      scene.lines.every(line=>line && typeof line==="object")))) {
+    throw Error("Kịch bản cần có sections, scenes và lines.");
+  }
+  return script;
+}
+function copyScriptField(field) {
+  const repair=field.form?.dataset.form==="script-repairs-apply";
+  let scene;
+  if (repair) {
+    const draft=repairDraft();
+    const pick=selectedRepair(draft);
+    if (!pick) return;
+    scene=editableRepairScene(draft,pick);
+  } else {
+    scene=selectedScene(scriptDraft().value);
+  }
+  const {line,cast,scriptKey:key}=field.dataset;
+  const target=cast!==undefined?scene?.cast[Number(cast)]:line!==undefined?scene?.lines[Number(line)]:scene;
+  if (!target) return;
+  if (["kind","narrative_mode","emotion","pause_ms"].includes(key) && field.value==="") delete target[key];
+  else target[key]=key==="pause_ms"?field.valueAsNumber:field.value;
+  if (repair) refreshRepairActions();
+}
+
+function projectStyle() {
+  const project=currentProject();
+  showDialog("Phong cách hình ảnh",'<form class="stack" data-form="project-style" data-story="'+h(project.id)+'">'+
+    '<p class="muted">'+h(project.title)+'</p>'+
+    '<label class="field"><span>Phong cách hình ảnh</span><textarea name="style" rows="5" maxlength="5000" aria-label="Phong cách hình ảnh">'+h(project.style)+'</textarea></label>'+
+    '<p class="muted">Khi phong cách đổi, Studio sẽ yêu cầu chuẩn bị lại hình. Bạn vẫn xem được video đã xuất.</p>'+
+    '<div class="actions"><button class="button primary">Lưu phong cách</button>'+button("Hủy","close")+'</div></form>');
+}
+function projectDelete(project, permanently=false) {
+  if (!project) throw Error("Dự án không còn trong danh sách.");
+  const label=permanently?"Xóa vĩnh viễn":"Chuyển vào Thùng rác";
+  showDialog(label,'<form class="stack" data-form="'+(permanently?"project-purge":"project-trash")+
+    '" data-story="'+h(project.id)+'" data-deleted-at="'+h(project.deleted_at||"")+'">'+
+    '<p><strong>'+h(project.title)+'</strong></p>'+
+    '<p class="muted">'+(permanently?"Các chương, ảnh, âm thanh, chat và video của dự án sẽ bị xóa vĩnh viễn.":
+      "Bạn có thể khôi phục dự án và các chương từ Thùng rác.")+'</p>'+
+    '<div class="actions"><button class="button danger-solid">'+label+'</button>'+button("Hủy","close")+'</div></form>');
+}
+function chatDelete(id) {
+  const chat=app.data.chats.find(row=>row.id===id);
+  if (!chat) return;
+  showDialog("Xóa cuộc chat",'<form class="stack" data-form="chat-delete" data-chat-id="'+h(id)+
+    '" data-story="'+h(app.story)+'" data-chapter="'+app.chapter+'">'+
+    '<p>Xóa <strong>'+h(chat.title)+'</strong> khỏi lịch sử của chương?</p>'+
+    '<div class="actions"><button class="button danger-solid">Xóa cuộc chat</button>'+button("Hủy","close")+'</div></form>');
+}
+function keepStepConfig(field) {
+  const form=field.closest('[data-form="step-config"]');
+  if (!form || app.edit || !currentNode()) return;
+  const key=configKey();
+  const version=configDrafts.get(key)?.version??app.data.flows[app.scope].version;
+  configDrafts.set(key,{version,value:applyNode(form,currentNode())});
+}
+
+function approvalDialog(id) {
+  const errors=reviewIssues(app.data).filter(issue=>issue.severity==="error");
+  if (!app.data.reviewRevision || !errors.length) throw Error("Mở lại báo cáo Kiểm định trước khi duyệt.");
+  showDialog("Duyệt với lỗi còn lại",'<form class="stack" data-form="approve-script-errors"'+
+    ' data-chapter-key="'+h(chapterKey())+'" data-scope="'+h(app.scope)+'" data-step="'+h(id)+
+    '" data-revision="'+h(app.data.reviewRevision)+'">'+
+    '<p>Còn <strong>'+errors.length+' lỗi kiểm định</strong>. Xem các lỗi dưới đây trước khi dùng bản kịch bản này để tạo hình.</p>'+
+    reviewIssueList(errors)+
+    '<div class="actions"><button class="button primary">Chấp nhận '+errors.length+' lỗi và duyệt</button>'+
+    button("Quay lại","close")+'</div></form>');
+}
+async function confirmStep(payload, closeDialog=false) {
+  const origin=chapterKey();
+  await action("confirm",payload);
+  if (closeDialog) modal.close();
+  await refreshCatalogue();
+  if (chapterKey()===origin) await loadView();
+  notice("Đã duyệt bước. Có thể tiếp tục flow.");
+}
+function setScriptMode(mode) {
+  const draft=editorDrafts().script;
+  if (mode==="scene" && draft?.json!==undefined) {
+    draft.value=parseScript(draft.json);
+    delete draft.json;
+  }
+  app.ui.scriptMode=mode;
+}
+
+function newProject() {
+  showDialog("Thêm dự án",'<form class="stack" data-form="project">'+
+    '<label class="field"><span>Tên bộ truyện</span><input name="title" type="text" maxlength="180" required></label>'+
+    '<label class="field"><span>Mã bộ</span><input name="story" type="text" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="60" placeholder="ten-bo-truyen" required></label>'+
+    '<label class="field"><span>Phong cách hình ảnh</span><textarea name="style" rows="3" maxlength="5000"></textarea></label>'+
+    '<div class="actions"><button class="button primary">Tạo dự án</button></div></form>');
+}
+function newChapter() {
+  showDialog("Nhập chương",'<form class="stack" data-form="chapter">'+
+    '<div class="field-row"><label class="field"><span>Số chương</span><input name="chapter" type="number" min="1" value="'+
+    (Math.max(0,...(currentProject().chapters || []).map(row=>row.number))+1)+'" required></label>'+
+    '<label class="field"><span>Tên chương</span><input name="title" type="text" maxlength="180" required></label></div>'+
+    '<label class="field"><span>Tệp văn bản TXT</span><input id="source-file" type="file" accept=".txt,text/plain"></label>'+
+    '<label class="field"><span>Văn bản chương</span><textarea id="source-text" name="source" rows="7" required></textarea></label>'+
+    '<label class="field"><span>Link nguồn nếu có</span><input name="sourceUrl" type="url"></label>'+
+    '<div class="actions"><button class="button primary">Nhập chương</button></div></form>');
+}
+function projectSettings() {
+  if (!app.data) throw Error("Nhập một chương để cấu hình dự án.");
+  showDialog("Cài đặt dự án",'<form class="stack" data-form="settings">'+
+    '<p class="muted">Model mặc định cho các bước AI và cuộc chat trong '+h(app.data.story.title)+'.</p>'+
+    modelFields(app.models,app.data.defaults,"project")+
+    '<div class="actions"><button class="button primary">Lưu cài đặt</button></div></form>');
+}
+function addStep() {
+  collectDraft();
+  const used = new Set(app.edit.nodes.map(node=>node.action));
+  const actions = app.boot.flowActions[app.scope].filter(key=>["ai","manual"].includes(key)||!used.has(key));
+  showDialog("Thêm bước",'<form class="stack" data-form="add-step">'+
+    '<label class="field"><span>Loại bước</span><select name="action">'+
+    actions.map(key=>option(key,app.boot.actions[key].title,"ai")).join("")+'</select></label>'+
+    '<label class="field"><span>Tên bước</span><input name="title" type="text" maxlength="120" placeholder="Dùng tên của loại bước"></label>'+
+    '<div class="actions"><button class="button primary">Thêm vào flow</button></div></form>');
+}
+function copyFlow() {
+  const choices=app.boot.projects.filter(row=>row.id!==app.story && row.chapters.length);
+  if (!choices.length) throw Error("Cần một dự án khác đã có chương để sao chép flow.");
+  showDialog("Sao chép flow từ dự án",'<form class="stack" data-form="copy-flow">'+
+    '<label class="field"><span>Dự án nguồn</span><select name="project">'+choices.map(row=>option(row.id,row.title,"")).join("")+'</select></label>'+
+    '<p class="muted">Bản sao sẽ vào bản nháp. Bấm Lưu flow để gắn vào dự án hiện tại.</p>'+
+    '<div class="actions"><button class="button primary">Sao chép</button></div></form>');
+}
+
+async function click(actionName, choice) {
+  switch (actionName) {
+    case "project": if(choice!==app.story) await selectProject(choice); break;
+    case "chapter": if(Number(choice)!==app.chapter) await selectChapter(choice); break;
+    case "page": await showPage(choice); break;
+    case "panel":
+      if (!app.data || app.edit || !Object.hasOwn(panelNames,choice)) break;
+      app.page="flow"; app.panel=choice;
+      saveSelection(); render();
+      if (matchMedia("(max-width: 920px)").matches) $(".workbench")?.scrollIntoView({block:"start"});
+      break;
+    case "scope":
+      app.scope=choice; app.page="flow"; app.tab="studio"; chooseNode(); saveSelection(); render(); break;
+    case "node":
+      collectDraft();
+      app.node=choice;
+      render(); break;
+    case "tab": app.tab=choice; render(); break;
+    case "run-all": await startFlow(); break;
+    case "resume-flow": await startFlow("",{resume:true}); break;
+    case "run-next": await startFlow("",{next:true}); break;
+    case "run-step": await startFlow(choice); break;
+    case "run-from-chat":
+      if (choice==="step" && !currentNode()) throw Error("Chọn bước cần chạy.");
+      app.chatSettings=modelValue("chat");
+      await startFlow(choice==="step"?app.node:"",{
+        instruction:(chatDrafts.get(chatKey())||"").trim(),model:app.chatSettings,surface:"chat",
+      });
+      break;
+    case "open-job-step":
+      openJobStep(app.flowJob);
+      render();
+      break;
+    case "open-review": {
+      const review=app.data.steps["2"].find(row=>row.action===(choice||"review"));
+      if (review) {
+        openJobStep({scope:"2",step:review.id});
+        render();
+      }
+      break;
+    }
+    case "reset-editor": {
+      const origin=chapterKey();
+      await loadView();
+      if (chapterKey()!==origin) break;
+      delete editorDrafts()[choice];
+      render();
+      break;
+    }
+    case "script-mode":
+      setScriptMode(choice);
+      render();
+      break;
+    case "edit-review-scene":
+      setScriptMode("scene");
+      app.ui.scene=choice;
+      await click("panel","script");
+      break;
+    case "add-line":
+    case "delete-line": {
+      const scene=selectedScene(scriptDraft().value);
+      if (!scene) break;
+      if (actionName==="add-line") scene.lines.push({speaker:"",listener:"",text:""});
+      else if (scene.lines.length>1) scene.lines.splice(Number(choice),1);
+      render();
+      if (actionName==="add-line") $('.script-line:last-of-type [data-script-key="speaker"]')?.focus();
+      break;
+    }
+    case "confirm":
+      await confirmStep({scope:app.scope,id:choice,revision:app.data.candidateRevision||"",
+        reviewRevision:app.data.reviewRevision||""});
+      break;
+    case "approve-script-manually": {
+      if (editorDrafts().script) throw Error("Lưu bản đang sửa hoặc nạp bản đã lưu trước khi duyệt.");
+      const origin=chapterKey();
+      try {
+        await action("script-approve-manual",{scriptRevision:app.data.scriptRevision});
+      } catch (error) {
+        if (chapterKey()===origin) await loadView().catch(()=>{});
+        throw error;
+      }
+      if (chapterKey()===origin) await loadView();
+      notice("Đã duyệt kịch bản thủ công. Có thể tiếp tục flow.");
+      break;
+    }
+    case "approve-script-errors":
+      approvalDialog(choice);
+      break;
+    case "run-repair-review": {
+      const review=app.data.steps["2"].find(row=>row.action==="review");
+      if (review) await startFlow(review.id);
+      break;
+    }
+    case "retry-repairs":
+      await startScriptRepairs(false);
+      break;
+    case "repair-discard":
+    case "repair-restore": {
+      const draft=repairDraft();
+      const pick=selectedRepair(draft);
+      if (!pick) break;
+      if (actionName==="repair-discard") {
+        draft.edits.set(pick.id,clone(pick.original));
+        draft.selected.set(pick.id,false);
+      } else {
+        draft.edits.delete(pick.id);
+        draft.selected.set(pick.id,true);
+      }
+      render();
+      break;
+    }
+    case "repair-add-line":
+    case "repair-delete-line":
+    case "repair-add-cast":
+    case "repair-delete-cast": {
+      const draft=repairDraft();
+      const pick=selectedRepair(draft);
+      if (!pick) break;
+      const scene=editableRepairScene(draft,pick);
+      if (actionName==="repair-add-line") scene.lines.push({speaker:"",listener:"",text:""});
+      if (actionName==="repair-delete-line" && scene.lines.length>1) scene.lines.splice(Number(choice),1);
+      if (actionName==="repair-add-cast") scene.cast.push({name:"",outfit:"",props:""});
+      if (actionName==="repair-delete-cast") scene.cast.splice(Number(choice),1);
+      render();
+      if (actionName.endsWith("-cast")) $('details.repair-cast')?.setAttribute("open","");
+      break;
+    }
+    case "new-project": newProject(); break;
+    case "new-chapter": newChapter(); break;
+    case "project-style": projectStyle(); break;
+    case "trash-project": projectDelete(currentProject()); break;
+    case "purge-project": projectDelete(app.trash.find(row=>row.id===choice),true); break;
+    case "restore-project": {
+      const row=app.trash.find(item=>item.id===choice);
+      if (!row) break;
+      const restored=await action("project-restore",{story:row.id,deletedAt:row.deleted_at});
+      await refreshCatalogue();
+      await selectProject(restored.id);
+      notice("Đã khôi phục "+restored.title+".");
+      break;
+    }
+    case "new-chat": {
+      const origin=chapterKey();
+      const result=await action("chat-create");
+      if (origin!==chapterKey()) break;
+      app.chatId=result.id;
+      await loadView();
+      $("#chat-message")?.focus();
+      break;
+    }
+    case "delete-chat": chatDelete(choice); break;
+    case "reset-config":
+      configDrafts.delete(configKey());
+      await loadView();
+      break;
+    case "settings": projectSettings(); break;
+    case "account":
+      accountDialog();
+      fetchAccount().then(()=>{if(modal.open&&$("#modal h2")?.textContent==="ChatGPT và hạn mức")accountDialog();}).catch(()=>{});
+      break;
+    case "refresh-account": await fetchAccount(true); accountDialog(); break;
+    case "login": {
+      const tab=window.open("about:blank","_blank");
+      try {
+        const result=await action("login");
+        if (tab) {tab.opener=null;tab.location.replace(result.url);}
+        else window.location.assign(result.url);
+        app.account.state="waiting";
+        updateHeader(); modal.close();
+        notice("Hoàn tất xác thực trong trang ChatGPT, rồi quay lại Studio.");
+      } catch(error) {tab?.close();throw error;}
+      break;
+    }
+    case "close": modal.close(); break;
+    case "edit-flow": app.edit=clone(app.data.flows[app.scope]); render(); break;
+    case "cancel-edit": app.edit=null; app.tab="studio"; render(); break;
+    case "save-flow":
+      collectDraft();
+      await action("flow",{scope:app.scope,flow:app.edit});
+      app.edit=null; app.tab="studio"; await loadView(); notice("Đã lưu phiên bản flow cho dự án."); break;
+    case "add-step": addStep(); break;
+    case "copy-flow": copyFlow(); break;
+    case "move-step": {
+      collectDraft();
+      const index=app.edit.nodes.findIndex(node=>node.id===app.node);
+      const next=index+Number(choice);
+      [app.edit.nodes[index],app.edit.nodes[next]]=[app.edit.nodes[next],app.edit.nodes[index]];
+      render(); break;
+    }
+    case "remove-step": {
+      collectDraft();
+      const removed=currentNode();
+      app.edit.nodes=app.edit.nodes.filter(node=>node.id!==removed.id).map(node=>({...node,
+        after:node.after.includes(removed.id)?[...new Set(node.after.filter(key=>key!==removed.id).concat(removed.after))]:node.after}));
+      app.node=app.edit.nodes[0].id; render(); break;
+    }
+    case "add-image-reference":
+      showDialog("Thêm mẫu nhân vật",'<form class="stack" data-form="image-reference" data-chapter-key="'+h(chapterKey())+'">'+
+        '<label class="field"><span>Tên nhân vật</span><input name="name" type="text" maxlength="120" required></label>'+
+        '<label class="field"><span>Chỉ dẫn tạo hình</span><textarea name="prompt" rows="5" maxlength="24000" required></textarea></label>'+
+        '<div class="actions"><button class="button primary">Thêm mẫu</button></div></form>');
+      break;
+    case "image-mode":
+      app.ui.imageMode=choice;
+      render();
+      break;
+    case "select-image":
+      selectImage(app.data.images.find(item=>item.id===choice));
+      break;
+    case "open-scene-group": {
+      const node=app.data.steps["2"].find(row=>row.action==="approve-sets");
+      if (!node) break;
+      app.ui.sceneGroup=choice;
+      openJobStep({scope:"2",step:node.id});
+      render();
+      break;
+    }
+    case "next-flagged-image": {
+      const flagged=app.data.images.filter(item=>item.kind===choice && item.status==="Chờ duyệt" && item.quality?.issues.length);
+      const next=flagged.findIndex(item=>item.id===app.ui.image)+1;
+      selectImage(flagged[next%flagged.length]);
+      requestAnimationFrame(()=>$(".image-quality")?.scrollIntoView({block:"nearest"}));
+      break;
+    }
+    case "generate-image":
+    case "image-repair-apply":
+    case "image-audit":
+    case "image-upscale": {
+      const image=app.data.images.find(item=>item.id===choice);
+      if (!image) throw Error("Chọn mã ảnh cần tạo.");
+      const repair=actionName==="image-repair-apply"?imageRepairText(app.ui,image).trim():"";
+      if (actionName==="image-repair-apply"&&!repair) throw Error("Nhập prompt sửa trước khi tạo lại.");
+      const endpoint=["generate-image","image-repair-apply"].includes(actionName)?"image-generate":actionName;
+      const job=await action(endpoint,{id:image.id,revision:image.imageRevision,repair});
+      applyJob(job);
+      break;
+    }
+    case "image-run-all":
+    case "image-approve-all": {
+      const generating=actionName==="image-run-all";
+      const items=imageBatchItems(choice,generating);
+      if (items.some(hasImagePromptDraft)) throw Error("Lưu prompt đã chỉnh trước khi xử lý tất cả.");
+      const origin=chapterKey();
+      const revisions=Object.fromEntries(items.map(item=>[item.id,item.imageRevision]));
+      let result;
+      try {
+        result=await action(actionName,{kind:choice,revisions});
+      } catch(error) {
+        if (chapterKey()===origin) await loadView().catch(()=>{});
+        throw error;
+      }
+      if (chapterKey()!==origin) break;
+      if (generating) applyJob(result);
+      else {
+        await loadView();
+        notice("Đã duyệt "+result.approved+" ảnh.");
+      }
+      break;
+    }
+    case "save-image-prompt": {
+      const id=app.ui.image;
+      const origin=chapterKey();
+      const prompt=$("#image-prompt").value;
+      const revision=app.ui.imagePrompts?.get(id)?.revision??app.data.images.find(item=>item.id===id)?.imageRevision;
+      await action("image-prompt",{id,prompt,revision});
+      if (chapterKey()===origin) {
+        if (app.ui.imagePrompts?.get(id)?.value===prompt) app.ui.imagePrompts.delete(id);
+        await loadView();
+      }
+      notice("Đã lưu prompt của công việc ảnh.");
+      break;
+    }
+    case "copy-image-prompt":
+      await navigator.clipboard.writeText($("#image-detailed-prompt").value); notice("Đã sao chép prompt chi tiết."); break;
+    case "copy-image-repair":
+      await navigator.clipboard.writeText($("#image-repair").value); notice("Đã sao chép prompt sửa."); break;
+    case "approve-image": {
+      const image=app.data.images.find(item=>item.id===choice);
+      if (!image) break;
+      await action("image-approve",{id:choice,revision:image.imageRevision});
+      await loadView();
+      notice("Đã duyệt ảnh "+choice+".");
+      break;
+    }
+    case "bundle": {
+      const bundle=await action("bundle",{id:choice});
+      const link=Object.assign(document.createElement("a"),{href:bundle.url,download:bundle.name});
+      link.click(); break;
+    }
+    case "assign-voice":
+    case "assign-role": {
+      const speaker=actionName==="assign-role"?$("#speaker-choice").value:"";
+      await action("voice",{voice:$("#voice-choice").value,speaker});
+      await loadView(); notice(speaker?"Đã gán giọng cho "+speaker+".":"Đã lưu giọng mặc định."); break;
+    }
+    case "library-video": app.libraryChoice=choice; render(); break;
+  }
+}
+
+async function submit(form) {
+  const values=Object.fromEntries(new FormData(form));
+  switch(form.dataset.form) {
+    case "scene-group":
+    case "scene-split": {
+      const origin=chapterKey();
+      const group=app.data.sceneGroups.find(item=>item.id===form.dataset.id);
+      if (!group) throw Error("Cụm cảnh đã thay đổi. Mở lại trước khi lưu.");
+      const draft=app.ui.sceneDrafts?.get(group.id);
+      if (form.dataset.form==="scene-split" && draft) throw Error("Lưu bố trí đang sửa trước khi tách cụm.");
+      const result=await action("scene-group",{
+        id:group.id,revision:draft?.revision??form.dataset.revision,
+        variant:values.variant??group.variant,staging:values.staging??group.staging,splitAt:values.splitAt??"",
+      });
+      if (origin===chapterKey()) {
+        app.ui.sceneDrafts?.delete(group.id);
+        app.ui.sceneGroup=result.id;
+        await loadView();
+        notice(values.splitAt?"Đã tách cụm cảnh.":"Đã lưu bố trí cảnh.");
+      }
+      break;
+    }
+    case "approve-script-errors":
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại chương và báo cáo cần duyệt.");
+      try {
+        await confirmStep({scope:form.dataset.scope,id:form.dataset.step,
+          reviewRevision:form.dataset.revision,acceptErrors:true},true);
+      } catch (error) {
+        modal.close();
+        await loadView().catch(()=>{});
+        throw error;
+      }
+      break;
+    case "script-repairs-apply": {
+      const origin=chapterKey();
+      const reviewRevision=form.dataset.reviewRevision;
+      if (reviewRevision!==app.data.reviewRevision) throw Error("Báo cáo kiểm định đã thay đổi.");
+      const fixes=repairRows(app.data,repairDraft()).filter(row=>row.selected).map(row=>({id:row.id,revised:row.sceneValue}));
+      if (!fixes.length) throw Error("Chọn cảnh đã sửa để áp dụng.");
+      await action("script-repairs-apply",{reviewRevision,fixes});
+      if (chapterKey()===origin) {
+        delete editorDrafts().repairs;
+        await loadView();
+        notice("Đã áp dụng sửa cho "+fixes.length+" cảnh. Bản mới cần được kiểm định.");
+      }
+      break;
+    }
+    case "image-reference": {
+      const origin=chapterKey();
+      if (form.dataset.chapterKey!==origin) throw Error("Mở lại chương cần thêm mẫu.");
+      const added=await action("image-reference",values);
+      modal.close();
+      if (chapterKey()===origin) {
+        app.ui.imageSelections??={};
+        app.ui.imageSelections.reference=added.id;
+        await loadView();
+        notice("Đã thêm mẫu nhân vật.");
+      }
+      break;
+    }
+    case "project": {
+      const created=await action("project",values);
+      modal.close(); await refreshCatalogue(); await selectProject(created.id);
+      notice("Đã tạo dự án."); break;
+    }
+    case "project-style": {
+      const story=form.dataset.story;
+      await action("project-style",{story,style:values.style});
+      modal.close(); await refreshCatalogue(); await loadView();
+      notice("Đã lưu phong cách hình ảnh."); break;
+    }
+    case "project-trash":
+    case "project-purge": {
+      const story=form.dataset.story;
+      const trash=form.dataset.form==="project-trash";
+      await action(form.dataset.form,{story,...(trash?{}:{deletedAt:Number(form.dataset.deletedAt)})});
+      modal.close();
+      if (!trash) [drafts,configDrafts,chatDrafts].forEach(items=>{
+        for (const key of items.keys()) if (key.startsWith(story+":")) items.delete(key);
+      });
+      await refreshCatalogue();
+      if (app.story===story) await selectProject(app.boot.projects[0]?.id||"");
+      await showPage("trash");
+      notice(trash?"Đã chuyển dự án vào Thùng rác.":"Đã xóa vĩnh viễn dự án.");
+      break;
+    }
+    case "chat-delete": {
+      const story=form.dataset.story;
+      const chapter=Number(form.dataset.chapter);
+      const id=form.dataset.chatId;
+      await action("chat-delete",{story,chapter,chatId:id});
+      modal.close();
+      chatDrafts.delete(story+":"+chapter+":"+id);
+      if (app.story===story && app.chapter===chapter) {
+        app.chatJobs.delete(id);
+        if (app.chatId===id) app.chatId="";
+        await loadView();
+      }
+      notice("Đã xóa cuộc chat.");
+      break;
+    }
+    case "chapter":
+      await action("chapter",{...values,chapter:Number(values.chapter)});
+      modal.close(); await refreshCatalogue(); await selectChapter(values.chapter);
+      notice("Đã nhập chương."); break;
+    case "settings":
+      await action("settings",{settings:modelValue("project")});
+      modal.close(); await loadView(); notice("Đã lưu model mặc định."); break;
+    case "step-config": {
+      const node=currentNode();
+      const edited=applyNode(form,node);
+      if (app.edit) {
+        app.edit.nodes=app.edit.nodes.map(row=>row.id===node.id?edited:row);
+        render(); notice("Đã áp dụng vào bản nháp."); break;
+      }
+      const key=configKey();
+      const flow=app.data.flows[app.scope];
+      const version=configDrafts.get(key)?.version??flow.version;
+      await action("flow",{scope:app.scope,flow:{...flow,version,nodes:flow.nodes.map(row=>row.id===node.id?edited:row)}});
+      configDrafts.delete(key);
+      await loadView(); notice("Đã lưu cấu hình bước."); break;
+    }
+    case "add-step": {
+      const config=app.boot.actions[values.action];
+      const id="buoc-"+crypto.randomUUID().slice(0,8);
+      const after=app.node?[app.node]:[];
+      app.edit.nodes.push({id,action:values.action,title:values.title.trim()||config.title,
+        description:config.description,prompt:"",settings:{},after});
+      app.node=id;
+      modal.close(); render(); break;
+    }
+    case "copy-flow": {
+      const project=app.boot.projects.find(item=>item.id===values.project);
+      const source=await request("/api/view?"+query({story:project.id,chapter:project.chapters[0].number}));
+      app.edit={...clone(source.flows[app.scope]),version:app.data.flows[app.scope].version};
+      app.node=app.edit.nodes[0].id;
+      modal.close(); render(); break;
+    }
+    case "source-edit":
+    case "script-edit": {
+      const editor=form.dataset.form==="source-edit"?"source":"script";
+      const origin=chapterKey();
+      const draftsForChapter=editorDrafts();
+      const revision=form.dataset.revision;
+      const payload=editor==="source"?{source:values.source}:{
+        script:app.ui.scriptMode==="json"?parseScript($("#script-json").value):
+          draftsForChapter.script?.value??app.data.script,
+      };
+      let saved;
+      try {
+        saved=await action(editor,{...payload,revision});
+      } catch (error) {
+        if (chapterKey()===origin) await loadView().catch(()=>{});
+        throw error;
+      }
+      delete draftsForChapter[editor];
+      if (chapterKey()!==origin) break;
+      await loadView();
+      if (chapterKey()!==origin) break;
+      if (!saved.changed) {
+        notice("Nội dung đã được lưu.");
+        break;
+      }
+      const rows=app.data.steps["2"];
+      const target=rows.find(row=>row.action===(editor==="source"?"read":"review"));
+      const next=target?.status==="blocked"?rows.find(row=>["ready","waiting"].includes(row.status)):target;
+      if (next) openJobStep({scope:"2",step:next.id},true);
+      render();
+      if (editor==="source") notice("Đã lưu văn bản. Chương đã về bước Đọc hiểu.");
+      else if (target?.status==="blocked" && next) notice("Đã lưu kịch bản. Hoàn tất "+next.title+" trước khi kiểm định.");
+      else notice("Đã lưu kịch bản. Chạy Kiểm định để duyệt bản mới.");
+      break;
+    }
+    case "chat": {
+      const message=values.message.trim();
+      if (!message) throw Error("Nhập lời nhắn cho Codex.");
+      const origin=chapterKey();
+      const selected=app.chatId;
+      const key=chatKey();
+      app.chatSettings=modelValue("chat");
+      const job=await action("chat",{message,chatId:selected,settings:app.chatSettings,scope:app.scope,step:app.node});
+      if (chapterKey()!==origin) break;
+      if (chatDrafts.get(key)===values.message) {
+        chatDrafts.delete(key);
+        if (app.chatId===selected && $("#chat-message")) $("#chat-message").value="";
+      }
+      if (!selected && !app.chatId) {
+        app.chatId=job.chatId;
+        await loadView();
+      }
+      applyJob(job);
+      break;
+    }
+    case "audition": {
+      const origin=chapterKey();
+      app.ui.sample=values.text;
+      app.ui.voice=values.voice;
+      const job=await action("audition",{voice:values.voice,text:values.text});
+      if (chapterKey()!==origin) break;
+      if (live(job)) notice("Đang tạo mẫu nghe thử.");
+      applyJob(job,true);
+      break;
+    }
+    case "image-upload":
+    case "audio-upload": {
+      const image=form.dataset.form==="image-upload";
+      const file=values.file;
+      if (!file?.size) throw Error("Chọn tệp để nhập.");
+      const filters=context({kind:image?"image":"audio",id:image?form.dataset.imageId:app.ui.line,
+        origin:image?values.origin:values.vbee?"vbee":"nhap-tep",name:file.name,
+        ...(image?{revision:form.dataset.imageRevision}:{})});
+      await request("/api/upload?"+query(filters),{body:file,raw:true});
+      await loadView(); notice(image?"Đã nhập ảnh. Hãy xem và duyệt.":"Đã nhập âm thanh."); break;
+    }
+  }
+}
+document.addEventListener("click",async event=>{
+  const target=event.target.closest("[data-action]");
+  if(!target||target.disabled||target.hasAttribute("data-loading")) return;
+  target.setAttribute("data-loading","");
+  try {await click(target.dataset.action,target.dataset.value||"");}
+  catch(error){notice(error.message,true);}
+  finally{target.removeAttribute("data-loading");}
+});
+document.addEventListener("submit",async event=>{
+  if (!event.target.dataset.form) return;
+  event.preventDefault();
+  const form=event.target;
+  const submitter=event.submitter;
+  if (form.dataset.submitting || submitter?.disabled) return;
+  form.dataset.submitting="1";
+  if (submitter) submitter.disabled=true;
+  try {await submit(form);}
+  catch(error) {notice(error.message,true);}
+  finally {
+    delete form.dataset.submitting;
+    if (submitter) submitter.disabled=false;
+    refreshFlowBoard();
+  }
+});
+document.addEventListener("change",async event=>{
+  const field=event.target;
+  if (field.matches(".model-select")) modelChange(field);
+  keepStepConfig(field);
+  if (field.matches("#chat-model,#chat-effort")) app.chatSettings=modelValue("chat");
+  if (field.id==="chat-picker" && field.value!==app.chatId) {
+    app.chatId=field.value;
+    try {await loadView();} catch(error) {notice(error.message,true);}
+  }
+  if (field.id==="replace-source-file" && field.files[0]) {
+    const origin=chapterKey();
+    try {
+      const file=field.files[0];
+      if (file.size>6*1024*1024) throw Error("Chọn tệp TXT tối đa 6 MB.");
+      const raw=await file.text();
+      if (raw.length>2000000) throw Error("Văn bản vượt quá 2 triệu ký tự.");
+      if (chapterKey()!==origin) return;
+      const saved=editorDrafts().source;
+      editorDrafts().source={value:raw,revision:saved?.revision??app.data.sourceRevision};
+      if (app.panel==="source" && app.page==="flow") render();
+    } catch(error) {notice(error.message,true);}
+  }
+  if (field.id==="script-scene") {app.ui.scene=field.value;render();}
+  if (field.id==="repair-scene") {repairDraft().scene=field.value;render();}
+  if (field.id==="repair-include") {
+    const draft=repairDraft();
+    draft.selected.set(draft.scene,field.checked);
+    refreshRepairActions();
+  }
+  if (field.id==="source-file" && field.files[0]) {
+    try {$("#source-text").value=await field.files[0].text();}
+    catch(error){notice(error.message,true);}
+  }
+  if (field.id==="image-choice") {
+    selectImage(app.data.images.find(item=>item.id===field.value));
+  }
+  if (field.id==="scene-group-choice") {
+    app.ui.sceneGroup=field.value;
+    render();
+  }
+  if (field.id==="video-choice") {app.ui.video=field.value;render();}
+  if (field.id==="line-choice") {app.ui.line=field.value;render();}
+  if (field.id==="voice-choice") {app.ui.voice=field.value;}
+  if (field.id==="speaker-choice") {app.ui.speaker=field.value;}
+});
+document.addEventListener("input",event=>{
+  const field=event.target;
+  if(field.id==="chat-message") chatDrafts.set(chatKey(),field.value);
+  if (field.matches('[data-form="step-config"] input,[data-form="step-config"] textarea')) keepStepConfig(field);
+  if (field.id==="chapter-source") {
+    editorDrafts().source={value:field.value,revision:field.form.dataset.revision};
+    $("#source-length").textContent=field.value.length.toLocaleString("vi-VN")+" ký tự";
+  }
+  if (field.id==="image-prompt") {
+    app.ui.imagePrompts??=new Map();
+    const item=app.data.images.find(row=>row.id===app.ui.image);
+    const draft=app.ui.imagePrompts.get(item.id);
+    app.ui.imagePrompts.set(item.id,{value:field.value,revision:draft?.revision??item.imageRevision});
+    refreshImageControls();
+  }
+  if (field.id==="image-repair") {
+    const item=app.data.images.find(row=>row.id===app.ui.image);
+    if (item) keepImageRepair(app.ui,item,field.value);
+    refreshImageControls();
+  }
+  if (field.form?.dataset.form==="scene-group") {
+    app.ui.sceneDrafts??=new Map();
+    const id=field.form.dataset.id;
+    const draft=app.ui.sceneDrafts.get(id);
+    const {variant,staging}=Object.fromEntries(new FormData(field.form));
+    app.ui.sceneDrafts.set(id,{variant,staging,revision:draft?.revision??field.form.dataset.revision});
+  }
+  if (field.id==="script-json") scriptDraft().json=field.value;
+  if (field.dataset.scriptKey) copyScriptField(field);
+  if(event.target.matches('[data-form="audition"] textarea')) app.ui.sample=event.target.value;
+});
+async function start() {
+  try {
+    await refreshCatalogue();
+    const saved=JSON.parse(localStorage.getItem("truyen-studio-selection")||"{}");
+    if (Object.hasOwn(panelNames,saved.panel)) app.panel=saved.panel;
+    const project=app.boot.projects.find(item=>item.id===saved.story)||app.boot.projects[0];
+    if (project) {
+      const chapter=project.chapters.find(item=>item.number===saved.chapter) ||
+        project.chapters.find(item=>!item.published)||project.chapters.at(-1);
+      app.story=project.id; app.chapter=chapter?.number||0; app.scope=saved.scope==="1"?"1":"2";
+      if (saved.story===app.story && saved.chapter===app.chapter && typeof saved.chatId==="string") app.chatId=saved.chatId;
+      await loadView(false);
+    } else render();
+  } catch(error) {
+    $("#workspace").innerHTML=callout(error.message,"error");
+  }
+  fetchAccount().catch(()=>{});
+  setInterval(()=>fetchAccount().catch(()=>{}),6500);
+  setInterval(()=>document.querySelectorAll("[data-step-clock]").forEach(clock=>{
+    clock.textContent=durationText(Math.max(0,Date.now()/1000-Number(clock.dataset.stepClock)));
+  }),1000);
+}
+start();

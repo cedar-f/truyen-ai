@@ -1,0 +1,34 @@
+# Dữ liệu Studio và môi trường cục bộ
+/data/
+/.runtime/
+.venv/
+
+# Tệp môi trường cá nhân
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/build/
+/dist/
+
+# Tệp xuất thử ở thư mục gốc
+/*.log
+/*.mp4
+/*.srt
+/*.wav
+/*.mp3
+/*.m4a
+/[0-9]
+/[0-9][0-9]
+
+Thumbs.db
+Desktop.ini
+.DS_Store

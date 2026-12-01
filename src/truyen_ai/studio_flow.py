@@ -1,0 +1,199 @@
+"""Flow definitions stored per story and verified before they can run."""
+from __future__ import annotations
+
+import re
+from copy import deepcopy
+from pathlib import Path
+
+from .store import StoryError, digest, json_text, read_json, write_json
+
+ACTIONS = {
+    "project": ("Hồ sơ bộ truyện", "Quản lý ảnh mẫu, bối cảnh dùng lại, phong cách và giọng của bộ.", "project"),
+    "chapter": ("Dựng và duyệt chương", "Mở Flow 2 và bàn giao chương theo thứ tự.", "project"),
+    "handoff": ("Bàn giao chương", "Lưu diễn biến và phiên bản hình để chương sau kế thừa.", "project"),
+    "read": ("Đọc hiểu", "Chia đoạn và xác định sự kiện, người nói và chi tiết cần đối chiếu.", "ai"),
+    "write": ("Biên kịch", "Viết lời kể, thoại và lời bình theo từng cảnh.", "ai"),
+    "review": ("Kiểm định", "So kịch bản với nguồn và hồ sơ nối mạch.", "ai"),
+    "approve-script": ("Duyệt kịch bản", "Bạn xem ghi chú và chốt lời trước khi dựng hình.", "gate"),
+    "art": ("Chuẩn bị tạo hình", "Lấy ảnh mẫu theo vai và chuẩn bị prompt cho từng cảnh.", "image"),
+    "approve-characters": ("Duyệt mẫu nhân vật", "Chốt khuôn mặt và tạo hình nhân vật để các khung dùng lại.", "gate"),
+    "approve-sets": ("Dựng bối cảnh", "Chốt ảnh chuẩn, bố trí và biến thể cho từng cụm cảnh.", "gate"),
+    "gemini": ("Duyệt khung truyện", "Tạo hoặc nhập ảnh cho từng cảnh rồi duyệt khung hình.", "gate"),
+    "voice": ("Giọng đọc", "Chọn giọng, nghe thử và tạo hoặc nhập âm thanh cho từng lượt lời.", "audio"),
+    "render": ("Dựng video", "Ráp ảnh, giọng và phụ đề để xem thử.", "video"),
+    "approve-video": ("Duyệt bản dựng", "Xem MP4 và chốt bản bàn giao cho chương sau.", "gate"),
+    "ai": ("Bước Codex", "Mô tả công việc và kết quả bạn muốn nhận từ Codex.", "ai"),
+    "manual": ("Duyệt thủ công", "Ghi rõ việc cần xem trước khi cho flow đi tiếp.", "gate"),
+}
+FLOW_ACTIONS = {
+    "1": ("project", "chapter", "handoff", "ai", "manual"),
+    "2": ("read", "write", "review", "approve-script", "art", "approve-characters", "approve-sets", "gemini",
+          "voice", "render", "approve-video", "ai", "manual"),
+}
+AI_ACTIONS = {"read", "write", "review", "art", "ai"}
+IMAGE_GATES = {"reference": "approve-characters", "background": "approve-sets", "shot": "gemini"}
+GATES = {"approve-script", *IMAGE_GATES.values(), "approve-video", "manual"}
+LEGACY_IMAGE_GATE = (
+    "Gemini và duyệt ảnh", "Tạo hoặc nhập ảnh đúng mã. Duyệt mẫu trước khi duyệt cảnh có nhân vật đó.",
+)
+KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
+CHOICES = {
+    "provider": {"codex"},
+    "artMode": {"local", "codex"},
+    "voiceMode": {"local", "manual"},
+    "sceneLabels": {"hide", "show"},
+    "resolution": {"720p", "1080p"},
+}
+
+
+def text(value, limit: int, label: str) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise StoryError(f"{label} phải là văn bản tối đa {limit} ký tự.")
+    return value.strip()
+
+
+def settings(value: dict) -> dict:
+    if not isinstance(value, dict):
+        raise StoryError("Cấu hình bước cần là một đối tượng.")
+    result = {field: text(value.get(field, ""), 100, field) for field in ("model", "effort")}
+    for field, choices in CHOICES.items():
+        selected = value.get(field, "")
+        if selected and selected not in choices:
+            raise StoryError(f"Giá trị {field} chưa được hỗ trợ.")
+        result[field] = selected or ""
+    return {key: entry for key, entry in result.items() if entry}
+
+
+def step_inputs(node: dict) -> dict:
+    action = node["action"]
+    inputs = {"action": action}
+    if action in AI_ACTIONS or action == "manual":
+        inputs["guidance"] = "\n".join(filter(None, (node["description"], node["prompt"])))
+    options = {"art": ("artMode", "local"), "voice": ("voiceMode", "local"), "render": ("sceneLabels", "hide")}
+    if action in options:
+        key, fallback = options[action]
+        inputs[key] = node["settings"].get(key, fallback)
+    if action == "render" and node["settings"].get("resolution") == "1080p":
+        inputs["resolution"] = "1080p"
+    return inputs
+
+
+def writer_key(writer: dict) -> str:
+    return digest(json_text(step_inputs(writer)))
+
+
+def default_flow(scope: str) -> dict:
+    actions = FLOW_ACTIONS[scope][:-2]
+    return {"nodes": [
+        {
+            "id": key, "action": key, "title": ACTIONS[key][0], "description": ACTIONS[key][1],
+            "prompt": "", "after": [actions[index - 1]] if index else [], "settings": {},
+        }
+        for index, key in enumerate(actions)
+    ]}
+
+
+def ordered(nodes: list[dict]) -> list[dict]:
+    pending, result, seen = list(nodes), [], set()
+    while pending:
+        candidate = next((node for node in pending if set(node["after"]) <= seen), None)
+        if candidate is None:
+            raise StoryError("Các bước đang phụ thuộc vòng tròn hoặc trỏ tới một bước chưa có.")
+        pending.remove(candidate)
+        result.append(candidate)
+        seen.add(candidate["id"])
+    return result
+
+
+def checked(scope: str, document: dict) -> dict:
+    allowed = FLOW_ACTIONS.get(scope)
+    nodes = document.get("nodes") if isinstance(document, dict) else None
+    if not allowed or not isinstance(nodes, list) or not 1 <= len(nodes) <= 41:
+        raise StoryError("Mỗi flow cần từ 1 đến 41 bước.")
+    clean, ids, builtins = [], set(), set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise StoryError("Bước phải là một đối tượng.")
+        tag, action = node.get("id"), node.get("action")
+        if not isinstance(tag, str) or not KEY.fullmatch(tag) or tag in ids or action not in allowed:
+            raise StoryError("Mã bước phải duy nhất và loại bước phải phù hợp với flow.")
+        if action not in {"ai", "manual"} and action in builtins:
+            raise StoryError(f"Chỉ dùng một bước {ACTIONS[action][0]} trong mỗi flow.")
+        ids.add(tag)
+        builtins.add(action)
+        title = text(node.get("title", ""), 120, "Tên bước")
+        deps = node.get("after", [])
+        if not title or not isinstance(deps, list) or any(not isinstance(dep, str) for dep in deps):
+            raise StoryError("Cần tên bước và danh sách bước phụ thuộc.")
+        clean.append({
+            "id": tag, "action": action, "title": title,
+            "description": text(node.get("description", ""), 3000, "Mô tả"),
+            "prompt": text(node.get("prompt", ""), 18000, "Prompt"),
+            "after": list(dict.fromkeys(deps)),
+            "settings": settings(node.get("settings", {})),
+        })
+        note = text(node.get("note", ""), 1000, "Ghi chú hiển thị")
+        if note:
+            clean[-1]["note"] = note
+    ordered(clean)
+    return {"nodes": clean}
+
+
+def version(document: dict) -> str:
+    return digest(json_text(document))[:16]
+
+
+def prepend_image_gate(document: dict, action: str) -> dict | None:
+    nodes = document["nodes"]
+    if any(node["action"] == action for node in nodes):
+        return
+    gate = next((node for node in nodes if node["action"] == IMAGE_GATES["shot"]), None)
+    if gate is None:
+        return
+    ids = {node["id"] for node in nodes}
+    tag = action
+    number = 2
+    while tag in ids:
+        tag = f"{action}-{number}"
+        number += 1
+    title, description, _ = ACTIONS[action]
+    nodes.insert(nodes.index(gate), {
+        "id": tag, "action": action, "title": title, "description": description,
+        "prompt": "", "after": gate["after"], "settings": dict(gate["settings"]),
+    })
+    gate["after"] = [tag]
+    return gate
+
+
+def load_flow(folder: Path, scope: str) -> dict:
+    if scope not in FLOW_ACTIONS:
+        raise StoryError("Chọn Flow 1 hoặc Flow 2.")
+    path = folder / "studio" / f"flow-{scope}.json"
+    if path.is_file():
+        saved = read_json(path)
+        document = checked(scope, saved)
+        if scope == "2":
+            if saved.get("format") not in (2, 3):
+                gate = prepend_image_gate(document, IMAGE_GATES["reference"])
+                if gate:
+                    for index, field in enumerate(("title", "description")):
+                        if gate[field] == LEGACY_IMAGE_GATE[index]:
+                            gate[field] = ACTIONS[gate["action"]][index]
+            if saved.get("format") != 3:
+                prepend_image_gate(document, IMAGE_GATES["background"])
+    else:
+        document = default_flow(scope)
+    return {**document, "version": version(document)}
+
+
+def save_flow(folder: Path, scope: str, value: dict) -> dict:
+    document = checked(scope, value)
+    revision = version(document)
+    if value.get("version") != load_flow(folder, scope)["version"]:
+        raise StoryError("Flow đã thay đổi trong cửa sổ khác. Nạp lại trước khi lưu.")
+    saved = {**deepcopy(document), "version": revision}
+    path = folder / "studio"
+    stored = {**saved, "format": 3}
+    write_json(path / "versions" / f"flow-{scope}-{revision}.json", stored)
+    write_json(path / f"flow-{scope}.json", stored)
+    return saved
