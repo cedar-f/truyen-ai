@@ -4,7 +4,7 @@
 
 - Mở PowerShell tại thư mục chứa `README.md`. Máy cần kết nối để tải runtime và để Codex gọi dịch vụ.
 - Chạy `.\scripts\setup.ps1 -Voice -VieNeu` để cài Piper và VieNeu vào `.runtime/`. Thêm `-ExtraVoices` để lấy hai giọng Piper bổ sung. Cài với `.\scripts\setup.ps1` nếu quy trình chỉ nhập tệp âm thanh. Lần đầu tạo giọng VieNeu tải model công khai về máy.
-- Chạy `.\scripts\run.ps1 doctor` để kiểm tra đường dẫn. Codex CLI phải có trên PATH hoặc được truyền qua `--codex`. Đăng nhập bằng `codex login` nếu trạng thái yêu cầu.
+- Chạy `.\scripts\run.ps1 doctor` để kiểm tra đường dẫn. Codex CLI phải có trên PATH hoặc được truyền qua `--codex`. Đăng nhập bằng `codex login` nếu trạng thái yêu cầu. Khi nhận lại dữ liệu từ người khác, trỏ `--data` vào thư mục chứa SQLite. [Cài đặt và khôi phục](van-hanh.md).
 - Mở app bằng `.\scripts\run.ps1 gui`. Có thể dùng các lệnh bên dưới từ PowerShell.
 
 ## Chạy theo CLI
@@ -25,7 +25,7 @@ Ví dụ dùng mã bộ `hac-am-tay-du`, chương 1. Hai lệnh nhập dành cho
 
 `draft` đã gọi kiểm định. Dùng `review` sau khi chỉnh `script.json`, hoặc để xem lại kết quả theo lựa chọn model của lệnh. Thứ tự của `sections` theo `segments.json`. Hai bản ghi kịch bản và kiểm định phải khớp khi duyệt. Lỗi nghiêm trọng cần sửa, kiểm định lại hoặc xác nhận rõ bằng `approve --accept-errors`. Ghi chú mức `warning` hỗ trợ quyết định biên tập.
 
-Với bản dựng mới, mỗi cảnh có trường `narrative_mode`. Dùng `hien-tai` cho thời điểm neo của chương, `hoi-tuong` cho chuyện đã xảy ra được kể lại và `suy-nghi` cho hình dung hoặc suy luận. Video tự gắn nhãn tiếng Việt ở góc trên trái khi trường này có giá trị. Dùng `timeline` để quản lý ngoại trang, đạo cụ và địa điểm theo mốc.
+Mỗi cảnh mới có trường `narrative_mode`. Dùng `hien-tai` cho thời điểm neo của chương, `hoi-tuong` cho chuyện đã xảy ra được kể lại và `suy-nghi` cho hình dung hoặc suy luận. Lệnh CLI `render` có thể gắn nhãn ở góc trên trái. Studio và hai script Flow mặc định ẩn nhãn. Dùng `timeline` để quản lý ngoại trang, đạo cụ và địa điểm theo mốc.
 
 Các tùy chọn toàn cục đứng trước tên lệnh. Ví dụ `--effort high`, `--timeout 240` hoặc `--data C:\Data\truyen-thu`. Tham số độ dài và số cảnh của `draft` được lưu khi phân đoạn lần đầu. Sau khi tạo kịch bản, bản JSON đã lưu là bản dùng để chỉnh và duyệt.
 
@@ -103,7 +103,7 @@ Lệnh in đường dẫn tới MP4 vừa xuất. Để chỉ ẩn nhãn **Suy n
 | Hết hạn mức hoặc hết thời gian Codex | Xem tệp `.log` trong `jobs/` nếu lệnh có ghi. Chạy lại cùng bước sau khi phiên đăng nhập và hạn mức sẵn sàng. Kết quả đã kiểm tra sẽ được đọc lại. |
 | Codex trả sai dữ liệu | Xem tệp `.invalid.json` hoặc lỗi có mã cảnh. App kiểm tra JSON trước khi dùng, và ghi rõ bước lỗi. |
 | Báo còn lỗi hoặc kịch bản vừa sửa | Mở `script.json` cạnh `source.txt` và `review.json`, sửa đúng cảnh rồi **Kiểm định lại**. |
-| Công việc ảnh báo **Chờ mẫu** | Nhập và duyệt tờ nhận diện cho các công việc **Mẫu**. Sau đó xuất lại bộ tệp của khung cần vẽ. |
+| Công việc ảnh báo **Chờ mẫu** hoặc **Chờ bối cảnh** | Nhập và duyệt ảnh mẫu nhân vật hoặc bối cảnh cần thiết. Sau đó xuất lại bộ tệp của khung cần vẽ. |
 | Thiếu DLL khi tạo giọng | Chạy lại `.\scripts\setup.ps1 -Voice -VieNeu`. Bước cài dùng gói [Visual C++ Runtime của Microsoft](https://learn.microsoft.com/en-us/troubleshoot/developer/visualstudio/cpp/libraries/c-runtime-packages-desktop-bridge) trong `.runtime/`. |
 | Thiếu tệp tiếng khi xuất | Xem `lines`, tạo giọng trên máy hoặc nhập lại đúng lượt lời. Chỉnh câu thoại làm lượt tiếng cũ cần được tạo lại. |
 | Bộ truyện đang được xử lý | Chờ cửa sổ hoặc lệnh đang dùng bộ hoàn tất. App dùng khóa theo bộ để tránh hai tác vụ ghi đồng thời. |

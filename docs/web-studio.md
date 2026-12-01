@@ -1,13 +1,12 @@
 # Truyện AI Studio
 
-Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, Flow 1 và Flow 2 PowerShell. Trình duyệt mở trang nội bộ ở cổng 8765.
+Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, Flow 1 và Flow 2 PowerShell. Mở PowerShell tại thư mục repo sau khi [cài runtime](van-hanh.md#cài-đặt-và-khởi-chạy).
 
 ```powershell
-Set-Location C:\Data\truyen-ai
 .\scripts\run.ps1 web --open
 ```
 
-Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa sổ PowerShell trong lúc làm việc. Dừng server bằng Ctrl+C. Dùng `web --port 8766 --open` nếu muốn đổi cổng.
+Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa sổ PowerShell trong lúc làm việc. Dừng server bằng Ctrl+C. Dùng `web --port 8766 --open` nếu muốn đổi cổng. Để tiếp quản công việc trên máy khác, mở bản sao dữ liệu bằng `--data`. [Quy trình khôi phục](van-hanh.md#sao-lưu-và-khôi-phục-dữ-liệu).
 
 ## Quản lý dự án và Thùng rác
 
