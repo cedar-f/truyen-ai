@@ -12,13 +12,22 @@ REVIEW_SCHEMA = obj(
     issues=array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT)),
     prompt=TEXT,
 )
+REFERENCE_CHECKS = (
+    "Kiểm tra tờ mẫu nhân vật để dùng lại trong các khung truyện. So nhận diện, tuổi, dáng người, "
+    "ngoại trang, đạo cụ và độ rõ ở các góc theo yêu cầu. Chấp nhận tỷ lệ cách điệu khi các góc vẫn "
+    "nhận ra cùng một người. Chỉ áp dụng số đo cụ thể nếu yêu cầu đã ghi số đo. Chỉ báo vấn đề "
+    "về tỷ lệ khi hình bị biến dạng rõ hoặc hình dáng mâu thuẫn giữa các góc và ảnh hưởng đến nhận diện."
+)
 
 
 def review_input(run, plan, item):
     request = run.image_request(plan, item)
     source = run.store.asset(item["file"])
     references = [ref for ref in request["references"] if ref["file"] and ref["file"] != item["file"]]
-    revision = digest(json_text([item["file"], item.get("image_basis"), request["prompt"], references]))
+    inputs = [item["file"], item.get("image_basis"), request["prompt"], references]
+    if item["kind"] == "reference":
+        inputs.append(REFERENCE_CHECKS)
+    revision = digest(json_text(inputs))
     return request, source, references, revision
 
 
@@ -74,8 +83,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
     attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
                        for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
     checks = {
-        "reference": "Kiểm tra tờ mẫu nhân vật. So nhận diện, tỷ lệ, tuổi, ngoại trang và đạo cụ theo yêu cầu. "
-                     "Các góc trên tờ mẫu cần cùng một người. Kiểm tra độ rõ của nét mặt và dấu hiệu nhận diện.",
+        "reference": REFERENCE_CHECKS,
         "background": "Kiểm tra ảnh chuẩn bối cảnh. So địa hình, dấu mốc, lối vào, ánh sáng và biến thể với yêu cầu. "
                       "Kiểm tra ảnh có lẫn nhân vật, chữ hoặc dấu mờ gây nhiễu không.",
         "shot": "Kiểm tra khung truyện. Quan sát nền, dấu mốc, hướng nhìn, khuôn mặt, ngoại trang, diễn xuất và độ rõ. "

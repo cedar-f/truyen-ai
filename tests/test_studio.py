@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from truyen_ai import image_review
 from truyen_ai.agents import CodexTimeout
 from truyen_ai.contracts import CONTRACTS
 from truyen_ai.image_review import REVIEW_SCHEMA
@@ -36,7 +37,7 @@ class SampleCodex:
     def options(self, model, effort):
         return {"model": model or "fixture-model", "effort": effort or "low"}
 
-    def status(self):
+    def status(self, *, refresh=False):
         return {"state": "signed-out"}
 
     def turn(self, prompt, options, *, schema=None, emit, **kwargs):
@@ -882,7 +883,13 @@ class StudioTests(unittest.TestCase):
     def test_run_all_with_ai_repairs_to_strict_threshold_and_hands_off_the_chapter(self):
         self.assertEqual({"timeoutMinutes": 60, "impactLimit": 4}, self.view()["automation"])
         self.configure("art", settings={"artMode": "local"})
-        self.provider.status = lambda: {"state": "connected"}
+        status_checks = []
+
+        def status(*, refresh=False):
+            status_checks.append(refresh)
+            return {"state": "signed-out" if len(status_checks) == 1 else "connected"}
+
+        self.provider.status = status
         original = self.provider.turn
         repair_turns, deadlines, image_requests = [], [], []
 
@@ -933,6 +940,7 @@ class StudioTests(unittest.TestCase):
                 "autoAll": True, "timeoutMinutes": 62, "impactLimit": 4,
             }))
         self.assertEqual("done", job["state"], job["message"])
+        self.assertEqual([False, True], status_checks[:2])
         self.assertEqual([[10, 4], [4], [4], [4]], repair_turns)
         self.assertEqual({62 * 60}, set(deadlines))
         self.assertEqual(3, len(image_requests))
@@ -964,8 +972,10 @@ class StudioTests(unittest.TestCase):
             return result
 
         self.provider.turn = turn
+        self.provider.status = lambda *, refresh=False: {"state": "unavailable", "notice": "Hết thời gian kết nối."}
         job = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True, "impactLimit": 5}))
         self.assertEqual(("waiting", "approve-sets"), (job["state"], job["step"]), job["message"])
+        self.assertIn("Hết thời gian kết nối.", job["message"])
         self.assertEqual(4, self.view()["review"]["sections"][0]["issues"][0]["impact"])
         self.assertEqual(5, self.view()["approvalImpactLimit"])
 
@@ -1248,6 +1258,28 @@ class StudioTests(unittest.TestCase):
         self.assertEqual("Đã duyệt", self.image()["status"])
         self.chapter.approve_image(reference["id"])
         self.assertEqual("Cần tạo lại", self.image()["status"])
+
+    def test_reference_audit_is_rechecked_when_review_criteria_change(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        tag = self.chapter.add_reference_job("Sư già", "Giữ cùng khuôn mặt qua các góc.")
+        source = self.data / "sample.png"
+        Image.new("RGB", (1280, 720), "#3f6267").save(source)
+        self.chapter.import_image(tag, source, "fixture")
+        plan = self.chapter.plan()
+        item = self.chapter.job(plan, tag)
+        request = self.chapter.image_request(plan, item)
+        old_revision = digest(json_text([item["file"], item.get("image_basis"), request["prompt"], []]))
+        write_json(image_review.review_file(self.chapter, item), {
+            "revision": old_revision, "file": item["file"],
+            "issues": [{"code": "identity", "message": "Mẫu không theo tỷ lệ tám đầu."}],
+            "prompt": "Chỉnh tỷ lệ.",
+        })
+        quality = self.image(tag)["quality"]
+        self.assertFalse(quality["checked"])
+        self.assertEqual([], quality["issues"])
+        self.assertEqual("Chờ duyệt", self.image(tag)["status"])
 
     def test_replacing_an_approved_sample_reruns_only_its_frames_and_the_video(self):
         self.background()

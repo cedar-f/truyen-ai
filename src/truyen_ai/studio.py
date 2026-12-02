@@ -1112,8 +1112,17 @@ class Studio:
                 and run.job_status(plan, item) != "Đã duyệt"]
         if not tags:
             return step["message"]
-        if self.provider.status()["state"] != "connected":
-            return "Cần kết nối ChatGPT để tự tạo và kiểm tra ảnh ở bước này."
+        account = self.provider.status()
+        if account["state"] in {"signed-out", "unavailable"}:
+            job.log("Kiểm tra lại kết nối ChatGPT trước khi xử lý ảnh.")
+            job.checkpoint()
+            account = self.provider.status(refresh=True)
+        if account["state"] != "connected":
+            message = {
+                "unavailable": "Chưa liên lạc được với Codex App Server để xử lý ảnh.",
+                "waiting": "Chờ hoàn tất đăng nhập ChatGPT để xử lý ảnh.",
+            }.get(account["state"], "Cần kết nối ChatGPT để tự tạo và kiểm tra ảnh ở bước này.")
+            return f"{message} {account['notice']}" if account.get("notice") else message
         choices = model_choices(defaults, step["settings"], requested)
         options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
         job.configure_model(options)
