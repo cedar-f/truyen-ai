@@ -337,19 +337,38 @@ class ChapterRun:
         script = self.script()
         sections = []
         segments = self.segments()
-        for i, section in enumerate(script["sections"]):
-            base = self.segment_payload(segments, i)
-            result = self.runner.run("review", section["segment_id"], {**base, "scenes": section["scenes"]})
-            if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
-                raise StoryError(f"Kiểm định trả sai số cảnh tại {section['segment_id']}.")
-            result = {**result, "issues": [{**issue, "impact": issue_impact(issue)} for issue in result["issues"]]}
-            part = {"segment_id": section["segment_id"], **result}
+        for i in range(len(script["sections"])):
+            part = self._review_section(segments, script["sections"], i)
             sections.append(part)
             if on_section:
                 on_section(part, len(segments))
         report = {"script_hash": digest(json_text(script)), "sections": sections}
         write_json(self.path / "review.json", report)
         return report
+
+    def _review_section(self, segments, sections, index) -> dict:
+        section = sections[index]
+        neighbors = {"previous_scene": None, "next_scene": None}
+        for key, offset in (("previous_scene", -1), ("next_scene", 1)):
+            neighbor_index = index + offset
+            if 0 <= neighbor_index < len(sections):
+                neighbor = sections[neighbor_index]
+                scene = neighbor["scenes"][0 if offset > 0 else -1]
+                lines = scene["lines"][:2] if offset > 0 else scene["lines"][-2:]
+                neighbors[key] = {
+                    "segment_id": neighbor["segment_id"], "title": scene["title"],
+                    "timeline": scene["timeline"], "narrative_mode": scene.get("narrative_mode", ""),
+                    "location": scene["location"], "shot": scene["shot"][:1500],
+                    "lines": [{"speaker": line["speaker"], "text": line["text"][:300]} for line in lines],
+                }
+        tag = section["segment_id"]
+        result = self.runner.run("review", tag, {
+            **self.segment_payload(segments, index), "scenes": section["scenes"], **neighbors,
+        })
+        if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
+            raise StoryError(f"Kiểm định trả sai số cảnh tại {tag}.")
+        return {"segment_id": tag, **result,
+                "issues": [{**issue, "impact": issue_impact(issue)} for issue in result["issues"]]}
 
     def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "", require_clean=False,
                 impact_limit: int | None = None) -> dict:

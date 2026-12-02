@@ -791,7 +791,8 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Đã hết lỗi. Còn 1 góp ý", job["message"])
         self.assertEqual([("d001", ["error", "warning"]), ("d002", ["warning"]), ("d001", ["error", "warning"])],
                          repair_calls)
-        self.assertEqual(["d001", "d002", "d001", "d002", "d001"], review_calls)
+        # A changed line at the end of d001 is also a review input for d002.
+        self.assertEqual(["d001", "d002"] * 3, review_calls)
         current = self.view()
         self.assertEqual(current["reviewRevision"], job["reviewHold"]["revision"])
         self.assertFalse(current["approved"])

@@ -73,6 +73,34 @@ class WorkflowTests(unittest.TestCase):
         self.run1.approve()
         self.assertEqual(self.run1.scenes(self.run1.approved())[0]["lines"][0]["text"], "Tôi bước đến bờ.")
 
+    def test_review_has_the_script_context_at_section_boundaries(self):
+        self.store.add_chapter("ben-song", 2, "Trở về", "Mây nhớ chuyến trước. " * 4 + "\n\n" + "Mây tỉnh lại bên bờ. " * 4)
+        run = self.chapter("ben-song", 2)
+        run.draft(limit=120)
+        script = run.script()
+        first, second = (part["scenes"][0] for part in script["sections"])
+        first.update(narrative_mode="hoi-tuong", shot="Mây nhớ lại chuyến đò trước.")
+        second.update(narrative_mode="hien-tai", shot="Cắt từ hồi tưởng về Mây bên bờ.")
+        run.save_script(script)
+        received = {}
+
+        class TransitionReview(LocalAgentFixture):
+            def run(self, role, unit, payload, check=None):
+                received[unit] = payload
+                result = super().run(role, unit, payload, check)
+                if unit == "d001" and "Cắt từ hồi tưởng" not in (payload.get("next_scene") or {}).get("shot", ""):
+                    result["issues"].append({"scene": 1, "impact": 5, "severity": "warning", "message": "Thiếu điểm cắt."})
+                return result
+
+        run.runner = TransitionReview()
+        report = run.review()
+        self.assertEqual([], report["sections"][0]["issues"])
+        self.assertEqual([first], received["d001"]["scenes"])
+        self.assertEqual([second], received["d002"]["scenes"])
+        self.assertEqual(("d002", "hien-tai"), (received["d001"]["next_scene"]["segment_id"],
+                                                received["d001"]["next_scene"]["narrative_mode"]))
+        self.assertEqual("hoi-tuong", received["d002"]["previous_scene"]["narrative_mode"])
+
     def test_import_render_and_reuse_only_within_story(self):
         self.run1.draft()
         file = self.run1.path / "script.json"
