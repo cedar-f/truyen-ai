@@ -100,6 +100,8 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 3. **Dựng bối cảnh** mở từng cụm cảnh. Trong **Bố trí và biến thể**, chỉnh vị trí, ánh sáng, trục nhìn hoặc chọn biến thể cùng địa điểm. Để trống biến thể để dùng bối cảnh gốc. **Tách cụm** đặt lại nhịp mở từ một khung sau trong cùng địa điểm. Tạo hoặc nhập ảnh chuẩn rồi bấm **Duyệt ảnh** để lưu vào thư viện dùng lại ở **Flow 1 → Hồ sơ bộ truyện**.
 4. **Duyệt khung truyện** đặt ảnh chuẩn, khung trước, khung hiện tại và khung sau cạnh nhau. **Ảnh tham chiếu** liệt kê đúng các ảnh gửi theo prompt. Mở **Chỉnh prompt gốc** nếu muốn sửa chỉ dẫn. **Chạy tất cả** tạo các ảnh còn thiếu hoặc cần tạo lại theo thứ tự. Mỗi khung cần bối cảnh và mẫu của các nhân vật có mặt. Nếu một khung trước bị đánh dấu lỗi hình ảnh, Studio tiếp tục dựa vào ảnh chuẩn và ảnh nhân vật.
 
+Khi kiểm tra mẫu nhân vật, lỗi ảnh hưởng đến nhận diện, độ rõ hoặc các chi tiết bắt buộc có thể yêu cầu tạo lại ảnh. Các sai khác nhỏ như nếp vải hay cách phụ kiện chồng lên nhau được lưu ở **Góp ý về mẫu** và flow có thể đi tiếp với ảnh hiện tại.
+
 Khi một vai kể qua nhiều khung, prompt cho từng khung có thể đề xuất cỡ cảnh, góc máy và cử chỉ khác nhau. Các khung vẫn dựa trên cùng ảnh nền và mẫu nhân vật. Ảnh gốc được tạo riêng từng khung để Studio ghép trang.
 
 Trong ba bước duyệt hình, **Tạo trong Studio** gọi ImageGen qua Codex. **Dùng AI khác** cho phép lấy prompt và tải ZIP chứa ảnh tham chiếu rồi nhập kết quả PNG, JPEG hoặc WebP. Sau khi tạo hoặc nhập khung trong Studio, Codex tự kiểm tra ảnh nếu tài khoản sẵn sàng. Nhấn **Kiểm tra bằng AI** để chạy lại khi cần. [Tạo ảnh tích hợp trong Codex](https://learn.chatgpt.com/docs/image-generation).

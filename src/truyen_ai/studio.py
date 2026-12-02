@@ -1153,7 +1153,8 @@ class Studio:
                 if not quality["issues"]:
                     job.checkpoint()
                     run.approve_image(tag, expected_revision=revision)
-                    job.log(f"Đã kiểm tra và duyệt ảnh · {tag}")
+                    notes = f" · {len(quality['notes'])} góp ý" if quality["notes"] else ""
+                    job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
                     job.progress("image", "", index + 1, len(tags), saved=True)
                     break
                 if attempt:

@@ -258,12 +258,14 @@ function qualityPanel(ui, job) {
     statusIcon("ready","Chưa kiểm tra bằng AI");
   const issues=current && quality.issues.length?
     '<ul class="image-issues">'+quality.issues.map(issue=>'<li>'+h(issue.message)+'</li>').join("")+'</ul>':"";
+  const notes=current && quality.notes?.length?
+    '<p class="muted">Góp ý về mẫu</p><ul>'+quality.notes.map(note=>'<li>'+h(note)+'</li>').join("")+'</ul>':"";
   const correction=current&&quality.prompt?
     field("Prompt sửa đề xuất",'<textarea id="image-repair" rows="4" maxlength="24000">'+h(imageRepairText(ui,job))+'</textarea>')+
     '<div class="actions">'+button("Áp dụng và tạo lại","image-repair-apply","small primary",job.id)+
     button("Sao chép prompt sửa","copy-image-repair","small")+'</div>':"";
   return '<section class="image-quality stack'+(issues?" flagged":"")+'"><div class="media-title"><h3>'+h(title)+'</h3>'+
-    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+issues+
+    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+issues+notes+
     (current && quality.error?'<p class="muted">'+h(quality.error)+'</p>':"")+correction+
     (current?'<div class="actions">'+button(quality.checked?"Kiểm tra lại bằng AI":"Kiểm tra bằng AI","image-audit","small",job.id)+
       (quality.canUpscale?button("Tăng kích thước ảnh","image-upscale","small",job.id):"")+'</div>':"")+'</section>';

@@ -18,7 +18,7 @@ from PIL import Image
 from truyen_ai import image_review
 from truyen_ai.agents import CodexTimeout
 from truyen_ai.contracts import CONTRACTS
-from truyen_ai.image_review import REVIEW_SCHEMA
+from truyen_ai.image_review import REFERENCE_REVIEW_SCHEMA, REVIEW_SCHEMA
 from truyen_ai.media import RATE, ffmpeg, import_audio
 from truyen_ai.store import Store, StoryError, digest, json_text, read_json, write_json
 from truyen_ai.studio import Studio
@@ -58,10 +58,12 @@ class SampleCodex:
             }]}
         elif schema == CONTRACTS["review"]:
             result = {"issues": [], "events": [self.review_event], "open_threads": [], "revealed": []}
-        elif schema == REVIEW_SCHEMA:
+        elif schema in (REVIEW_SCHEMA, REFERENCE_REVIEW_SCHEMA):
             if not kwargs["images"]:
                 raise AssertionError("Visual check must inspect actual images")
             result = {"issues": [], "prompt": ""}
+            if schema == REFERENCE_REVIEW_SCHEMA:
+                result["notes"] = []
         else:
             raise AssertionError("Unknown model request")
         emit(usage={"total": {"totalTokens": 16, "inputTokens": 12, "outputTokens": 4}})
@@ -892,6 +894,7 @@ class StudioTests(unittest.TestCase):
         self.provider.status = status
         original = self.provider.turn
         repair_turns, deadlines, image_requests = [], [], []
+        sample_note = "Dải vải nằm khác phía vòng vàng ở góc nghiêng."
 
         def turn(prompt, options, *, schema, **kwargs):
             deadlines.append(kwargs["timeout"])
@@ -918,6 +921,8 @@ class StudioTests(unittest.TestCase):
                 if line["pause_ms"] < 275:
                     value["issues"].append({"scene": 1, "severity": "warning", "impact": 4,
                                             "message": f"Chuyển cảnh chưa rõ ở nhịp {line['pause_ms']} ms."})
+            if schema == REFERENCE_REVIEW_SCHEMA:
+                value["notes"] = [sample_note]
             result["text"] = json.dumps(value)
             return result
 
@@ -948,6 +953,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual({"timeoutMinutes": 62, "impactLimit": 4}, view["automation"])
         self.assertEqual(4, view["approvalImpactLimit"])
         self.assertEqual([3], [issue["impact"] for issue in view["review"]["sections"][0]["issues"]])
+        sample = next(item for item in view["images"] if item["kind"] == "reference")
+        self.assertEqual("Đã duyệt", sample["status"])
+        self.assertEqual([sample_note], sample["quality"]["notes"])
         self.assertTrue(all(node["status"] == "done" for node in view["steps"]["2"]))
         published = read_json(self.chapter.path / "published.json")
         self.assertTrue(self.store.asset(published["video"]).is_file())

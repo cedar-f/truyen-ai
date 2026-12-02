@@ -8,15 +8,18 @@ from .contracts import TEXT, array, obj, validate
 from .store import StoryError, digest, json_text, read_json, write_json
 
 REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
-REVIEW_SCHEMA = obj(
-    issues=array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT)),
-    prompt=TEXT,
-)
+REVIEW_ISSUES = array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT))
+REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, prompt=TEXT)
+REFERENCE_REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, notes=array(TEXT), prompt=TEXT)
 REFERENCE_CHECKS = (
     "Kiểm tra tờ mẫu nhân vật để dùng lại trong các khung truyện. So nhận diện, tuổi, dáng người, "
     "ngoại trang, đạo cụ và độ rõ ở các góc theo yêu cầu. Chấp nhận tỷ lệ cách điệu khi các góc vẫn "
-    "nhận ra cùng một người. Chỉ áp dụng số đo cụ thể nếu yêu cầu đã ghi số đo. Chỉ báo vấn đề "
-    "về tỷ lệ khi hình bị biến dạng rõ hoặc hình dáng mâu thuẫn giữa các góc và ảnh hưởng đến nhận diện."
+    "nhận ra cùng một người. Chỉ đưa vào issues các lỗi chặn việc dùng mẫu: sai nhân vật hoặc nhận diện "
+    "mâu thuẫn rõ giữa các góc, biến dạng ảnh hưởng đến nhận diện, thiếu góc bắt buộc, mẫu quá mờ để đối chiếu, "
+    "hoặc sai chi tiết ngoại trang hay đạo cụ quan trọng theo yêu cầu. Chỉ áp dụng số đo cụ thể nếu yêu cầu có ghi số đo. "
+    "Dùng notes để ghi góp ý bằng tiếng Việt về các khác biệt nhỏ như nếp vải, chuyển động vạt áo hoặc thứ tự "
+    "chồng lên nhau của các phụ kiện còn đủ và nhận ra được, khi yêu cầu không khóa cách sắp xếp đó. "
+    "Chỉ soạn prompt sửa cho lỗi chặn. Với mẫu chỉ có góp ý, trả issues và prompt rỗng."
 )
 
 
@@ -26,7 +29,7 @@ def review_input(run, plan, item):
     references = [ref for ref in request["references"] if ref["file"] and ref["file"] != item["file"]]
     inputs = [item["file"], item.get("image_basis"), request["prompt"], references]
     if item["kind"] == "reference":
-        inputs.append(REFERENCE_CHECKS)
+        inputs.extend((REFERENCE_CHECKS, REFERENCE_REVIEW_SCHEMA))
     revision = digest(json_text(inputs))
     return request, source, references, revision
 
@@ -68,7 +71,8 @@ def summary(run, plan, item, target):
     if report.get("prompt"):
         fixes.append(report["prompt"])
     return {
-        "size": [width, height], "target": list(target), "issues": issues, "prompt": "\n\n".join(fixes),
+        "size": [width, height], "target": list(target), "issues": issues, "notes": report.get("notes", []),
+        "prompt": "\n\n".join(fixes),
         "checked": bool(report) and not report.get("error"), "error": report.get("error", ""),
         "canUpscale": current and bool(issues) and all(issue["code"] == "size" for issue in issues),
     }
@@ -97,19 +101,22 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
         + "\n".join(attachments) + "\n\nYêu cầu của khung\n" + request["prompt"]
     )
     job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
+    schema = REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
     try:
         turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
-                              schema=REVIEW_SCHEMA, images=paths, timeout=timeout, totals=job.snapshot_usage())
-        report = json.loads(turn["text"])
-        validate(report, REVIEW_SCHEMA, "Kiểm tra ảnh")
+                              schema=schema, images=paths, timeout=timeout, totals=job.snapshot_usage())
+        result = json.loads(turn["text"])
+        validate(result, schema, "Kiểm tra ảnh")
         issues = [{"code": row["code"], "message": row["message"].strip()[:400]}
-                  for row in report["issues"][:6] if row["message"].strip()]
-        correction = report["prompt"].strip()[:8500]
+                  for row in result["issues"][:6] if row["message"].strip()]
+        correction = result["prompt"].strip()[:8500]
         if issues and not correction:
             correction = "Giữ bối cảnh đã duyệt, nhận diện và vị trí nhân vật theo mô tả. Chỉnh các điểm sau.\n" + "\n".join(
                 row["message"] for row in issues
             )
         report = {"issues": issues, "prompt": correction if issues else ""}
+        if "notes" in result:
+            report["notes"] = [note.strip()[:400] for note in result["notes"][:6] if note.strip()]
     except (StoryError, ValueError, OSError) as exc:
         job.log(f"Chưa kiểm tra được {item['id']} · {exc}")
         report = {"error": str(exc)}
