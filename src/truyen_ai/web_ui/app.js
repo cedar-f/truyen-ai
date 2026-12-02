@@ -1,7 +1,8 @@
 import {h, statusIcon, button, option, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, usageHTML, reviewIssues, reviewIssueList,
   imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
-import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows} from "/editors.js";
+import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
+  appliedRepairEditor} from "/editors.js";
 
 const $ = selector => document.querySelector(selector);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -23,7 +24,8 @@ function repairDraft() {
   const current=editorDrafts();
   const revision=app.data.reviewRevision;
   if (current.repairs?.revision!==revision) {
-    current.repairs={revision,edits:new Map(),selected:new Map(),scene:"",starting:false,error:""};
+    current.repairs={revision,edits:new Map(),selected:new Map(),guidance:new Map(),scene:"",issue:null,
+      manualRequest:null,starting:false,error:""};
   }
   return current.repairs;
 }
@@ -34,6 +36,17 @@ function editableRepairScene(draft,pick) {
   if (!draft.edits.has(pick.id)) draft.edits.set(pick.id,clone(pick.sceneValue));
   draft.selected.set(pick.id,true);
   return draft.edits.get(pick.id);
+}
+function syncRepairDraft(data) {
+  const draft=editorDrafts().repairs;
+  const request=draft?.manualRequest;
+  if (!request || draft.revision!==data.reviewRevision) return;
+  if (data.scriptRepairs?.suggestions[request.scene]?.job===request.job) {
+    if (JSON.stringify(draft.edits.get(request.scene))===request.edit) draft.edits.delete(request.scene);
+    draft.manualRequest=null;
+  } else if (data.repairJob?.id===request.job && !live(data.repairJob)) {
+    draft.manualRequest=null;
+  }
 }
 const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", write:"✎", review:"✓",
   "approve-script":"✓", art:"◈", "approve-characters":"♙", "approve-sets":"▧", gemini:"◇",
@@ -145,6 +158,7 @@ async function loadView(preserve = true) {
     app.imageJob=laterJob(app.imageJob,data.imageJob);
     if (app.repairJob?.reviewRevision!==data.reviewRevision || !data.scriptRepairs) app.repairJob=null;
     app.repairJob=laterJob(app.repairJob,data.repairJob);
+    syncRepairDraft(data);
     app.chatId=data.chatId??"";
     if (data.chatJob) app.chatJobs.set(data.chatId,laterJob(currentChatJob(),data.chatJob));
     const stopped=data.flowJob;
@@ -258,15 +272,18 @@ function presentFlow() {
   const flowJob=app.flowJob;
   const working=live(flowJob);
   const runBlocked=working || live(app.imageJob);
-  const paused=(flowJob?.state==="waiting" || ["paused","cancelled"].includes(flowJob?.state)) &&
+  const batchBlocked=runBlocked || live(app.repairJob);
+  const paused=((flowJob?.state==="waiting" && flowJob.reviewHold?.automatic!==false) || canResumeJob(flowJob)) &&
     (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
+  const reviewHold=paused && flowJob.reviewHold?.automatic &&
+    flowJob.reviewHold.revision===app.data.reviewRevision && !app.data.approved;
   const heading=pageHeader(app.data.story.title,"Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title,
     editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
       button("Chỉnh flow","edit-flow","", "",working)+
-      button(paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
-        paused?"resume-flow":"run-all","primary","",runBlocked)+
-      (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",runBlocked) : "")+
-      (app.scope==="1"?button("Chương kế tiếp","run-next","", "",runBlocked):""));
+      button(reviewHold?"Xem kịch bản cần duyệt":paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
+        paused?"resume-flow":"run-all","primary","",batchBlocked)+
+      (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",batchBlocked) : "")+
+      (app.scope==="1"?button("Chương kế tiếp","run-next","", "",batchBlocked):""));
   const tabs='<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+["1","2"].map(scope=>
     '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+'"'+(editing?" disabled":"")+'>Flow '+scope+
     (scope==="1"?" · Cả bộ":" · Từng chương")+'</button>').join("")+
@@ -300,11 +317,15 @@ function presentFlow() {
     const toolsForStep=editing ? '<div class="actions">'+button("↑","move-step","small","-1",index===1)+
       button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",rows.length===1)+'</div>':
       button(hasSubtasks?"▷ Chạy tất cả":"▷ Chạy bước","run-step","small",node.id,runBlocked || view==="blocked");
-    const summary=!configured && node.message && ["waiting","blocked"].includes(view) ?
+    const waitingMessage=flowJob?.scope===app.scope && flowJob.step===node.id &&
+      flowJob.reviewHold?.revision===app.data.reviewRevision?flowJob.message:node.message;
+    const summary=!configured && waitingMessage && ["waiting","blocked"].includes(view) ?
       callout(node.action==="approve-script" && app.data.canApproveManually && view==="blocked" ?
-        "Bạn có thể chạy Kiểm định hoặc duyệt thủ công sau khi tự xem." : node.message,view==="blocked"?"info":""):"";
-    const repairs=node.action==="approve-script" && app.panel==="step" && !configured && !logging && app.data.scriptRepairs
-      ? repairEditor(app.boot,app.data,repairDraft(),working) : "";
+        "Bạn có thể chạy Kiểm định hoặc duyệt thủ công sau khi tự xem." : waitingMessage,view==="blocked"?"info":""):"";
+    const draftRepair=app.data.scriptRepairs?repairDraft():null;
+    const repairs=node.action==="approve-script" && app.panel==="step" && !configured && !logging
+      ? appliedRepairEditor(app.boot,app.data.appliedRepairs||[],app.ui.appliedRepair)+
+        (draftRepair?repairEditor(app.boot,app.data,draftRepair,working):"") : "";
     const gatePrompt=!configured && node.prompt && ["approve-script","approve-characters","approve-sets","gemini","approve-video"].includes(node.action)
       ? '<details><summary>Yêu cầu của bước</summary><p class="prose">'+h(node.prompt)+'</p></details>' : "";
     inspector='<section class="panel inspector" id="inspector"><header class="panel-head"><div>'+
@@ -314,7 +335,7 @@ function presentFlow() {
         '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
         configured?stepForm(currentData,app.models,draft?.value??node,app.scope,editing):
-        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs))+'</div></section>';
+        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);
   return heading+tabs+'<div class="flow-layout">'+pipeline+panel+'</div>';
@@ -451,6 +472,7 @@ function render() {
   const panelKey=chapterKey()+":"+app.panel+(app.panel==="chat"?":"+app.chatId:"");
   const samePanel=previous && box.dataset.panelKey===panelKey;
   const panelScroll=samePanel?previous.scrollTop:0;
+  const findingsScroll=samePanel?previous.querySelector(".review-item")?.closest(".review-list").scrollTop:0;
   const focus=samePanel?keepField(previous):null;
   const opened=[...box.querySelectorAll("details[data-preview-part][open]")].map(detail=>detail.dataset.previewPart);
   const playback=samePanel?[...box.querySelectorAll("audio[src],video[src]")].map(media=>({
@@ -472,6 +494,7 @@ function render() {
     box.innerHTML=presentFlow();
   }
   box.dataset.panelKey=panelKey;
+  refreshRepairComparison(true);
   refreshFlowBoard();
   refreshActivity();
   for (const detail of box.querySelectorAll("details[data-preview-part]")) {
@@ -487,13 +510,21 @@ function render() {
     if (last.playing) media.play().catch(()=>{});
   }
   if (panelScroll && box.querySelector(".workbench-inner")) box.querySelector(".workbench-inner").scrollTop=panelScroll;
+  const findings=box.querySelector(".workbench-inner .review-item")?.closest(".review-list");
+  if (findings && findingsScroll) findings.scrollTop=findingsScroll;
   if (app.panel==="chat" && $("#messages")) $("#messages").scrollTop=scrollChat??$("#messages").scrollHeight;
   const field=focus?box.querySelector(".workbench-inner "+focus.selector):null;
   if (field && field.getClientRects().length) {
     field.focus({preventScroll:true});
     if (Number.isInteger(focus.start)) field.setSelectionRange(focus.start,focus.end);
   }
-  if ($("#repair-progress")) void startScriptRepairs(true);
+  if ($("#repair-progress")) {
+    const draft=repairDraft();
+    if (!draft.starting && !live(app.flowJob) && app.flowJob?.repairReviewRevision!==app.data.reviewRevision &&
+      !draft.error && !app.repairJob && app.data.scriptRepairs.automatic.length) {
+      void startScriptRepairs();
+    }
+  }
 }
 
 function activeFeedback(job) {
@@ -502,7 +533,8 @@ function activeFeedback(job) {
   const message=job.message? callout(job.message,state==="error"?"error":state==="waiting"?"":"info"):"";
   const logs=job.logs?.length ? '<div class="step-log">'+job.logs.slice(-5).map(msg=>'<span>'+h(msg)+'</span>').join("")+'</div>':"";
   const progress=job.value;
-  const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp"};
+  const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",repair:"đoạn đã xử lý",
+    art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp"};
   const unit=units[progress?.type];
   const counted=unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
   return '<div class="media-title">'+statusIcon(state)+
@@ -530,24 +562,21 @@ function refreshRepairProgress() {
   if (!box) return;
   const draft=repairDraft();
   const job=app.repairJob;
-  if (app.data.scriptRepairs.complete) {
-    const {suggestions,targets}=app.data.scriptRepairs;
-    const count=Object.keys(suggestions).length;
-    const other=targets.length-count;
-    const result=count?"Đã tạo bản sửa cho "+count+" cảnh.":"AI đã rà soát các cảnh cần sửa.";
-    box.innerHTML='<p class="muted">'+h(result+(other?" Xem nhận xét ở "+other+" cảnh còn lại.":""))+'</p>';
-  } else if (live(app.flowJob)) {
+  const run=$("#repair-guidance-panel [data-action='request-repair']");
+  if (run) run.disabled=draft.starting || live(app.flowJob) || live(job);
+  if (live(app.flowJob)) {
     box.innerHTML='<p class="muted">Đang chờ lượt chạy flow kết thúc.</p>';
   } else if (draft.starting || live(job)) {
     const progress=job?.value;
     const label=progress?"Đang tạo đề xuất · "+progress.completed+"/"+progress.total+" đoạn":"Đang tạo đề xuất sửa…";
     box.innerHTML='<div class="media-title">'+statusIcon("running")+'<p class="muted">'+h(label)+'</p></div>'+usageHTML(job)+
       (job?.logs?.length?'<p class="muted">'+h(job.logs.at(-1))+'</p>':"")+stopButtons(job);
-  } else if (draft.error || canResumeJob(job)) {
-    box.innerHTML=callout(draft.error||job.message,job?.state==="cancelled"?"info":"error")+
-      '<div>'+button("Thử tạo lại","retry-repairs","small")+'</div>';
   } else {
-    box.innerHTML='<p class="muted">Đang chuẩn bị tạo đề xuất…</p>';
+    const {automatic}=app.data.scriptRepairs;
+    const stopped=draft.error || (canResumeJob(job)?job.message:"");
+    const retry=automatic.length?button(stopped?"Thử lại các cảnh có lỗi":"Tạo đề xuất cho các cảnh có lỗi","request-repair","small"):"";
+    box.innerHTML=(stopped?callout(stopped,job?.state==="cancelled"?"info":"error"):"")+
+      (retry?'<div class="actions">'+retry+'</div>':"");
   }
 }
 function refreshRepairActions() {
@@ -557,26 +586,73 @@ function refreshRepairActions() {
   const rows=repairRows(app.data,draft);
   const count=rows.filter(row=>row.selected).length;
   apply.disabled=!count || live(app.flowJob) || !!apply.form.dataset.submitting;
-  apply.textContent="Áp dụng"+(count?" ("+count+")":"");
+  apply.textContent="Áp dụng nhóm"+(count?" ("+count+")":"");
   const current=rows.find(row=>row.id===draft.scene);
-  $("#repair-include").checked=!!current?.selected;
-  if (current?.edit) {
-    $("#repair-edit-label").textContent="Bản bạn đang sửa";
-    $("#repair-reason")?.remove();
+  const include=$("#repair-include");
+  include.checked=!!current?.selected;
+  include.disabled=!current?.changed;
+  $("#repair-apply-scene").disabled=!current?.changed || live(app.flowJob) || !!apply.form.dataset.submitting;
+  if (current?.edit) $("#repair-edit-label").textContent="Bản bạn đang sửa";
+}
+function repairFieldKey(field) {
+  const {line,cast,scriptKey}=field.dataset;
+  if (line!==undefined) return "lines."+(Number(line)+1)+"."+scriptKey;
+  if (cast!==undefined) return "cast."+(Number(cast)+1)+"."+scriptKey;
+  return scriptKey;
+}
+function refreshRepairComparison(placeFields=false) {
+  const target=$("#repair-comparison");
+  if (!target) return;
+  const draft=repairDraft();
+  const pick=selectedRepair(draft);
+  if (!pick) return;
+  const issue=draft.issue;
+  const open=target.querySelector("details")?.open;
+  const comparison=repairComparison(app.boot,pick,issue);
+  target.innerHTML=comparison.html;
+  $("#repair-original-excerpt").innerHTML=comparison.preview;
+  if (open && target.querySelector("details")) target.querySelector("details").open=true;
+  const mainFields=$("#repair-focused-fields");
+  document.querySelectorAll('[data-form="script-repairs-apply"] [data-script-key]').forEach(field=>{
+    const key=repairFieldKey(field);
+    const label=field.closest(".field");
+    const caption=comparison.focused.get(key);
+    label.classList.toggle("repair-field-focus",!!caption);
+    label.classList.toggle("repair-field-changed",comparison.changed.has(key));
+    if (placeFields && caption) {
+      label.firstElementChild.textContent=caption;
+      mainFields.append(label);
+    }
+  });
+  if (placeFields) {
+    const allFields=$("#repair-all-fields");
+    allFields.open=!mainFields.childElementCount;
+    if (mainFields.childElementCount) allFields.querySelector("summary").textContent="Các trường khác của cảnh";
   }
 }
-async function startScriptRepairs(automatic) {
+function revealRepair(target) {
+  target?.focus({preventScroll:true});
+  target?.scrollIntoView({block:"start",inline:"nearest"});
+}
+async function startScriptRepairs(sceneId="") {
   const draft=repairDraft();
-  if (draft.starting || app.data.scriptRepairs.complete || live(app.flowJob) || live(app.repairJob) ||
-    (automatic && (draft.error || app.repairJob))) return;
+  if (draft.starting || live(app.flowJob) || live(app.repairJob)) return;
+  const pick=sceneId?selectedRepair(draft):null;
+  if (sceneId && pick?.id!==sceneId) throw Error("Mở lại cảnh cần sửa trước khi chạy AI.");
+  const edit=JSON.stringify(pick?.edit);
+  const input=pick?{issueNumber:draft.issue?.number, guidance:$("#repair-guidance")?.value||"",sceneDraft:pick.edit}:{};
   const origin=chapterKey();
   draft.starting=true;
   draft.error="";
   refreshRepairProgress();
   try {
-    const result=await action("script-repairs",{reviewRevision:draft.revision});
+    const result=await action("script-repairs",{reviewRevision:draft.revision,sceneId,...input});
+    if (result.job && pick) draft.manualRequest={scene:pick.id,job:result.job.id,edit};
     if (chapterKey()===origin && app.data?.reviewRevision===draft.revision) {
-      if (result.job) applyJob(result.job);
+      if (result.job) {
+        syncRepairDraft(app.data);
+        applyJob(result.job);
+      }
       else await loadView();
     }
   } catch (error) {
@@ -725,6 +801,7 @@ function refreshFlowBoard() {
   const rows=steps();
   const working=live(app.flowJob);
   const runBlocked=working || live(app.imageJob);
+  const batchBlocked=runBlocked || live(app.repairJob);
   $("#project-actions [data-action='project-style']").disabled=runBlocked;
   const view=new Map(rows.map(row=>[row.id,visibleState(row)]));
   if (!app.edit) document.querySelectorAll(".node").forEach(item=>{
@@ -742,11 +819,16 @@ function refreshFlowBoard() {
     control=>{control.disabled=working;},
   );
   document.querySelectorAll('[data-action="run-all"],[data-action="resume-flow"],[data-action="run-next"],[data-action="run-repair-review"]').forEach(
-    control=>{control.disabled=runBlocked;},
+    control=>{control.disabled=control.dataset.action==="run-repair-review"?runBlocked:batchBlocked;},
   );
+  const repairButtons=document.querySelectorAll('[data-action="repair-batch"]');
+  if (repairButtons.length) {
+    const hasErrors=reviewIssues(app.data).some(item=>item.severity==="error");
+    for (const control of repairButtons) control.disabled=batchBlocked || (control.dataset.value==="errors" && !hasErrors);
+  }
   document.querySelectorAll('[data-action="run-step"],[data-action="run-from-chat"]').forEach(control=>{
     const target=control.dataset.action==="run-step"?control.dataset.value:control.dataset.value==="step"?app.node:"";
-    control.disabled=runBlocked || (!!target && view.get(target)==="blocked");
+    control.disabled=(target?runBlocked:batchBlocked) || (!!target && view.get(target)==="blocked");
   });
   const stepInChat=$('[data-action="run-from-chat"][data-value="step"]');
   if (stepInChat&&!currentNode()) stepInChat.disabled=true;
@@ -816,14 +898,21 @@ function accountDialog() {
     button("Kiểm tra kết nối","refresh-account")+'</div>');
 }
 
-async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface=""}={}) {
+async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface="",repairMode=""}={}) {
   const origin=chapterKey();
   const scope=resume ? app.flowJob?.rootScope || app.scope : app.scope;
   if (editorDrafts().writing && (!target || app.data.steps[scope]?.some(row=>row.id===target&&row.action==="write"))) {
     throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
   }
+  const hold=app.flowJob?.reviewHold;
+  if (resume && hold?.automatic && hold.revision===app.data.reviewRevision && !app.data.approved) {
+    openJobStep(app.flowJob);
+    render();
+    return;
+  }
   const resumeJob=resume && canResumeJob(app.flowJob)?app.flowJob.id:"";
-  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,chatId:surface==="chat"?app.chatId:""});
+  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,autoRepair:!target,
+    repairMode,reviewRevision:repairMode?app.data.reviewRevision:"",chatId:surface==="chat"?app.chatId:""});
   if (chapterKey()!==origin) return;
   app.page="flow";
   if (job.chapter!==app.chapter) {
@@ -1001,7 +1090,10 @@ function copyScriptField(field) {
   if (!target) return;
   if (["kind","narrative_mode","emotion","pause_ms"].includes(key) && field.value==="") delete target[key];
   else target[key]=key==="pause_ms"?field.valueAsNumber:field.value;
-  if (repair) refreshRepairActions();
+  if (repair) {
+    refreshRepairActions();
+    refreshRepairComparison();
+  }
 }
 
 function projectStyle() {
@@ -1202,6 +1294,33 @@ async function click(actionName, choice) {
       app.ui.scene=choice;
       await click("panel","script");
       break;
+    case "open-repair-issue": {
+      const issue=reviewIssues(app.data).find(item=>item.id===choice);
+      const approval=app.data.steps["2"].find(row=>row.action==="approve-script");
+      if (!issue || !approval || !app.data.scriptRepairs) break;
+      const draft=repairDraft();
+      const matches=repairIssueScenes(app.data.scriptRepairs.targets,issue);
+      if (!matches.length) break;
+      const previous=draft.issue?.id===issue.id?draft.scene:"";
+      draft.scene=matches.length===1?matches[0].id:matches.find(row=>row.id===previous)?.id||"";
+      draft.issue=issue;
+      openJobStep({scope:"2",step:approval.id});
+      render();
+      revealRepair($("#repair-heading"));
+      break;
+    }
+    case "repair-go-to": {
+      const fields=document.querySelectorAll('[data-form="script-repairs-apply"] [data-script-key]');
+      const field=[...fields].find(item=>repairFieldKey(item)===choice);
+      if (field) {
+        for (let detail=field.closest("details");detail;detail=detail.parentElement.closest("details")) detail.open=true;
+        revealRepair(field);
+      }
+      break;
+    }
+    case "repair-back-to-issues":
+      revealRepair($('.review-item[aria-pressed="true"]')||$(".review-item"));
+      break;
     case "add-line":
     case "delete-line": {
       const scene=selectedScene(scriptDraft().value);
@@ -1237,9 +1356,14 @@ async function click(actionName, choice) {
       if (review) await startFlow(review.id);
       break;
     }
-    case "retry-repairs":
-      await startScriptRepairs(false);
+    case "request-repair":
+      await startScriptRepairs(choice);
       break;
+    case "repair-batch": {
+      const approval=currentNode();
+      if (approval?.action==="approve-script") await startFlow(approval.id,{repairMode:choice});
+      break;
+    }
     case "repair-discard":
     case "repair-restore": {
       const draft=repairDraft();
@@ -1475,7 +1599,7 @@ async function click(actionName, choice) {
   }
 }
 
-async function submit(form) {
+async function submit(form, submitter) {
   const values=Object.fromEntries(new FormData(form));
   switch(form.dataset.form) {
     case "scene-group":
@@ -1512,12 +1636,17 @@ async function submit(form) {
       const origin=chapterKey();
       const reviewRevision=form.dataset.reviewRevision;
       if (reviewRevision!==app.data.reviewRevision) throw Error("Báo cáo kiểm định đã thay đổi.");
-      const fixes=repairRows(app.data,repairDraft()).filter(row=>row.selected).map(row=>({id:row.id,revised:row.sceneValue}));
+      const draft=repairDraft();
+      const group=submitter?.value==="selected";
+      const fixes=repairRows(app.data,draft).filter(row=>group?row.selected:row.changed && row.id===draft.scene)
+        .map(row=>({id:row.id,revised:row.sceneValue}));
       if (!fixes.length) throw Error("Chọn cảnh đã sửa để áp dụng.");
       await action("script-repairs-apply",{reviewRevision,fixes});
       if (chapterKey()===origin) {
+        app.ui.appliedRepair=fixes.find(row=>row.id===draft.scene)?.id||fixes[0].id;
         delete editorDrafts().repairs;
         await loadView();
+        revealRepair($("#repair-applied-heading"));
         notice("Đã áp dụng sửa cho "+fixes.length+" cảnh. Bản mới cần được kiểm định.");
       }
       break;
@@ -1726,7 +1855,7 @@ document.addEventListener("submit",async event=>{
   if (form.dataset.submitting || submitter?.disabled) return;
   form.dataset.submitting="1";
   if (submitter) submitter.disabled=true;
-  try {await submit(form);}
+  try {await submit(form,submitter);}
   catch(error) {notice(error.message,true);}
   finally {
     delete form.dataset.submitting;
@@ -1764,7 +1893,13 @@ document.addEventListener("change",async event=>{
     } catch(error) {notice(error.message,true);}
   }
   if (field.id==="script-scene") {app.ui.scene=field.value;render();}
-  if (field.id==="repair-scene") {repairDraft().scene=field.value;render();}
+  if (field.id==="repair-scene") {
+    const draft=repairDraft();
+    draft.scene=field.value;
+    const pick=selectedRepair(draft);
+    if (pick && draft.issue && !pick.issues.some(issue=>pick.section+"#"+issue.number===draft.issue.id)) draft.issue=null;
+    render();
+  }
   if (field.id==="repair-include") {
     const draft=repairDraft();
     draft.selected.set(draft.scene,field.checked);
@@ -1788,6 +1923,7 @@ document.addEventListener("change",async event=>{
 });
 document.addEventListener("input",event=>{
   const field=event.target;
+  if (field.id==="repair-guidance") repairDraft().guidance.set(field.dataset.key,field.value);
   if(field.id==="chat-message") chatDrafts.set(chatKey(),field.value);
   if (field.matches('[data-form="step-config"] input,[data-form="step-config"] textarea')) keepStepConfig(field);
   if (field.id==="chapter-source") {

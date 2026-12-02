@@ -585,18 +585,26 @@ class StudioTests(unittest.TestCase):
 
         def suggest(prompt, options, *, schema, **kwargs):
             self.assertEqual(REPAIR_SCHEMA, schema)
-            self.assertIn("Cần làm rõ người kể.", prompt)
-            self.assertNotIn("Xem lại nhịp đọc.", prompt)
+            payload = json.loads(prompt.split("\n\n", 1)[1])
+            self.assertEqual([(1, "error"), (2, "warning")],
+                             [(issue["number"], issue["severity"]) for issue in payload["issues"]])
             calls.append(1)
             scene = json.loads(json.dumps(original["sections"][0]["scenes"][0]))
             scene["lines"][0]["text"] = "Tôi vẫn đợi thuyền."
-            return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Làm rõ lời kể.", "revised": scene}]}),
-                    "model": options["model"]}
+            fix = {"scene": 1, "reason": "Làm rõ lời kể.", "revised": scene, "locations": [
+                {"issue": 1, "field": "lines.1.text"},
+                {"issue": 2, "field": "lines.1.pause_ms"},
+                {"issue": 2, "field": "lines.2.speaker"},
+                {"issue": 3, "field": "shot"},
+            ]}
+            return {"text": json.dumps({"fixes": [fix]}), "model": options["model"]}
 
         self.provider.turn = suggest
         task = self.studio.start_script_repairs(self.chapter, review_revision)
         self.assertEqual("done", self.wait_job(task)["state"])
         state = self.view()
+        self.assertEqual([{"issue": 1, "field": "lines.1.text"}, {"issue": 2, "field": "lines.1.pause_ms"}],
+                         state["scriptRepairs"]["locations"]["d001:1"])
         self.assertEqual(original, state["script"])
         self.assertFalse(state["approved"])
         self.assertEqual([1], calls)
@@ -617,6 +625,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(("done", "ready", "blocked"), (steps["write"], steps["review"], steps["approve-script"]))
         archived = self.chapter.path / "versions" / f"script-{shown['scriptRevision'][:12]}.json"
         self.assertEqual(original, read_json(archived))
+        reopened = Studio(self.store, self.config, provider=self.provider).view(self.story, 1)
+        self.assertEqual([{"id": "d001:1", "section": "d001", "scene": 1,
+                           "before": original["sections"][0]["scenes"][0], "after": proposal}], reopened["appliedRepairs"])
 
     def test_script_repairs_resume_a_missing_scene_and_save_its_explanation(self):
         self.background()
@@ -646,7 +657,8 @@ class StudioTests(unittest.TestCase):
         def suggest(prompt, options, *, schema, **kwargs):
             payload = json.loads(prompt.split("\n\n", 1)[1])
             self.assertEqual([2], payload["allowed_scenes"])
-            return {"text": json.dumps({"fixes": [{"scene": 2, "reason": "Lời kể phù hợp với nguồn.", "revised": None}]}),
+            return {"text": json.dumps({"fixes": [{"scene": 2, "reason": "Lời kể phù hợp với nguồn.", "revised": None,
+                                                  "locations": [{"issue": 2, "field": "lines.1.text"}]}]}),
                     "model": options["model"]}
 
         self.provider.turn = suggest
@@ -657,6 +669,248 @@ class StudioTests(unittest.TestCase):
         self.assertEqual({"d001:2": "Lời kể phù hợp với nguồn."}, results["notes"])
         self.assertEqual(first, results["suggestions"]["d001:1"]["revised"])
         self.assertIsNone(self.studio.start_script_repairs(self.chapter, revision))
+
+    def test_warning_can_be_repaired_individually_without_starting_a_batch(self):
+        self.background()
+        report_path = self.chapter.path / "review.json"
+        report = read_json(report_path)
+        report["sections"][0]["issues"] = [{"scene": 0, "severity": "warning", "message": "Xem lại nhịp đọc."}]
+        write_json(report_path, report)
+        current = self.view()
+        revision = current["reviewRevision"]
+        self.assertEqual([], current["scriptRepairs"]["automatic"])
+        self.assertIsNone(self.studio.start_script_repairs(self.chapter, revision))
+
+        def suggest(prompt, options, *, schema, **kwargs):
+            payload = json.loads(prompt.split("\n\n", 1)[1])
+            self.assertEqual([1], payload["allowed_scenes"])
+            self.assertEqual("warning", payload["issues"][0]["severity"])
+            scene = payload["scenes"][0]
+            scene["lines"][0]["pause_ms"] = 650
+            fix = {"scene": 1, "reason": "Thêm một nhịp chờ.", "revised": scene,
+                   "locations": [{"issue": 1, "field": "lines.1.pause_ms"}]}
+            return {"text": json.dumps({"fixes": [fix]}), "model": options["model"]}
+
+        self.provider.turn = suggest
+        job = self.studio.start_script_repairs(self.chapter, revision, "d001:1")
+        self.assertEqual("done", self.wait_job(job)["state"])
+        proposal = self.view()["scriptRepairs"]["suggestions"]["d001:1"]["revised"]
+        self.studio.apply_script_repairs(self.chapter, revision, [{"id": "d001:1", "revised": proposal}])
+        applied = self.view()["appliedRepairs"][0]
+        self.assertEqual((200, 650), (applied["before"]["lines"][0]["pause_ms"], applied["after"]["lines"][0]["pause_ms"]))
+
+    def test_guided_script_repair_targets_only_the_selected_issue_and_uses_the_draft(self):
+        self.background()
+        report_path = self.chapter.path / "review.json"
+        report = read_json(report_path)
+        report["sections"][0]["issues"] = [
+            {"scene": 1, "severity": "error", "message": "Xem lại người kể."},
+            {"scene": 1, "severity": "warning", "message": "Xem lại nhịp đọc."},
+            {"scene": 1, "severity": "warning", "message": "Xem lại âm điệu."},
+        ]
+        write_json(report_path, report)
+        current = self.view()
+        revision = current["reviewRevision"]
+        draft = current["script"]["sections"][0]["scenes"][0]
+        draft["lines"][0]["speaker"] = "Người kể"
+        draft["lines"][0]["text"] = "Tôi vẫn đợi thuyền."
+        cache = self.chapter.path / "studio" / "repairs" / f"{revision}.json"
+        write_json(cache, {
+            "suggestions": {"d001:1": {"reason": "Đã rõ người kể.", "revised": draft}},
+            "locations": {"d001:1": [{"issue": 1, "field": "lines.1.speaker"}]},
+        })
+        with self.assertRaisesRegex(StoryError, "Nhận xét đã thay đổi"):
+            self.studio.start_script_repairs(self.chapter, revision, "d001:1", issue_number=4)
+
+        def suggest(prompt, options, *, schema, **kwargs):
+            payload = json.loads(prompt.split("\n\n", 1)[1])
+            self.assertEqual([1], payload["allowed_scenes"])
+            self.assertEqual([2], [issue["number"] for issue in payload["issues"]])
+            self.assertEqual("Giữ lời đang soạn, nghỉ thêm.", payload["guidance"])
+            scene = payload["draft_scene"]
+            self.assertEqual("Người kể", scene["lines"][0]["speaker"])
+            self.assertEqual("Tôi vẫn đợi thuyền.", scene["lines"][0]["text"])
+            scene["lines"][0]["pause_ms"] = 550
+            fix = {"scene": 1, "reason": "Đã thêm khoảng nghỉ.", "revised": scene,
+                   "locations": [{"issue": 2, "field": "lines.1.pause_ms"}]}
+            return {"text": json.dumps({"fixes": [fix]}), "model": options["model"]}
+
+        self.provider.turn = suggest
+        job = self.studio.start_script_repairs(self.chapter, revision, "d001:1", issue_number=2,
+                                               guidance="Giữ lời đang soạn, nghỉ thêm.", scene_draft=draft)
+        self.assertEqual("done", self.wait_job(job)["state"])
+        found = self.view()["scriptRepairs"]
+        self.assertEqual([1, 2], found["checked"]["d001:1"])
+        self.assertEqual(["d001:1"], found["pending"])
+        self.assertEqual([], found["automatic"])
+        self.assertEqual([{"issue": 1, "field": "lines.1.speaker"}, {"issue": 2, "field": "lines.1.pause_ms"}],
+                         found["locations"]["d001:1"])
+        proposal = found["suggestions"]["d001:1"]
+        self.assertEqual(job["id"], proposal["job"])
+        self.assertEqual((550, "Tôi vẫn đợi thuyền."),
+                         (proposal["revised"]["lines"][0]["pause_ms"], proposal["revised"]["lines"][0]["text"]))
+        self.assertEqual("Mây", self.view()["script"]["sections"][0]["scenes"][0]["lines"][0]["speaker"])
+
+    def test_run_all_repairs_errors_and_warnings_then_waits_for_remaining_warnings(self):
+        segments = self.chapter.path / "segments.json"
+        write_json(segments, {"source_hash": digest(self.chapter.source()),
+                              "segments": ["Mây đợi.", "Thuyền đến."], "limit": 1600, "scene_limit": 4})
+        review_calls, repair_calls = [], []
+        original = self.provider.turn
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                segment = body["segment_id"]
+                scene = body["scenes"][0]
+                first = scene["lines"][0]["text"] == "Tôi đợi ở đây."
+                scene["lines"][0]["text"] = "Tôi đợi bên bến." if first else "Tôi đợi thuyền bên bến."
+                repair_calls.append((segment, [issue["severity"] for issue in body["issues"]]))
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Làm rõ lời kể.", "revised": scene,
+                                                      "locations": []}]})}
+            result = original(prompt, options, schema=schema, **kwargs)
+            if schema == CONTRACTS["review"]:
+                body = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])
+                segment, line = body["segment_id"], body["scenes"][0]["lines"][0]["text"]
+                review_calls.append(segment)
+                report = json.loads(result["text"])
+                if segment == "d001" and line != "Tôi đợi thuyền bên bến.":
+                    report["issues"].append({"scene": 1, "severity": "error", "message": "Cần làm rõ điều đang đợi."})
+                if segment == "d001" or line == "Tôi đợi ở đây.":
+                    report["issues"].append({"scene": 1, "severity": "warning", "message": "Cân nhắc nhịp đọc."})
+                result["text"] = json.dumps(report)
+            return result
+
+        self.provider.turn = turn
+        job = self.wait_job(self.studio.start_flow(self.story, 1, {"scope": "1", "autoRepair": True}))
+        self.assertEqual(("waiting", "1", "2", "approve-script"),
+                         (job["state"], job["rootScope"], job["scope"], job["step"]))
+        self.assertIn("Đã hết lỗi. Còn 1 góp ý", job["message"])
+        self.assertEqual([("d001", ["error", "warning"]), ("d002", ["warning"]), ("d001", ["error", "warning"])],
+                         repair_calls)
+        self.assertEqual(["d001", "d002", "d001", "d002", "d001"], review_calls)
+        current = self.view()
+        self.assertEqual(current["reviewRevision"], job["reviewHold"]["revision"])
+        self.assertFalse(current["approved"])
+        self.assertEqual(["d001:1", "d002:1"], [row["id"] for row in current["appliedRepairs"]])
+        self.assertEqual("Tôi đợi ở đây.", current["appliedRepairs"][0]["before"]["lines"][0]["text"])
+        self.assertEqual("Tôi đợi thuyền bên bến.", current["appliedRepairs"][0]["after"]["lines"][0]["text"])
+
+    def test_batch_buttons_apply_only_the_requested_severities_and_recheck(self):
+        originals = self.provider.turn
+        calls = []
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                severities = [item["severity"] for item in body["issues"]]
+                calls.append(severities)
+                scene = body["scenes"][0]
+                if "error" in severities:
+                    scene["lines"][0]["speaker"] = "Người kể"
+                if "warning" in severities:
+                    scene["lines"][0]["pause_ms"] = 500
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Sửa theo báo cáo.", "revised": scene,
+                                                      "locations": []}]})}
+            result = originals(prompt, options, schema=schema, **kwargs)
+            if schema == CONTRACTS["review"]:
+                line = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])["scenes"][0]["lines"][0]
+                report = json.loads(result["text"])
+                if line["speaker"] != "Người kể":
+                    report["issues"].append({"scene": 1, "severity": "error", "message": "Đổi người kể."})
+                if line["pause_ms"] < 500:
+                    report["issues"].append({"scene": 1, "severity": "warning", "message": "Thêm khoảng nghỉ."})
+                result["text"] = json.dumps(report)
+            return result
+
+        self.provider.turn = turn
+        self.background()
+        options = {"step": "approve-script", "repairMode": "errors", "reviewRevision": self.view()["reviewRevision"]}
+        with self.assertRaisesRegex(StoryError, "Báo cáo kiểm định vừa thay đổi"):
+            self.studio.start_flow(self.story, 1, {**options, "reviewRevision": "old"})
+        first = self.wait_job(self.studio.start_flow(self.story, 1, options))
+        self.assertEqual("waiting", first["state"])
+        current = self.view()
+        line = current["script"]["sections"][0]["scenes"][0]["lines"][0]
+        self.assertEqual(("Người kể", 200), (line["speaker"], line["pause_ms"]))
+        self.assertEqual(["warning"], [item["severity"] for item in current["review"]["sections"][0]["issues"]])
+        second = self.wait_job(self.studio.start_flow(self.story, 1, {
+            **options, "repairMode": "all", "reviewRevision": current["reviewRevision"],
+        }))
+        self.assertEqual("waiting", second["state"])
+        current = self.view()
+        self.assertFalse(current["approved"])
+        self.assertEqual([], current["review"]["sections"][0]["issues"])
+        self.assertEqual([["error"], ["warning"]], calls)
+
+        complete = self.wait_job(self.studio.start_flow(self.story, 1, {"autoRepair": True}))
+        self.assertEqual(("waiting", "approve-sets"), (complete["state"], complete["step"]))
+        current = self.view()
+        self.assertTrue(current["automaticApproval"])
+        self.assertEqual("automatic", read_json(self.chapter.path / "approved.json")["approval_method"])
+
+    def test_run_all_stalls_when_fixing_changes_the_script_without_reducing_errors(self):
+        original = self.provider.turn
+        rounds = []
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                scene = body["scenes"][0]
+                rounds.append(body["segment_id"])
+                scene["lines"][0]["text"] = f"Thử chỉnh lần {len(rounds)}."
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Thử lại.", "revised": scene,
+                                                      "locations": []}]})}
+            result = original(prompt, options, schema=schema, **kwargs)
+            if schema == CONTRACTS["review"]:
+                report = json.loads(result["text"])
+                report["issues"] = [{"scene": 1, "severity": "error", "message": "Xem lại lời thoại."}]
+                result["text"] = json.dumps(report)
+            return result
+
+        self.provider.turn = turn
+        job = self.wait_job(self.studio.start_flow(self.story, 1, {"autoRepair": True}))
+        self.assertEqual(("waiting", "approve-script"), (job["state"], job["step"]))
+        self.assertIn("Số lỗi không giảm sau 2 vòng", job["message"])
+        self.assertEqual(["d001", "d001"], rounds)
+        self.assertFalse(self.view()["approved"])
+
+    def test_cancelled_batch_resumes_rechecking_the_already_saved_script(self):
+        self.background()
+        report_path = self.chapter.path / "review.json"
+        report = read_json(report_path)
+        report["sections"][0]["issues"] = [{"scene": 1, "severity": "error", "message": "Chỉnh lời kể."}]
+        write_json(report_path, report)
+        requests = []
+        checking = Event()
+        original = self.provider.turn
+
+        def turn(prompt, options, *, schema, **kwargs):
+            requests.append(schema)
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                scene = body["scenes"][0]
+                scene["lines"][0]["text"] = "Tôi ngồi đợi cạnh bến."
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Làm rõ.", "revised": scene,
+                                                      "locations": []}]})}
+            if schema == CONTRACTS["review"] and not checking.is_set():
+                checking.set()
+                kwargs["cancel"].wait(4)
+            return original(prompt, options, schema=schema, **kwargs)
+
+        self.provider.turn = turn
+        job = self.studio.start_flow(self.story, 1, {
+            "step": "approve-script", "repairMode": "all", "reviewRevision": self.view()["reviewRevision"],
+        })
+        self.assertTrue(checking.wait(3))
+        self.studio.jobs.control(self.story, 1, job["id"], "cancel")
+        cancelled = self.wait_job(job)
+        self.assertEqual(("cancelled", "review"), (cancelled["state"], cancelled["step"]))
+        self.assertEqual("", self.view()["reviewRevision"])
+        resumed = self.wait_job(self.studio.start_flow(self.story, 1, {"resumeJob": job["id"]}))
+        self.assertEqual(("waiting", "approve-script"), (resumed["state"], resumed["step"]))
+        self.assertTrue(self.view()["reviewRevision"])
+        self.assertEqual([REPAIR_SCHEMA, CONTRACTS["review"], CONTRACTS["review"]], requests)
 
     def test_manual_script_approval_skips_review_and_continues_to_images(self):
         self.background(step="read")

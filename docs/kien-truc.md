@@ -43,12 +43,12 @@ Web Studio phục vụ trực tiếp HTML, CSS và JavaScript từ `web_ui/`. Py
 | Điểm vào nội bộ | Vai trò trong giao diện |
 | --- | --- |
 | `GET /api/view?story=…&chapter=…` | Nạp nội dung, kết quả từng bước, ảnh, audio và lịch sử cho chương. |
-| `POST /api/run`, `POST /api/chat` | Xếp chạy flow, bước hoặc lượt chat. Các job hình dùng `/api/image-generate`, `/api/image-run-all` và `/api/image-audit`. |
+| `POST /api/run`, `POST /api/chat` | Xếp chạy flow, bước hoặc lượt chat. `autoRepair` bật vòng sửa và kiểm định lại khi chạy toàn flow. `repairMode` nhận `errors` hoặc `all` cho lượt sửa hàng loạt từ báo cáo hiện tại. Các job hình dùng `/api/image-generate`, `/api/image-run-all` và `/api/image-audit`. |
 | `GET /api/events?story=…&chapter=…` | Gửi tiến độ theo SSE. Sau khi job kết thúc, giao diện đọc lại `/api/view` để hiển thị trạng thái tính từ dữ liệu vừa ghi. |
 | `GET /api/active-jobs`, `POST /api/job-control` | Theo dõi công việc của mọi tập. Yêu cầu hủy hoặc dừng sau đoạn ở đúng lượt đang chạy. |
 | `POST /api/upload`, `POST /api/confirm` | Nhập tệp hoặc chốt cổng duyệt. Ảnh và âm thanh tải lên theo nội dung tệp, tối đa 48 MiB mỗi lượt. Bản hiện tại được đối chiếu khi duyệt hoặc ghi đè từ Studio. |
 
-Mỗi flow là một danh sách bước phụ thuộc theo `after`. Studio sắp thứ tự trước khi thực thi và lưu phiên bản cấu hình. `ChapterState` xét đầu ra, phiên bản và điều kiện tiên quyết để xác định bước sẵn sàng, thiếu đầu vào, cần xử lý hay đã xong. `StudioJobs` gửi trạng thái đang chạy và kết quả thực thi, kể cả timeout hay lỗi. Các cổng duyệt làm flow dừng với mã bước để lần chạy sau tiếp tục.
+Mỗi flow là một danh sách bước phụ thuộc theo `after`. Studio sắp thứ tự trước khi thực thi và lưu phiên bản cấu hình. `ChapterState` xét đầu ra, phiên bản và điều kiện tiên quyết để xác định bước sẵn sàng, thiếu đầu vào, cần xử lý hay đã xong. `StudioJobs` gửi trạng thái đang chạy và kết quả thực thi, kể cả timeout hay lỗi. Các cổng duyệt đang chờ lưu mã bước để lần chạy sau tiếp tục. Khi chạy toàn flow và báo cáo kịch bản sạch, Studio ghi kiểu duyệt `automatic` vào `approved.json`.
 
 Trong Flow 2 mặc định, giọng đọc lấy đầu vào từ kịch bản đã duyệt. Duyệt mẫu nhân vật và dựng bối cảnh lấy đầu vào từ kế hoạch hình. Dựng video chờ cả hai nhánh hình và giọng. Khi nạp flow cũ, Studio cập nhật các liên kết nối tiếp mặc định có thể tách được. Trạng thái bản dựng dựa vào ảnh, âm thanh, khổ video và nhãn lớp kể đang dùng.
 

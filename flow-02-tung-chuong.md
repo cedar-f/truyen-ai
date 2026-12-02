@@ -6,10 +6,17 @@ Flow 2 nhận một chương và hồ sơ liên quan từ [Flow 1 — Điều ph
 flowchart TD
     A["Nhận đầu vào theo mã bộ và mã chương"] --> B["Chia văn bản thành đoạn ngắn có mã và ngữ cảnh"]
     B --> C["AI đọc từng đoạn, xác định ai nói và ai làm gì"]
-    C --> D["Ghép và duyệt kịch bản theo cảnh"]
+    C --> D["Ghép kịch bản theo cảnh"]
+    D --> V["Kiểm định kịch bản"]
+    V -->|Cần AI sửa khi chạy toàn flow| X["Sửa và áp dụng lỗi, góp ý"]
+    X -->|Có bản sửa| V
+    V -->|Còn góp ý sau lần sửa| Z["Chờ người dùng duyệt"]
+    X -->|Cần người dùng xem lại| Z
+    V -->|Báo cáo sạch| T["Kịch bản đã duyệt"]
+    Z -->|Duyệt| T
 
-    D --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
-    D --> F["Chuẩn bị tạo hình, chia cụm cảnh và điền sẵn prompt"]
+    T --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
+    T --> F["Chuẩn bị tạo hình, chia cụm cảnh và điền sẵn prompt"]
     F --> J["Kế thừa hoặc duyệt mẫu nhân vật"]
     F --> G{"Cụm cảnh có bối cảnh đã duyệt?"}
     G -->|Có| H["Dùng ảnh chuẩn và phiên bản tương ứng"]
@@ -36,6 +43,7 @@ flowchart TD
 - Mỗi cảnh ghi đoạn nguồn, thời điểm, nhân vật lên hình, người nói, người nghe và lời đọc. Đối chiếu các chỗ mơ hồ về người nói hoặc hành động trước khi tạo giọng.
 - Ghi rõ cảnh thuộc hiện tại, hồi tưởng hay suy nghĩ. Dùng địa điểm neo và lời chuyển mỗi khi nhân vật rời hoặc quay về hiện tại.
 - Tách lời kể, thoại nhân vật và lời bình. Lời bình bám sự kiện của cảnh, làm rõ động cơ hoặc hệ quả trong phạm vi người xem đã biết. Ghi nhịp đọc và khoảng nghỉ theo lượt.
+- Trong Web Studio, **Chạy toàn flow** áp dụng bản sửa AI rồi kiểm định lại. Studio lặp khi còn lỗi, dừng để bạn xem nếu còn góp ý, hoặc tự duyệt khi báo cáo sạch. Bạn có thể chọn **AI sửa tất cả lỗi** hay **AI sửa tất cả lỗi và góp ý** để sửa và kiểm định một lượt ở bước duyệt.
 - Tạo âm thanh theo từng lượt lời bằng giọng đã chốt cho vai. Dùng lời đã duyệt và thời lượng âm thanh thực để căn hình và phụ đề.
 
 ## Dựng bối cảnh và kiểm tra khung truyện

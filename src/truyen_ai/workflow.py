@@ -349,7 +349,7 @@ class ChapterRun:
         write_json(self.path / "review.json", report)
         return report
 
-    def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "") -> dict:
+    def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "", require_clean=False) -> dict:
         with self.store.lock(self.story_id):
             script = self.script()
             report_path = self.path / "review.json"
@@ -360,10 +360,15 @@ class ChapterRun:
                 raise StoryError("Kịch bản vừa thay đổi. Hãy kiểm định lại.")
             if expected_review_revision and expected_review_revision != digest(json_text(report)):
                 raise StoryError("Báo cáo kiểm định vừa thay đổi. Mở lại báo cáo trước khi duyệt.")
-            errors = [issue for part in report["sections"] for issue in part["issues"] if issue["severity"] == "error"]
+            issues = [issue for part in report["sections"] for issue in part["issues"]]
+            if require_clean and issues:
+                raise StoryError("Cần xem các nhận xét kiểm định trước khi duyệt kịch bản.")
+            errors = [issue for issue in issues if issue["severity"] == "error"]
             if errors and not accept_errors:
                 raise StoryError(f"Còn {len(errors)} lỗi trong review.json. Sửa và kiểm định lại hoặc xác nhận đã đọc lỗi.")
             approved = {"script_hash": report["script_hash"], "script": script, "review": report["sections"]}
+            if require_clean:
+                approved.update(approval_method="automatic", approved_at=time.time())
             write_json(self.path / "approved.json", approved)
             return approved
 

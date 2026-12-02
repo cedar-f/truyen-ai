@@ -277,16 +277,48 @@ details>.stack{padding-top:7px}
 
 ul.review-list {list-style:none;margin:0;padding:0}
 .review-row>.button {justify-self:start}
+.review-row:has(.review-item) {padding:0}
+.review-item {display:grid;gap:4px;min-width:0;padding:8px 9px;border:0;border-radius:7px;background:transparent;color:inherit;text-align:left;overflow-wrap:anywhere}
+.review-item:hover {background:#4020470a}
+.review-item[aria-pressed="true"] {background:#f3edff;box-shadow:inset 0 0 0 2px #a18bdf}
 .dialog-content .review-list {max-height:min(38vh,295px)}
 
 .repair-workbench {min-width:0;display:grid;gap:12px;padding:14px;border:1px solid #c9bdf7;border-radius:12px;background:#faf9ff}
-.repair-workbench>h3 {font-size:15px;color:var(--accent-deep)}
+.repair-workbench h3[id] {font-size:15px;color:var(--accent-deep);overflow-wrap:anywhere}
+#repair-heading,#repair-applied-heading,.repair-workbench [data-script-key] {scroll-margin-top:calc(var(--top) + 12px)}
 #repair-progress {display:grid;gap:7px}
+#repair-progress:empty,#repair-focused-fields:empty,#repair-comparison:empty {display:none}
 #repair-progress .meter-line {padding:0}
-.repair-issues {display:grid;gap:4px;margin:0;padding:0 0 0 18px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.repair-before {background:white}
+.repair-issues {display:grid;gap:6px;margin:0;padding:0;list-style:none;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.repair-issues.selected {padding:8px 10px;border-left:3px solid #9276d5;border-radius:4px;background:#f0ebff;color:#39295b}
+.repair-reason {margin:0;color:#4a3c63;overflow-wrap:anywhere}
+.repair-diff {min-width:0;display:grid;gap:8px}
+details>.repair-diff {padding-top:8px}
+.repair-change {min-width:0;border:1px solid var(--soft);border-radius:8px;background:white;overflow:hidden}
+.repair-change.focused {border-color:#a18bdf}
+.repair-change h4 {margin:0;padding:6px 9px;background:#f6f4fb;color:#3d3156;font-size:12px;overflow-wrap:anywhere}
+.repair-change.focused h4 {background:#eee7ff;color:#432e75}
+.repair-line-context {display:block;margin-top:3px;color:var(--muted);font-weight:400}
+.repair-field-link {border:0;background:transparent;color:inherit;font:inherit;text-align:left;padding:0;text-decoration:underline;text-underline-offset:2px}
+.repair-values {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.repair-value {min-width:0;display:grid;align-content:start;gap:4px;padding:7px 9px;font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
+.repair-value+.repair-value {border-left:1px solid var(--soft)}
+.repair-request {margin-top:7px;border-top:1px solid var(--soft)}
+.repair-request .repair-value {gap:8px}
+.repair-request .button {justify-self:start}
+.repair-request textarea {min-height:58px}
+@media(max-width:540px) {
+  .repair-request {grid-template-columns:minmax(0,1fr)}
+  .repair-request .repair-value+.repair-value {border-left:0;border-top:1px solid var(--soft)}
+}
+.repair-value small {color:var(--muted);font-size:11px;font-weight:650}
+.repair-value del {background:#fde8ea;color:#7e2639}
+.repair-value ins {background:#e5f6ec;color:#1d5b3d;text-decoration:none}
+.repair-field-changed>:is(input,textarea,select) {border-color:#6d9b81;background:#f3faf5}
+.repair-field-focus>:is(input,textarea,select) {border-color:#9276d5;box-shadow:0 0 0 1px #9276d5;background:#f7f2ff}
+.repair-field-focus>span {color:#52328e}
 .repair-edit-header {padding-top:5px;border-top:1px solid var(--soft)}
-.repair-apply-controls {padding:7px 0 3px}
+.repair-apply-controls {justify-content:flex-start;padding:4px 0}
 
 .image-workbench #image-job-progress:empty {display:none}
 .image-modes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}

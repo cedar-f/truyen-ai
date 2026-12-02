@@ -1,4 +1,4 @@
-import {h, option, button, field, empty, callout, statusIcon, manualApprovalButton} from "/panels.js";
+import {h, option, button, field, empty, callout, statusIcon, manualApprovalButton, sceneLabel} from "/panels.js";
 
 function editorHeader(title, actions="") {
   return '<header class="panel-head editor-head"><h2>'+h(title)+'</h2>'+
@@ -89,39 +89,204 @@ export function repairRows(data,draft) {
     const original=scenes.get(target.section)?.[target.scene-1];
     const edit=draft.edits.get(target.id);
     const suggestion=source.suggestions[target.id];
-    return {...target,original,edit,suggestion,note:source.notes?.[target.id],sceneValue:edit??suggestion?.revised??original,
-      selected:draft.selected.get(target.id)??!!(edit||suggestion)};
+    const sceneValue=edit??suggestion?.revised??original;
+    const changed=JSON.stringify(sceneValue)!==JSON.stringify(original);
+    return {...target,original,edit,suggestion,sceneValue,changed,note:source.notes?.[target.id],
+      locations:source.locations?.[target.id]||[], checked:source.checked?.[target.id]||[],
+      issueNotes:source.issueNotes?.[target.id]||{}, selected:changed && (draft.selected.get(target.id)??false)};
   }).filter(row=>row.original);
+}
+
+export function repairIssueScenes(rows,issue) {
+  const candidates=rows.filter(row=>row.section===issue.section);
+  if (issue.scene>0) return candidates.filter(row=>row.scene===issue.scene);
+  const mentioned=new Set();
+  for (const [,references] of issue.message.matchAll(/\bcảnh\s+(\d{1,3}(?:(?:\s*[,–—-]\s*|\s+(?:đến|và|hoặc)\s+)(?:cảnh\s+)?\d{1,3})*)/giu)) {
+    for (const number of references.match(/\d+/g)) mentioned.add(Number(number));
+    for (const [,from,to] of references.matchAll(/(\d+)\s*(?:[–—-]|đến)\s*(\d+)/giu)) {
+      for (const row of candidates) if (row.scene>=Number(from) && row.scene<=Number(to)) mentioned.add(row.scene);
+    }
+  }
+  const scoped=candidates.filter(row=>mentioned.has(row.scene));
+  return scoped.length?scoped:candidates;
+}
+
+const sceneFieldsForReview={title:"Tiêu đề cảnh",shot:"Mô tả khung hình",location:"Địa điểm",timeline:"Mốc thời gian",narrative_mode:"Lớp kể"};
+const lineFieldsForReview={speaker:"Người nói",listener:"Người nghe",text:"Lời đọc",kind:"Loại lời",emotion:"Biểu cảm",pause_ms:"Khoảng nghỉ (ms)"};
+const castFieldsForReview={name:"Tên nhân vật",outfit:"Ngoại trang",props:"Đạo cụ"};
+
+function alignSceneRows(before,after,fields) {
+  const n=before.length,m=after.length;
+  if (!n || !m || n*m>40000) {
+    return Array.from({length:Math.max(n,m)},(_,i)=>[i<n?i:-1,i<m?i:-1]);
+  }
+  const keys=Object.keys(fields);
+  const values=rows=>rows.map(row=>keys.map(key=>row[key]??""));
+  const left=values(before),right=values(after);
+  const gap=12;
+  const cost=Array.from({length:n+1},()=>new Uint32Array(m+1));
+  const amend=Array.from({length:n},()=>new Uint8Array(m));
+  for (let i=n;i>=0;i--) cost[i][m]=(n-i)*gap;
+  for (let j=m;j>=0;j--) cost[n][j]=(m-j)*gap;
+  // Preserve exact matches and pair nearby edits by the fields they still share.
+  for (let i=n-1;i>=0;i--) for (let j=m-1;j>=0;j--) {
+    let changed=0;
+    for (let k=0;k<keys.length;k++) if (left[i][k]!==right[j][k]) changed++;
+    amend[i][j]=changed?6+2*changed:0;
+    cost[i][j]=Math.min(amend[i][j]+cost[i+1][j+1],gap+cost[i+1][j],gap+cost[i][j+1]);
+  }
+  const paired=[];
+  let i=0,j=0;
+  while (i<n || j<m) {
+    if (i<n && j<m && cost[i][j]===amend[i][j]+cost[i+1][j+1]) paired.push([i++,j++]);
+    else if (i<n && cost[i][j]===gap+cost[i+1][j]) paired.push([i++,-1]);
+    else paired.push([-1,j++]);
+  }
+  return paired;
+}
+
+function comparisonFields(boot,before,after) {
+  const values={narrative_mode:boot.narrativeModes,kind:boot.lineKinds,emotion:boot.emotions};
+  const rows=[];
+  const add=(fields,oldRow,newRow,prefix="",left="",right="",context="")=>{
+    for (const [key,name] of Object.entries(fields)) {
+      const from=oldRow?.[key]??"",to=newRow?.[key]??"";
+      rows.push({label:prefix+name,oldKey:oldRow?left+key:"",key:newRow?right+key:"",raw:from,context:key==="text"?"":context,
+        before:values[key]?.[from]??from,after:values[key]?.[to]??to,changed:from!==to});
+    }
+  };
+  add(sceneFieldsForReview,before,after);
+  for (const [group,label,fields] of [["lines","Lượt lời",lineFieldsForReview],["cast","Nhân vật",castFieldsForReview]]) {
+    for (const [i,j] of alignSceneRows(before[group],after[group],fields)) {
+      const original=before[group][i], revised=after[group][j];
+      const excerpt=(original??revised)?.text??"";
+      add(fields,original,revised,label+" "+String((j>=0?j:i)+1).padStart(2,"0")+" · ",
+        group+"."+(i+1)+".",group+"."+(j+1)+".",excerpt.length>170?excerpt.slice(0,167)+"…":excerpt);
+    }
+  }
+  return rows;
+}
+
+function comparisonMarkup(rows, editable=false) {
+  return rows.map(row=>{
+    const value=(text,tag)=>'<div class="repair-value"><small>'+(tag==="del"?"Trước khi sửa":"Sau khi sửa")+'</small>'+
+      (text===""?'<span class="muted">—</span>':'<'+tag+'>'+h(text)+'</'+tag+'>')+'</div>';
+    const label=editable && row.key?
+      '<button type="button" class="repair-field-link" data-action="repair-go-to" data-value="'+h(row.key)+
+      '" aria-label="Tới ô '+h(row.label)+'">'+h(row.label)+' <span aria-hidden="true">↘</span></button>':h(row.label);
+    return '<div class="repair-change'+(row.focus?" focused":"")+'"><h4>'+label+
+      (row.context?'<span class="repair-line-context">'+h(row.context)+'</span>':"")+'</h4><div class="repair-values">'+
+      value(row.before,"del")+value(row.after,"ins")+'</div></div>';
+  }).join("");
+}
+
+function issueFields(rows,pick,issue) {
+  if (!issue) return [];
+  const pinned=new Set(pick.locations.filter(item=>item.issue===issue.number).map(item=>item.field));
+  if (pinned.size) return rows.filter(row=>pinned.has(row.oldKey));
+  const normalize=value=>String(value).normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g," ").trim();
+  const quote=issue.message.match(/^\s*(?:(?:ở\s+)?(?:cụm(?:\s+từ)?|câu|lời(?:\s+(?:đọc|thoại))?)\s+)?(?:“([^”]+)”|«([^»]+)»|"([^"]+)")/iu);
+  const excerpt=quote?normalize(quote[1]??quote[2]??quote[3]).replace(/[…]+$|\.{3}$/u,"").trim():"";
+  if (excerpt.length<5) return [];
+  const matching=rows.filter(row=>row.oldKey.endsWith(".text") && normalize(row.raw).includes(excerpt));
+  return matching.length===1?matching:[];
+}
+
+export function repairComparison(boot,pick,issue) {
+  const rows=comparisonFields(boot,pick.original,pick.sceneValue);
+  const anchors=issueFields(rows,pick,issue);
+  const delta=rows.filter(row=>row.changed);
+  const related=anchors.filter(row=>row.changed);
+  const others=delta.filter(row=>!related.includes(row));
+  const pending=issue?!pick.checked.includes(issue.number):pick.issues.some(item=>!pick.checked.includes(item.number));
+  const notes=issue?pick.issueNotes[issue.number]:null;
+  const otherMarkup=comparisonMarkup(others,true);
+  let html=comparisonMarkup(related.map(row=>({...row,focus:true})),true);
+  if (otherMarkup) {
+    const unlinked=issue && !related.length;
+    if (related.length || (unlinked && pending && !pick.edit)) {
+      html+='<details data-preview-part="repair-more-'+h(pick.id)+'"><summary>Thay đổi khác trong cảnh · '+others.length+
+        '</summary><div class="repair-diff">'+otherMarkup+'</div></details>';
+    } else {
+      html+=(unlinked?'<p class="muted">Các thay đổi trong cảnh</p>':"")+otherMarkup;
+    }
+  }
+  if (!delta.length && !pending && !notes && !pick.note) {
+    html='<p class="muted">'+(pick.edit?"Bản đang sửa chưa khác nội dung đã lưu.":"AI chưa đề xuất thay đổi nội dung của cảnh này.")+'</p>';
+  }
+  const fields=related.length?related:delta.length && !pending?[]:anchors;
+  const preview=fields.length?fields.map(row=>'<div><b>'+h(row.label)+'</b><p>'+h(row.before||"—")+'</p>'+
+    (row.context?'<p class="muted">'+h(row.context)+'</p>':"")+'</div>').join(""):
+    '<div><b>'+h(pick.original.title)+'</b><p>'+h(pick.original.shot)+'</p></div>'+
+    (issue?'<p class="muted">Xem trong phạm vi cảnh. Chưa có vị trí cụ thể cho mục này.</p>':"");
+  return {html,preview,
+    focused:new Map(fields.filter(row=>row.key).map(row=>[row.key,row.label])),
+    changed:new Set(delta.map(row=>row.key))};
+}
+
+export function appliedRepairEditor(boot,comparisons,openId) {
+  if (!comparisons.length) return "";
+  const current=comparisons.find(row=>row.id===openId)||comparisons[0];
+  return '<section class="repair-workbench" id="repair-applied" aria-labelledby="repair-applied-heading">'+
+    '<h3 id="repair-applied-heading" tabindex="-1">Bản sửa đã áp dụng</h3>'+comparisons.map(row=>
+      '<details data-preview-part="applied-'+h(row.id)+'"'+(row===current?' open':'')+'><summary>'+h(sceneLabel(row.section,row.scene)+" · "+row.after.title)+
+      '</summary><div class="repair-diff">'+comparisonMarkup(comparisonFields(boot,row.before,row.after).filter(item=>item.changed))+
+      '</div></details>').join("")+'</section>';
 }
 
 export function repairEditor(boot,data,draft,busy) {
   const rows=repairRows(data,draft);
   if (!rows.length) return "";
-  const pick=rows.find(row=>row.id===draft.scene)||rows[0];
-  draft.scene=pick.id;
+  const issue=draft.issue;
+  const acrossScenes=issue?.scene===0;
+  const candidates=acrossScenes?repairIssueScenes(rows,issue):rows;
+  const pick=candidates.find(row=>row.id===draft.scene)||(!acrossScenes?
+    (rows.find(row=>row.issues.some(item=>item.severity==="error"))||rows[0]):null);
+  draft.scene=pick?.id||"";
+  const choices=(acrossScenes?option("","Chọn cảnh để sửa",draft.scene):"")+candidates.map(row=>
+    option(row.id,sceneLabel(row.section,row.scene)+" · "+row.original.title,draft.scene)).join("");
+  const findings=(issue?[issue]:pick.issues).map(item=>
+    '<li><b>'+h((item.severity==="error"?"Lỗi":"Góp ý")+(item.scene===0?" · Toàn đoạn":""))+'</b> '+h(item.message)+'</li>');
+  const reviewNotes='<ul class="repair-issues'+(issue?" selected":"")+'">'+findings.join("")+'</ul>';
+  const heading=pick?sceneLabel(pick.section,pick.scene)+" · "+pick.original.title:sceneLabel(issue.section,0);
+  const header='<section class="repair-workbench" aria-labelledby="repair-heading"><div class="editor-controls">'+
+    '<h3 id="repair-heading" tabindex="-1">'+h(heading)+'</h3>'+button("Về danh sách","repair-back-to-issues","small")+'</div>';
+  const picker=field("Cảnh cần sửa",'<select id="repair-scene" aria-label="Cảnh cần sửa">'+choices+'</select>');
+  if (!pick) return header+picker+reviewNotes+'<p class="muted">Chọn một cảnh để xem nội dung và hướng dẫn sửa.</p></section>';
   const count=rows.filter(row=>row.selected).length;
-  const choices=rows.map(row=>option(row.id,row.section+" · Cảnh "+row.scene+" · "+row.original.title,pick.id)).join("");
-  const original=pick.original;
-  const reviewNotes='<ul class="repair-issues">'+pick.issues.map(issue=>'<li>'+h(issue)+'</li>').join("")+'</ul>';
-  const before='<details class="repair-before"><summary>Bản đang lưu</summary><div class="stack">'+
-    '<p class="prose"><strong>Khung hình</strong> '+h(original.shot)+'</p>'+
-    '<p class="prose"><strong>Nhân vật</strong> '+h(original.cast.map(person=>person.name).join(", ")||"Không có")+'</p>'+
-    original.lines.map(line=>'<p class="prose"><strong>'+h(line.speaker)+'</strong> '+h(line.text)+'</p>').join("")+'</div></details>';
-  const label=pick.edit?"Bản bạn đang sửa":pick.suggestion?"Bản sửa AI":"Bản đang lưu";
-  const explanation=pick.suggestion?.reason||pick.note;
-  return '<section class="repair-workbench" aria-labelledby="repair-heading"><h3 id="repair-heading">Bản sửa đề xuất</h3>'+
-    '<div id="repair-progress" aria-live="polite"></div>'+
+  const pending=issue?!pick.checked.includes(issue.number):pick.issues.some(item=>!pick.checked.includes(item.number));
+  const issueNote=issue && pick.issueNotes[issue.number];
+  const label=pick.edit?"Bản bạn đang sửa":pick.suggestion?"Bản sửa AI":"Sửa cảnh";
+  const explanation=issueNote?.reason||(!pending&&(pick.note||pick.suggestion?.reason))||"";
+  const changedByAI=issueNote?issueNote.changed:!pick.note && !!pick.suggestion;
+  const explanationLabel=issue && !issueNote && pick.checked.length>1?"Tóm tắt bản sửa của cảnh":
+    changedByAI?"Gợi ý sửa":"Nhận xét của AI";
+  const guidanceKey=pick.id+"@"+(issue?.id||"");
+  const guidance='<details id="repair-guidance-panel" data-preview-part="repair-guide-'+h(guidanceKey+(pending?"-pending":"-checked"))+'"'+(pending?" open":"")+'>'+
+    '<summary>'+(pending?"Hướng dẫn AI sửa":"Yêu cầu AI sửa lại")+'</summary><div class="repair-values repair-request">'+
+    '<div class="repair-value"><small>Nội dung đang lưu</small><div id="repair-original-excerpt" class="stack"></div></div>'+
+    '<div class="repair-value"><small>Gợi ý từ kiểm định</small>'+reviewNotes+
+    field("Hướng dẫn bổ sung (tùy chọn)",'<textarea id="repair-guidance" data-key="'+h(guidanceKey)+
+      '" rows="2" maxlength="4000" placeholder="Để trống để dùng nhận xét kiểm định.">'+h(draft.guidance.get(guidanceKey)||"")+'</textarea>')+
+    button(pending?"AI sửa theo hướng dẫn":"AI sửa lại theo hướng dẫn","request-repair","small primary",pick.id,busy)+
+    '</div></div></details>';
+  return header+
     '<form class="stack" data-form="script-repairs-apply" novalidate data-review-revision="'+h(data.reviewRevision)+'">'+
-    field("Cảnh cần sửa",'<select id="repair-scene" aria-label="Cảnh cần sửa">'+choices+'</select>')+
-    reviewNotes+before+'<div class="editor-controls repair-edit-header"><strong id="repair-edit-label">'+h(label)+'</strong>'+
+    picker+(pending?"":reviewNotes)+'<div id="repair-progress" aria-live="polite"></div>'+
+    (explanation?'<p class="repair-reason"><strong>'+explanationLabel+'</strong> '+h(explanation)+'</p>':"")+
+    '<div id="repair-comparison" class="repair-diff"></div>'+
+    guidance+
+    '<div class="editor-controls repair-edit-header"><strong id="repair-edit-label">'+h(label)+'</strong>'+
     '<div class="actions">'+(pick.edit?button("Nạp bản đang lưu","repair-discard","small"):
       pick.suggestion?button("Bỏ bản AI","repair-discard","small"):"")+
     (pick.edit&&pick.suggestion?button("Lấy lại bản AI","repair-restore","small"):"")+'</div></div>'+
-    (explanation&&!pick.edit?'<p class="muted" id="repair-reason">'+h(explanation)+'</p>':"")+
-    '<div class="editor-controls repair-apply-controls"><label class="inline-check">'+
-    '<input type="checkbox" id="repair-include"'+(pick.selected?" checked":"")+'> Chọn cảnh này để áp dụng</label>'+
-    '<button type="submit" class="button primary" id="repair-apply"'+(busy||!count?" disabled":"")+'>Áp dụng'+(count?" ("+count+")":"")+'</button></div>'+
-    sceneFields(boot,pick.sceneValue,true)+'</form></section>';
+    '<div id="repair-focused-fields" class="stack"></div>'+
+    '<div class="editor-controls repair-apply-controls"><button type="submit" name="apply" value="scene" class="button primary" id="repair-apply-scene"'+
+    (busy||!pick.changed?" disabled":"")+'>Áp dụng cảnh này</button><label class="inline-check">'+
+    '<input type="checkbox" id="repair-include"'+(pick.selected?" checked":"")+(pick.changed?"":" disabled")+'> Chọn cho áp dụng nhóm</label>'+
+    '<button type="submit" name="apply" value="selected" class="button" id="repair-apply"'+(busy||!count?" disabled":"")+'>Áp dụng nhóm'+(count?" ("+count+")":"")+'</button></div>'+
+    '<details id="repair-all-fields" data-preview-part="repair-fields-'+h(pick.id)+'"><summary>Toàn bộ cảnh</summary>'+
+    '<div class="stack">'+sceneFields(boot,pick.sceneValue,true)+'</div></details></form></section>';
 }
 
 export function scriptEditor(boot, data, ui, savedDraft, busy, previewDraft) {
@@ -164,8 +329,8 @@ export function scriptEditor(boot, data, ui, savedDraft, busy, previewDraft) {
   } else if (pick) {
     const scene=pick.scene;
     ui.scene=pick.id;
-    picker=field("Cảnh",'<select id="script-scene">'+rows.map((row,i)=>option(row.id,
-      (showing?row.group+" · ":"")+"Cảnh "+String(i+1).padStart(2,"0")+" · "+(row.scene?.title||row.group),pick.id)).join("")+'</select>');
+    picker=field("Cảnh",'<select id="script-scene">'+rows.map(row=>option(row.id,
+      sceneLabel(row.group,row.index+1)+" · "+(row.scene?.title||row.group),pick.id)).join("")+'</select>');
     fields=sceneFields(boot,scene);
   } else {
     fields=callout("Chuyển sang JSON để kiểm tra cấu trúc kịch bản.","info");

@@ -16,7 +16,7 @@ from .studio_chats import ChapterChats
 from .studio_flow import ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_GATES, load_flow, save_flow, settings, step_inputs, text, writer_key
 from .studio_jobs import StudioAgent, StudioJobs
 from .studio_previews import PREVIEW_STEPS, BatchPreview, batch_previews, edit_writing_preview
-from .studio_repairs import repair_targets, revised_script, suggest_repairs
+from .studio_repairs import REPAIR_PROMPT, REPAIR_SCHEMA, repair_comparisons, repair_targets, revised_script, suggest_repairs
 from .studio_state import ChapterState, load, media_url
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from .video_trash import update_trash
@@ -25,6 +25,7 @@ from .work_control import WorkStopped
 from .workflow import ChapterRun
 
 REVIEW_TIMEOUT = 20 * 60
+REPAIR_STALL_ROUNDS = 2
 
 
 def model_choices(*layers) -> dict:
@@ -100,8 +101,7 @@ class Studio:
         if snapshot.review_revision and any(row["action"] == "approve-script" and row["status"] == "waiting" for row in rows):
             targets = repair_targets(snapshot.script, snapshot.review)
             if targets:
-                suggestions, notes, pending = self._repair_results(snapshot, targets)
-                repairs = {"targets": targets, "suggestions": suggestions, "notes": notes, "complete": not pending}
+                repairs = {"targets": targets, **self._repair_results(load(self._repair_file(snapshot), {}), targets)}
                 repair_job = self.jobs.latest(story, "repair", chapter)
                 if repair_job and repair_job.get("reviewRevision") != snapshot.review_revision:
                     repair_job = None
@@ -126,7 +126,9 @@ class Studio:
             "script": snapshot.script, "scriptRevision": snapshot.script_hash, "review": snapshot.review,
             "batchPreviews": batch_previews(run, revision, snapshot.script_hash),
             "reviewRevision": snapshot.review_revision, "scriptRepairs": repairs, "repairJob": repair_job,
+            "appliedRepairs": self._applied_repairs(run, snapshot),
             "approved": snapshot.script_ok, "manualApproval": snapshot.manual_approval,
+            "automaticApproval": bool(snapshot.script_ok and snapshot.approval.get("approval_method") == "automatic"),
             "canApproveManually": bool(snapshot.script and not snapshot.script_ok and
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
@@ -219,19 +221,20 @@ class Studio:
             script = load(run.path / "script.json")
             return edit_writing_preview(run, value, revision, digest(json_text(script)) if script else "")
 
-    def _save_script(self, run, value, revision):
+    def _save_script(self, run, value, revision, *, repair_ids=(), repair_before=""):
         script_path = run.path / "script.json"
         previous = load(script_path)
         writer = next((step for step in self._flows(run.story_id)["2"]["nodes"] if step["action"] == "write"), None)
         records_path = run.path / "studio" / "steps.json"
         records = load(records_path, {})
         changed = run.save_script(value, locked=True, expected_revision=revision)
-        if not changed or not writer:
+        if not changed or not (writer or repair_ids):
             return changed
-        records["manual-script"] = {
-            "script": digest(json_text(value)),
-            "writer": writer_key(writer), "format": 2,
-        }
+        checksum = digest(json_text(value))
+        if writer:
+            records["manual-script"] = {"script": checksum, "writer": writer_key(writer), "format": 2}
+        if repair_ids:
+            records["script-repair"] = {"before": repair_before or revision, "after": checksum, "scenes": repair_ids, "format": 2}
         try:
             write_json(records_path, records)
         except OSError:
@@ -243,14 +246,40 @@ class Studio:
         return True
 
     @staticmethod
+    def _applied_repairs(run, state):
+        record = state.records.get("script-repair")
+        if not record or record["after"] != state.script_hash:
+            return []
+        original = load(run.path / "versions" / f"script-{record['before'][:12]}.json")
+        return repair_comparisons(original, state.script, record["scenes"]) if original else []
+
+    @staticmethod
     def _repair_file(state):
         return state.folder / "repairs" / f"{state.review_revision}.json"
 
-    def _repair_results(self, state, targets):
-        saved = load(self._repair_file(state), {})
+    @staticmethod
+    def _repair_results(saved, targets):
         suggestions, notes = saved.get("suggestions", {}), saved.get("notes", {})
-        pending = [target for target in targets if target["id"] not in suggestions and target["id"] not in notes]
-        return suggestions, notes, pending
+        answered = suggestions.keys() | notes.keys()
+        legacy_covered = set(saved.get("covered", []))
+        previous_checks = saved.get("checked")
+        checked, pending, automatic = {}, [], []
+        for target in targets:
+            key = target["id"]
+            if previous_checks is None:
+                known = {issue["number"] for issue in target["issues"]
+                         if key in legacy_covered or (key in answered and issue["severity"] == "error")}
+            else:
+                known = set(previous_checks.get(key, []))
+            checked[key] = sorted(known)
+            missing = [issue for issue in target["issues"] if issue["number"] not in known]
+            if missing:
+                pending.append(key)
+            if any(issue["severity"] == "error" for issue in missing):
+                automatic.append(key)
+        return {"suggestions": suggestions, "notes": notes, "locations": saved.get("locations", {}),
+                "checked": checked, "issueNotes": saved.get("issueNotes", {}),
+                "pending": pending, "automatic": automatic, "complete": not pending}
 
     def _repair_state(self, run, revision):
         state = ChapterState(run)
@@ -264,79 +293,130 @@ class Studio:
             raise StoryError("Chương cần ở bước chờ duyệt kịch bản.")
         targets = repair_targets(state.script, state.review)
         if not targets:
-            raise StoryError("Báo cáo hiện tại không có lỗi cần sửa.")
+            raise StoryError("Báo cáo hiện tại không có mục cần sửa.")
         return state, targets, rows, defaults
 
-    def start_script_repairs(self, run, revision: str) -> dict | None:
+    def start_script_repairs(self, run, revision: str, scene_id: str = "", *,
+                             issue_number: int | None = None, guidance: str = "", scene_draft=None) -> dict | None:
         with self.jobs.while_idle(run.story_id):
             state, targets, rows, defaults = self._repair_state(run, revision)
+            selected = None
+            if scene_id:
+                selected = next((target for target in targets if target["id"] == scene_id), None)
+                if not selected:
+                    raise StoryError("Chọn cảnh có lỗi hoặc góp ý trong báo cáo hiện tại.")
+                if issue_number is not None:
+                    issues = [item for item in selected["issues"] if item["number"] == issue_number]
+                    if type(issue_number) is not int or not issues:
+                        raise StoryError("Nhận xét đã thay đổi. Chọn lại lỗi hoặc góp ý của cảnh này.")
+                    selected = {**selected, "issues": issues}
+                if scene_draft is not None:
+                    run.validate_scenes([scene_draft], scene_id)
+            elif issue_number is not None or guidance or scene_draft is not None:
+                raise StoryError("Chọn cảnh để AI sửa theo hướng dẫn.")
             active = self.jobs.latest(run.story_id, "repair", run.number)
             if active and active["ended"] is None and active.get("reviewRevision") == revision:
+                if selected:
+                    raise StoryError("Đợi lượt sửa AI đang chạy hoàn tất hoặc hủy lượt đó.")
                 return active
             path = self._repair_file(state)
-            suggestions, notes, pending = self._repair_results(state, targets)
+            saved = load(path, {})
+            repairs = self._repair_results(saved, targets)
+            pending = [selected] if selected else [target for target in targets if target["id"] in repairs["automatic"]]
             if not pending:
                 return None
 
             review = next((row for row in rows if row["action"] == "review"), None)
             choices = model_choices(defaults, review["settings"] if review else {})
-            script = state.script
-            parts = script["sections"]
-            segments = run.segments()
-            reports = {part["segment_id"]: part["issues"] for part in state.review["sections"]}
-            target_groups = {}
-            for target in pending:
-                target_groups.setdefault(target["section"], []).append(target)
-            total = len({target["section"] for target in targets})
+            draft = scene_draft if scene_draft is not None else repairs["suggestions"].get(scene_id, {}).get("revised")
 
             def perform(job):
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
-                job.configure_model(options)
-                done = total - len(target_groups)
-                job.update(value={"completed": done, "total": total})
-                for i, part in enumerate(parts):
-                    segment = part["segment_id"]
-                    group = target_groups.get(segment)
-                    if not group:
-                        continue
-                    job.checkpoint()
-                    self._repair_state(run, revision)
-                    payload = {
-                        **run.segment_payload(segments, i),
-                        "scenes": part["scenes"],
-                        "allowed_scenes": [target["scene"] for target in group],
-                        "errors": [issue for issue in reports[segment] if issue["severity"] == "error"],
-                        "previous_scene": parts[i - 1]["scenes"][-1] if i else None,
-                        "next_scene": parts[i + 1]["scenes"][0] if i + 1 < len(parts) else None,
-                    }
-                    job.log(f"Đang đề xuất sửa · {segment}")
-                    proposals, explanations = suggest_repairs(
-                        job, self.provider, options, self.timeout, segment, payload, part["scenes"], group,
-                    )
-                    with self.jobs.lock, self.store.lock(run.story_id):
-                        job.checkpoint()
-                        self._repair_state(run, revision)
-                        if proposals:
-                            fixes = [{"id": tag, "revised": item["revised"]} for tag, item in proposals.items()]
-                            run.validate_script(revised_script(script, group, fixes))
-                        suggestions.update(proposals)
-                        notes.update(explanations)
-                        write_json(path, {"suggestions": suggestions, "notes": notes})
-                    done += 1
-                    job.progress("repair", segment, done, total, saved=True)
-                job.update(message=f"Đã tạo đề xuất cho {len(suggestions)} cảnh.")
+                self._generate_script_repairs(run, state, job, options, pending, path, repairs, guidance=guidance,
+                                              draft=draft, issue_number=issue_number, focused=bool(selected))
+                job.update(message="Đã rà soát các cảnh được chọn.")
 
             return self.jobs.start(
                 run.story_id, run.number, "repair", perform,
                 step=next(row["id"] for row in rows if row["action"] == "approve-script"), review_revision=revision,
             )
 
+    def _generate_script_repairs(self, run, state, job, options, pending, path, repairs, *,
+                                 guidance="", draft=None, issue_number=None, focused=False):
+        script, revision = state.script, state.review_revision
+        parts, segments = script["sections"], run.segments()
+        groups = {}
+        for target in pending:
+            groups.setdefault(target["section"], []).append(target)
+        suggestions, notes = repairs["suggestions"], repairs["notes"]
+        locations, checked, issue_notes = repairs["locations"], repairs["checked"], repairs["issueNotes"]
+        done, total = 0, len(groups)
+        job.configure_model(options)
+        job.progress("repair", "", done, total)
+        for i, part in enumerate(parts):
+            segment = part["segment_id"]
+            group = groups.get(segment)
+            if not group:
+                continue
+            job.checkpoint()
+            self._repair_state(run, revision)
+            payload = {
+                **run.segment_payload(segments, i),
+                "scenes": part["scenes"],
+                "allowed_scenes": [target["scene"] for target in group],
+                "issues": sorted({issue["number"]: issue for target in group for issue in target["issues"]}.values(),
+                                 key=lambda issue: issue["number"]),
+                "previous_scene": parts[i - 1]["scenes"][-1] if i else None,
+                "next_scene": parts[i + 1]["scenes"][0] if i + 1 < len(parts) else None,
+            }
+            if guidance:
+                payload["guidance"] = guidance
+            if draft is not None:
+                payload["draft_scene"] = draft
+            location = f"Đoạn {segment} · Cảnh {group[0]['scene']:02d}" if focused else f"Đoạn {segment}"
+            job.log(f"Đang sửa · {location}")
+            proposals, explanations, pointers = suggest_repairs(
+                job, self.provider, options, self.timeout, location, payload, part["scenes"], group,
+            )
+            with self.jobs.lock, self.store.lock(run.story_id):
+                job.checkpoint()
+                self._repair_state(run, revision)
+                if proposals:
+                    fixes = [{"id": tag, "revised": item["revised"]} for tag, item in proposals.items()]
+                    run.validate_script(revised_script(script, group, fixes))
+                for target in group:
+                    key = target["id"]
+                    numbers = {item["number"] for item in target["issues"]}
+                    checked[key] = sorted(set(checked[key]) | numbers)
+                    locations[key] = [item for item in locations.get(key, []) if item["issue"] not in numbers]
+                    locations[key].extend(pointers.get(key, []))
+                    proposal = proposals.get(key)
+                    if proposal:
+                        suggestions[key] = {**proposal, "job": job.id}
+                        notes.pop(key, None)
+                    else:
+                        notes[key] = explanations[key]
+                    if issue_number is not None:
+                        issue_notes.setdefault(key, {})[str(issue_number)] = {
+                            "reason": proposal["reason"] if proposal else explanations[key],
+                            "changed": bool(proposal),
+                        }
+                    else:
+                        issue_notes.pop(key, None)
+                write_json(path, {"suggestions": suggestions, "notes": notes, "locations": locations,
+                                  "checked": checked, "issueNotes": issue_notes})
+            done += 1
+            job.progress("repair", segment, done, total, saved=True)
+
     def apply_script_repairs(self, run, revision: str, fixes) -> bool:
         with self.jobs.while_idle(run.story_id), self.store.lock(run.story_id):
             state, targets, _, _ = self._repair_state(run, revision)
             value = revised_script(state.script, targets, fixes)
-            if not self._save_script(run, value, state.script_hash):
+            if not self._save_script(run, value, state.script_hash, repair_ids=[fix["id"] for fix in fixes]):
                 raise StoryError("Chưa có thay đổi để áp dụng.")
+            active = self.jobs.latest(run.story_id, "repair", run.number)
+            if active and active["ended"] is None:
+                self.jobs.control(run.story_id, run.number, active["id"], "cancel")
             return True
 
     def set_defaults(self, story: str, value: dict) -> dict:
@@ -376,14 +456,24 @@ class Studio:
                      if key in {"model", "effort", "provider"}}
         from_chat = body.get("surface") == "chat"
         resume_id = text(body.get("resumeJob", ""), 40, "Lượt chạy")
+        auto_repair = body.get("autoRepair", False)
+        repair_mode = text(body.get("repairMode", ""), 12, "Phạm vi sửa")
+        review_revision = text(body.get("reviewRevision", ""), 64, "Báo cáo kiểm định")
+        if not isinstance(auto_repair, bool) or repair_mode not in {"", "errors", "all"}:
+            raise StoryError("Chọn phạm vi sửa kịch bản hợp lệ.")
+        already_applied = {}
 
         def perform(job):
             write_json(run.path / "studio" / "runs" / f"{job.id}.json", {
                 "started": time.time(), "flows": flows, "defaults": defaults,
                 "scope": scope, "step": target, "instruction": instruction, "settings": requested,
                 "surface": "chat" if from_chat else "", "chatId": chat_id,
+                "autoRepair": auto_repair, "repairMode": repair_mode, "reviewRevision": review_revision,
             })
-            self._execute(run, job, scope, target, instruction, requested)
+            if already_applied:
+                job.update(scriptRepairApplied=already_applied)
+            self._execute(run, job, scope, target, instruction, requested,
+                          auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision)
 
         with self.jobs.while_idle(story, include_images=True):
             run = self._start_chapter(story, number, scope, target, body.get("next", False))
@@ -400,10 +490,29 @@ class Studio:
                     config["scope"], config["step"], config["instruction"], config["settings"],
                 )
                 from_chat = config.get("surface") == "chat"
+                auto_repair, repair_mode = config.get("autoRepair", False), config.get("repairMode", "")
+                review_revision = config.get("reviewRevision", "")
+                saved_apply = previous.get("scriptRepairApplied", {})
+                if saved_apply and saved_apply["after"] == ChapterState(run).script_hash:
+                    already_applied = saved_apply
             flows = self._flows(story)
             defaults = self.get_defaults(story)
-            if target and target not in {node["id"] for node in flows[scope]["nodes"]}:
+            target_node = next((node for node in flows[scope]["nodes"] if node["id"] == target), None)
+            if target and not target_node:
                 raise StoryError("Bước không còn trong phiên bản flow.")
+            if repair_mode:
+                if scope != "2" or not target_node or target_node["action"] != "approve-script":
+                    raise StoryError("Mở bước Duyệt kịch bản để sửa hàng loạt.")
+                if not already_applied:
+                    _, targets, _, _ = self._repair_state(run, review_revision)
+                    if repair_mode == "errors" and not any(
+                        item["severity"] == "error" for row in targets for item in row["issues"]
+                    ):
+                        raise StoryError("Báo cáo hiện tại chỉ còn góp ý.")
+            if repair_mode or (auto_repair and not target):
+                active = self.jobs.latest(story, "repair", run.number)
+                if active and active["ended"] is None:
+                    raise StoryError("Chờ lượt đề xuất sửa đang chạy hoặc hủy lượt đó trước khi sửa hàng loạt.")
             selected_chat = config.get("chatId", "") if resume_id else body.get("chatId", "")
             chat_id = text(selected_chat, 32, "Cuộc chat") if from_chat else ""
             if chat_id:
@@ -421,7 +530,8 @@ class Studio:
         )
         return snapshot.nodes(scope, flows[scope], defaults, chapter_done=chapter_done)
 
-    def _execute(self, run, job, scope, target, instruction, requested) -> bool:
+    def _execute(self, run, job, scope, target, instruction, requested, *,
+                 auto_repair=False, repair_mode="", review_revision="") -> bool:
         attempted = set()
         while True:
             job.checkpoint()
@@ -445,6 +555,14 @@ class Studio:
             tag, action = step["id"], step["action"]
             if action in GATES and step["status"] == "done":
                 return True
+            if action == "approve-script" and (repair_mode or (auto_repair and not target)):
+                if not self._repair_script_gate(run, job, tag, instruction, requested,
+                                                mode=repair_mode or "all", automatic=not target,
+                                                expected_review_revision=review_revision):
+                    return False
+                if target:
+                    return True
+                continue
             job.begin_step(scope, step, versions[scope])
             job.log(step["title"])
             try:
@@ -459,7 +577,7 @@ class Studio:
                     raise StoryError("Bước chưa có đầu ra hợp lệ sau khi chạy.")
                 attempted.add(attempt)
                 if action == "chapter":
-                    if not self._execute(run, job, "2", "", instruction, requested):
+                    if not self._execute(run, job, "2", "", instruction, requested, auto_repair=auto_repair and not target):
                         stopped = self.jobs.get(job.id)
                         self._finish_step(run, job, scope, tag, stopped["state"], stopped["message"])
                         return False
@@ -480,6 +598,125 @@ class Studio:
                 raise
             if target:
                 return True
+
+    def _batch_script_fixes(self, run, state, job, review_step, defaults, requested, mode, guidance):
+        targets = repair_targets(state.script, state.review, errors_only=mode == "errors")
+        choices = model_choices(defaults, review_step["settings"], requested)
+        options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+        key = digest(json_text([REPAIR_PROMPT, REPAIR_SCHEMA, mode, options, guidance]))[:16]
+        path = self._repair_file(state).with_name(f"{state.review_revision}-batch-{key}.json")
+        repairs = self._repair_results(load(path, {}), targets)
+        pending = [target for target in targets if target["id"] in repairs["pending"]]
+        if pending:
+            self._generate_script_repairs(run, state, job, options, pending, path, repairs, guidance=guidance)
+        else:
+            job.log("Dùng lại các bản sửa đã xử lý ở lượt trước.")
+        fixes = [{"id": target["id"], "revised": repairs["suggestions"][target["id"]]["revised"]}
+                 for target in targets if target["id"] in repairs["suggestions"]]
+        return fixes, path
+
+    def _repair_script_gate(self, run, job, tag, instruction, requested, *,
+                            mode, automatic, expected_review_revision="") -> bool:
+        applied = job.data.get("scriptRepairApplied", {})
+        seen_scripts = {applied.get("before"), applied.get("after")}
+        best_errors, stalled = None, 0
+        while True:
+            job.checkpoint()
+            with self.jobs.lock:
+                flows, defaults = self._flows(run.story_id), self.get_defaults(run.story_id)
+                state = ChapterState(run)
+                rows = state.nodes("2", flows["2"], defaults)
+            step = next((row for row in rows if row["id"] == tag and row["action"] == "approve-script"), None)
+            if not step:
+                raise StoryError("Bước Duyệt kịch bản không còn trong phiên bản flow.")
+            review = next((row for row in rows if row["action"] == "review"), None)
+            if applied and not state.review_revision and review:
+                if not self._execute(run, job, "2", review["id"], instruction, requested):
+                    return False
+                continue
+
+            job.begin_step("2", step, flows["2"]["version"])
+            stage = None
+            try:
+                if expected_review_revision and not applied and expected_review_revision != state.review_revision:
+                    raise StoryError("Báo cáo kiểm định vừa thay đổi. Mở lại bản hiện tại trước khi sửa.")
+                if step["status"] == "blocked":
+                    raise StoryError(step["message"])
+                if step["status"] == "done":
+                    self._finish_step(run, job, "2", tag, "done", "Kịch bản đã được duyệt.")
+                    return True
+                job.update(repairReviewRevision=state.review_revision)
+                issues = [item for part in state.review["sections"] for item in part["issues"]]
+                errors = sum(item["severity"] == "error" for item in issues)
+                warnings = len(issues) - errors
+                summary = f"Kết quả kiểm định · {errors} lỗi · {warnings} góp ý."
+                job.log(summary)
+                if automatic and not issues:
+                    job.checkpoint()
+                    run.approve(expected_review_revision=state.review_revision, require_clean=True)
+                    message = "Kiểm định sạch. Studio đã tự duyệt kịch bản."
+                    job.log(message)
+                    self._finish_step(run, job, "2", tag, "done", message)
+                    job.result_saved()
+                    return True
+                if errors:
+                    if best_errors is None or errors < best_errors:
+                        best_errors, stalled = errors, 0
+                    else:
+                        stalled += 1
+
+                if (applied and not automatic) or not issues:
+                    message = summary + " Xem bản sửa trước khi duyệt."
+                elif applied and not errors:
+                    message = f"Đã hết lỗi. Còn {warnings} góp ý để bạn xem trước khi duyệt."
+                elif stalled >= REPAIR_STALL_ROUNDS:
+                    message = summary + f" Số lỗi không giảm sau {REPAIR_STALL_ROUNDS} vòng. Mở báo cáo để xem."
+                elif not review or review["status"] == "blocked":
+                    message = "Hoàn tất các bước trước Kiểm định để Studio có thể kiểm tra bản sửa."
+                else:
+                    mode_label = "lỗi" if mode == "errors" else "lỗi và góp ý"
+                    job.log(f"AI đang sửa {mode_label} theo báo cáo hiện tại.")
+                    guidance = "\n".join(filter(None, (step.get("prompt"), instruction)))
+                    fixes, stage = self._batch_script_fixes(run, state, job, review, defaults, requested, mode, guidance)
+                    if not fixes:
+                        message = summary + " AI chưa đưa ra bản sửa cho các nhận xét còn lại."
+                    else:
+                        value = revised_script(state.script, repair_targets(state.script, state.review), fixes)
+                        revision = digest(json_text(value))
+                        seen_scripts.add(state.script_hash)
+                        if revision in seen_scripts:
+                            message = summary + " AI trả lại một bản kịch bản đã kiểm định."
+                        else:
+                            before = applied.get("before", state.script_hash)
+                            scenes = list(dict.fromkeys([*applied.get("scenes", []), *(fix["id"] for fix in fixes)]))
+                            with self.jobs.lock, self.store.lock(run.story_id):
+                                job.checkpoint()
+                                self._repair_state(run, state.review_revision)
+                                self._save_script(run, value, state.script_hash, repair_ids=scenes, repair_before=before)
+                                applied = {"before": before, "after": revision, "scenes": scenes}
+                                job.update(scriptRepairApplied=applied)
+                            seen_scripts.add(revision)
+                            message = f"Đã áp dụng bản sửa AI cho {len(fixes)} cảnh. Đang chuyển sang Kiểm định lại."
+                            job.log(message)
+                            self._finish_step(run, job, "2", tag, "waiting", message)
+                            job.result_saved()
+                            continue
+
+                job.checkpoint()
+                if stage:
+                    stage.unlink(missing_ok=True)
+                job.log(message)
+                self._finish_step(run, job, "2", tag, "waiting", message)
+                job.update(state="waiting", message=message,
+                           reviewHold={"revision": state.review_revision, "automatic": automatic})
+                return False
+            except WorkStopped as exc:
+                self._finish_step(run, job, "2", tag, exc.state, str(exc))
+                job.update(state=exc.state, message=str(exc))
+                return False
+            except Exception as exc:
+                self._finish_step(run, job, "2", tag, "error", str(exc))
+                raise
 
     def _finish_step(self, run, job, scope, tag, state, message="") -> dict:
         report = job.finish_step(scope, tag, state, message)

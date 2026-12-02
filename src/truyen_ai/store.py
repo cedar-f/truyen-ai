@@ -40,7 +40,15 @@ def write_bytes(path: Path, contents: bytes) -> None:
         temp = Path(stream.name)
         stream.write(contents)
     try:
-        temp.replace(path)
+        for attempt in range(5):
+            try:
+                temp.replace(path)
+                break
+            except PermissionError as exc:
+                # On Windows a concurrent reader can briefly block atomic replacement.
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                    raise
+                time.sleep(.02 * 2**attempt)
     finally:
         temp.unlink(missing_ok=True)
 

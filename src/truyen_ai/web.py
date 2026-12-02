@@ -335,7 +335,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         if route in {"/api/script-repairs", "/api/script-repairs-apply"}:
             revision = text(body.get("reviewRevision", ""), 64, "Báo cáo kiểm định")
             if route == "/api/script-repairs":
-                return {"job": studio.start_script_repairs(run, revision)}
+                return {"job": studio.start_script_repairs(
+                    run, revision, text(body.get("sceneId", ""), 40, "Cảnh"), issue_number=body.get("issueNumber"),
+                    guidance=text(body.get("guidance", ""), 4000, "Hướng dẫn sửa"), scene_draft=body.get("sceneDraft"),
+                )}
             return {"changed": studio.apply_script_repairs(run, revision, body.get("fixes"))}
         if route == "/api/script":
             revision = text(body["revision"], 64, "Phiên bản") if "revision" in body else None

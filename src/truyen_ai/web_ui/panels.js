@@ -90,21 +90,29 @@ function videoStudio(data, ui, node) {
       ? button("Duyệt bản dựng và bàn giao","confirm","primary",node.id) : "");
 }
 
+export function sceneLabel(section, scene) {
+  return "Đoạn "+section+" · "+(scene>0?"Cảnh "+String(scene).padStart(2,"0"):"Toàn đoạn");
+}
+
 export function reviewIssues(data) {
   const sectionIndexes = new Map((data.script?.sections || []).map((part, index) => [part.segment_id, index]));
-  const issues = (data.review.sections || []).flatMap(part => part.issues.map(issue => ({
-    ...issue, section: part.segment_id, sceneKey: issue.scene>0 && sectionIndexes.has(part.segment_id)?
+  const issues = (data.review.sections || []).flatMap(part => part.issues.map((issue,index) => ({
+    ...issue, section: part.segment_id, number:index+1, id: part.segment_id+"#"+(index+1),
+    sceneKey: issue.scene>0 && sectionIndexes.has(part.segment_id)?
       sectionIndexes.get(part.segment_id)+"-"+(issue.scene-1):"",
   })));
   return issues.sort((a,b)=>Number(b.severity==="error")-Number(a.severity==="error"));
 }
 
-export function reviewIssueList(issues, linkScenes=false) {
+export function reviewIssueList(issues, {repair=false, linkScenes=false, selected=""}={}) {
   return '<ul class="review-list">'+issues.map(item=>{
-    const title=(item.severity==="error"?"Lỗi":"Góp ý")+" · "+item.section+
-      (item.scene>0?" · Cảnh "+item.scene:" · Toàn đoạn");
-    return '<li class="review-row '+h(item.severity)+'"><b>'+h(title)+'</b><span>'+h(item.message)+'</span>'+
-      (linkScenes && item.sceneKey?button("Mở cảnh","edit-review-scene","small",item.sceneKey):"")+'</li>';
+    const title=(item.severity==="error"?"Lỗi":"Góp ý")+" · "+sceneLabel(item.section,item.scene);
+    const message='<b>'+h(title)+'</b><span>'+h(item.message)+'</span>';
+    const content=repair?
+      '<button type="button" class="review-item" data-action="open-repair-issue" data-value="'+h(item.id)+
+      '" aria-pressed="'+(item.id===selected)+'">'+message+'</button>':
+      message+(linkScenes && item.sceneKey?button("Mở cảnh","edit-review-scene","small",item.sceneKey):"");
+    return '<li class="review-row '+h(item.severity)+'">'+content+'</li>';
   }).join("")+'</ul>';
 }
 
@@ -134,7 +142,7 @@ function batchOverview(data, action) {
     h(preview.sections.length+"/"+preview.total+unit)+'</small></div>'+content+'</section>';
 }
 
-function scriptStudio(data, node, repairs) {
+function scriptStudio(data, node, repairs, selectedIssue) {
   const partial=batchOverview(data,node.action);
   if (node.action==="read") {
     return partial+field("Văn bản chương",'<pre class="prose">'+h(data.source)+'</pre>')+
@@ -151,15 +159,24 @@ function scriptStudio(data, node, repairs) {
     body += '<div class="media-title"><strong>Kết quả kiểm định</strong><span class="muted">'+
       h(errors.length+" lỗi · "+(issues.length-errors.length)+" góp ý")+'</span></div>';
     if (!currentReport) body += callout("Chạy lại Kiểm định để cập nhật báo cáo cho bản kịch bản hiện tại.");
-    body += issues.length?reviewIssueList(issues,currentReport):callout("Báo cáo không có lỗi hoặc góp ý.","info");
+    body += issues.length?reviewIssueList(issues,{
+      repair:currentReport && !!data.scriptRepairs, linkScenes:currentReport, selected:selectedIssue,
+    }):callout("Báo cáo không có lỗi hoặc góp ý.","info");
   }
   let approval = "";
+  let repairActions = "";
   if (node.action==="approve-script") {
     if (data.approved) {
-      body += callout(data.manualApproval?"Bản kịch bản này đã được duyệt thủ công.":"Bản kịch bản này đã được duyệt.","info");
+      body += callout(data.automaticApproval?"Studio đã tự duyệt sau khi kiểm định sạch.":
+        data.manualApproval?"Bản kịch bản này đã được duyệt thủ công.":"Bản kịch bản này đã được duyệt.","info");
     } else if (node.status==="blocked" && !currentReport && data.steps["2"].some(row=>row.action==="review"&&row.status==="ready")) {
       approval = button("Chạy Kiểm định lại","run-repair-review","primary");
     } else if (node.status==="waiting" && currentReport) {
+      if (issues.length) {
+        repairActions='<div class="actions script-repair-batches">'+
+          button("AI sửa tất cả lỗi","repair-batch","small","errors",!errors.length)+
+          button("AI sửa tất cả lỗi và góp ý","repair-batch","small","all")+'</div>';
+      }
       if (errors.length) {
         body += callout("Còn "+errors.length+" lỗi kiểm định. Bạn có thể sửa các cảnh hoặc xác nhận dùng bản kịch bản này.");
         approval = button("Duyệt với lỗi còn lại","approve-script-errors","primary",node.id);
@@ -169,11 +186,10 @@ function scriptStudio(data, node, repairs) {
     }
   }
   const manual = ["review","approve-script"].includes(node.action)?manualApprovalButton(data):"";
-  body += '<div class="actions">'+button("Sửa kịch bản","panel","small","script")+approval+manual+'</div>'+repairs;
-  const scenes = data.script.sections.flatMap(part => part.scenes);
-  return partial+body+'<div class="reading-list">'+scenes.map((scene,index) =>
-    collapsible(String(index+1).padStart(2,"0")+" · "+scene.title,
-      scene.lines.map(line=>'<p class="prose"><strong>'+h(line.speaker)+'</strong> '+h(line.text)+'</p>').join(""))).join("")+'</div>';
+  body += repairActions+'<div class="actions">'+button("Sửa kịch bản","panel","small","script")+approval+manual+'</div>'+repairs;
+  return partial+body+'<div class="reading-list">'+data.script.sections.flatMap(part=>part.scenes.map((scene,index)=>
+    collapsible(sceneLabel(part.segment_id,index+1)+" · "+scene.title,
+      scene.lines.map(line=>'<p class="prose"><strong>'+h(line.speaker)+'</strong> '+h(line.text)+'</p>').join("")))).join("")+'</div>';
 }
 
 const reviewDraftKey = job => job.id+"@"+job.imageRevision;
@@ -397,10 +413,10 @@ function projectStudio(data, node) {
     collapsible("Trạng thái nhân vật",'<pre class="prose">'+h(JSON.stringify(data.handoff.states,null,2))+'</pre>');
 }
 
-export function stepStudio(boot,data,ui,node,repairs="") {
+export function stepStudio(boot,data,ui,node,repairs="",selectedIssue="") {
   switch (node.action) {
     case "project":case "chapter":case "handoff": return projectStudio(data,node);
-    case "read":case "write":case "review":case "approve-script":return scriptStudio(data,node,repairs);
+    case "read":case "write":case "review":case "approve-script":return scriptStudio(data,node,repairs,selectedIssue);
     case "art":return artOverview(data);
     case "approve-characters":return imageStudio(data,ui,"reference");
     case "approve-sets":return imageStudio(data,ui,"background");
