@@ -3,9 +3,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import scene_art
-from .media import load_audio, match_audio
+from .media import load_audio, match_audio, render_output_id, render_scene_labels
 from .store import StoryError, digest, json_text, read_json
 from .studio_flow import AI_ACTIONS, IMAGE_GATES, default_flow, ordered, step_inputs, writer_key
+from .video_trash import hidden_videos
 from .voices import LOCAL_ORIGINS, chosen_voice, settings as voice_settings
 
 
@@ -47,9 +48,7 @@ class ChapterState:
             and run.plan_style(saved_plan) == run.story["style"]
         ) else None
         self.images = self.image_jobs()
-        self.references_ok = bool(self.plan) and all(
-            job["status"] == "Đã duyệt" for job in self.images if job["kind"] == "reference" and not job["extraReference"]
-        ) and self.references_available()
+        self.references_ok = bool(self.plan) and not run.missing_references(self.plan)
         self.backgrounds_ok = bool(self.plan) and all(
             job["status"] == "Đã duyệt" for job in self.images if job["kind"] == "background"
         )
@@ -63,7 +62,10 @@ class ChapterState:
         self.local_audio_ok = self.audio_ok and all(self.voice_matches(line) for line in self.lines)
         self.published = load(run.path / "published.json")
         self.draft = load(self.folder / "candidate.json")
-        self.draft_ok = self.valid_video(self.draft)
+        self.video_trash = hidden_videos(run.store, run.story_id)
+        self.draft_ok = self.valid_video(self.draft) and (
+            f"{run.number}:{Path(self.draft['video']).parent.name}" not in self.video_trash
+        )
         self.published_ok = self.valid_video(self.published)
         if self.draft_ok and self.published_ok:
             self.published_ok = self.draft == self.published
@@ -79,11 +81,13 @@ class ChapterState:
             and current["handoff"] == self.run.handoff(self.plan, self.approval)
         )
 
-    def references_available(self) -> bool:
-        if not self.plan:
+    def render_matches_settings(self, config: dict) -> bool:
+        current = self.draft if self.draft_ok else self.published if self.published_ok else None
+        if not current:
             return False
-        return all(ref["file"] and self.run.store.asset(ref["file"]).is_file()
-                   for ref in self.plan["references"].values())
+        labels, _ = render_scene_labels(self.plan, hide_scene_labels=config.get("sceneLabels") != "show")
+        output_id = render_output_id(current["plan_hash"], current["audio_hash"], labels, config.get("resolution", "720p"))
+        return Path(current["video"]).parent.name == output_id
 
     def image_jobs(self) -> list[dict]:
         if not self.plan:
@@ -126,7 +130,7 @@ class ChapterState:
         voice = chosen_voice(self.voices, line["speaker"])
         return not origin.startswith(LOCAL_ORIGINS) or origin.split(":", 1)[1] == voice
 
-    def versions(self) -> list[dict]:
+    def versions(self, *, trashed=False) -> list[dict]:
         files = sorted(self.run.path.glob("renders/*/chuong.mp4"), key=lambda item: item.stat().st_mtime, reverse=True)
         first = next((job["image"] for job in self.images if job["kind"] == "shot" and job["image"]), "")
         if not first:
@@ -137,6 +141,9 @@ class ChapterState:
         candidate_file = self.draft["video"] if self.draft_ok and not self.published_ok else None
         rows = []
         for file in files:
+            deleted_at = self.video_trash.get(f"{self.run.number}:{file.parent.name}")
+            if bool(deleted_at) != trashed:
+                continue
             relative = self.run.store.relative(file)
             subtitle = file.with_suffix(".srt")
             rows.append({
@@ -144,11 +151,14 @@ class ChapterState:
                 "subtitles": media_url(self.run.store.relative(subtitle)) if subtitle.is_file() else "",
                 "poster": first, "date": file.stat().st_mtime,
                 "state": "preview" if relative == candidate_file else "published" if relative == approved_file else "history",
+                **({"deletedAt": deleted_at} if trashed else {}),
             })
         return rows
 
     def _condition(self, node: dict, chapter_done: bool) -> tuple[bool, str, str]:
         action, config = node["action"], node["settings"]
+        if action == "render":
+            return self.render_matches_settings(config), "", ""
         voice_ready = self.audio_ok if config.get("voiceMode") == "manual" else self.local_audio_ok
         checks = {
             "project": (True, "", ""),
@@ -164,7 +174,6 @@ class ChapterState:
             "gemini": (self.images_ok, "Tạo hoặc nhập ảnh rồi duyệt từng khung truyện.", "waiting"),
             "voice": (voice_ready, "Chờ nhập các lượt lời." if config.get("voiceMode") == "manual" else "",
                       "waiting" if config.get("voiceMode") == "manual" else ""),
-            "render": (self.draft_ok or self.published_ok, "", ""),
             "approve-video": (self.published_ok, "Chờ bạn duyệt video và bàn giao.", "waiting"),
             "manual": (True, "Chờ bạn xác nhận bước này.", "waiting"),
             "ai": (True, "", ""),
@@ -217,7 +226,7 @@ class ChapterState:
             ready, message, hold = self._condition(node, chapter_done)
             if action == "read" and not reuse_legacy_reading:
                 ready = False
-            tracked = action in AI_ACTIONS | {"render", "manual"}
+            tracked = action in AI_ACTIONS | {"manual"}
             template = standard.get(tag)
             same_as_default = (template is not None and inputs == step_inputs(template)
                                and set(node["after"]) == set(template["after"]))

@@ -12,6 +12,7 @@ from .agents import SKILLS, retry_timeout
 from .contracts import CONTRACTS, validate
 from .store import StoryError, digest, json_text, read_json, write_json
 from .web_auth import USAGE_FIELDS
+from .work_control import WorkStopped, check_cancelled
 
 
 class StudioJobs:
@@ -51,10 +52,13 @@ class StudioJobs:
     def _perform(self, job, key, perform, summary) -> None:
         try:
             job.update(state="running")
+            job.checkpoint()
             perform(job)
             with self.lock:
                 if job.data["state"] == "running":
                     job.data["state"] = "done"
+        except WorkStopped as exc:
+            job.update(state=exc.state, message=str(exc))
         except (StoryError, OSError, ValueError) as exc:
             job.update(state="error", message=str(exc))
         except Exception as exc:
@@ -126,6 +130,29 @@ class StudioJobs:
                 raise StoryError("Công việc này đã hết phiên theo dõi.")
             return deepcopy(self.jobs[tag].data)
 
+    def running(self) -> list[dict]:
+        keys = ("id", "story", "chapter", "kind", "state", "step", "scope", "stepAction", "stopRequested", "imageId")
+        with self.lock:
+            return [{key: data[key] for key in keys if key in data}
+                    for tag in self.active.values() if (data := self.jobs[tag].data)["state"] in {"queued", "running"}]
+
+    def control(self, story: str, chapter: int, tag: str, mode: str) -> dict:
+        with self.lock:
+            job = self.jobs.get(tag)
+            if not job or job.data["story"] != story or job.data["chapter"] != chapter:
+                raise StoryError("Lượt chạy đã thay đổi. Mở lại danh sách công việc.")
+            if job.data["state"] not in {"queued", "running"}:
+                return deepcopy(job.data)
+            if mode == "cancel":
+                job.cancel.set()
+                job.update(stopRequested=mode)
+            elif mode == "pause" and job.data.get("stepAction") == "write":
+                if not job.cancel.is_set():
+                    job.update(stopRequested=mode)
+            else:
+                raise StoryError("Lượt này cần đang ở bước Biên kịch để dừng sau đoạn.")
+            return deepcopy(job.data)
+
     def latest(self, story: str, kind: str, chapter: int | None = None, *, chat_id=None) -> dict | None:
         with self.lock:
             for item in reversed(self.jobs.values()):
@@ -141,10 +168,12 @@ class StudioJob:
     def __init__(self, story, chapter, kind, scope, step, lock):
         self.id = uuid4().hex[:16]
         self.lock = lock
+        self.cancel = threading.Event()
         self.data = {
             "id": self.id, "story": story, "chapter": chapter, "kind": kind, "scope": scope, "rootScope": scope, "step": step,
             "state": "queued", "sequence": 0, "usage": {}, "context": None, "model": None, "message": "", "answer": "",
             "logs": [], "completed": [], "stepRuns": {}, "started": time.time(), "ended": None, "value": None,
+            "resultVersion": 0, "stopRequested": "",
         }
 
     def changed_locked(self) -> None:
@@ -154,6 +183,23 @@ class StudioJob:
     def update(self, **values) -> None:
         with self.lock:
             self.data.update(values)
+            self.changed_locked()
+
+    def checkpoint(self, *, between_sections=False) -> None:
+        check_cancelled(self.cancel)
+        if between_sections and self.data["stopRequested"] == "pause":
+            raise WorkStopped("paused")
+
+    def progress(self, kind, current, completed, total, *, saved=False) -> None:
+        with self.lock:
+            self.data["value"] = {"type": kind, "current": current, "completed": completed, "total": total}
+            if saved:
+                self.data["resultVersion"] += 1
+            self.changed_locked()
+
+    def result_saved(self) -> None:
+        with self.lock:
+            self.data["resultVersion"] += 1
             self.changed_locked()
 
     def _step_locked(self):
@@ -171,7 +217,7 @@ class StudioJob:
     def begin_step(self, scope, step, flow_version):
         with self.lock:
             tag = step["id"]
-            self.data.update(step=tag, scope=scope, message="", model=None, answer="")
+            self.data.update(step=tag, scope=scope, stepAction=step.get("action"), message="", model=None, answer="", value=None)
             self.data["stepRuns"][f"{scope}:{tag}"] = {
                 "job": self.id, "mark": step["mark"], "flowVersion": flow_version,
                 "state": "running", "started": time.time(), "ended": None,
@@ -243,8 +289,10 @@ class StudioJob:
             emit = None
 
         def execute():
+            self.checkpoint()
             self.set_model(options.get("model"))
-            turn = provider.turn(prompt, options, emit=emit or self.stream(totals), **params)
+            turn = provider.turn(prompt, options, emit=emit or self.stream(totals), cancel=self.cancel, **params)
+            self.checkpoint()
             self.set_model(turn.get("model"))
             return turn
 
@@ -266,6 +314,7 @@ class StudioAgent:
         self.timeout = timeout
 
     def run(self, role, unit, payload, check=None) -> dict:
+        self.job.checkpoint()
         schema = CONTRACTS[role]
         skill = SKILLS[role]
         guide = (self.project / ".agents" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8-sig")

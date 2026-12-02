@@ -45,11 +45,16 @@ Web Studio phục vụ trực tiếp HTML, CSS và JavaScript từ `web_ui/`. Py
 | `GET /api/view?story=…&chapter=…` | Nạp nội dung, kết quả từng bước, ảnh, audio và lịch sử cho chương. |
 | `POST /api/run`, `POST /api/chat` | Xếp chạy flow, bước hoặc lượt chat. Các job hình dùng `/api/image-generate`, `/api/image-run-all` và `/api/image-audit`. |
 | `GET /api/events?story=…&chapter=…` | Gửi tiến độ theo SSE. Sau khi job kết thúc, giao diện đọc lại `/api/view` để hiển thị trạng thái tính từ dữ liệu vừa ghi. |
+| `GET /api/active-jobs`, `POST /api/job-control` | Theo dõi công việc của mọi tập. Yêu cầu hủy hoặc dừng sau đoạn ở đúng lượt đang chạy. |
 | `POST /api/upload`, `POST /api/confirm` | Nhập tệp hoặc chốt cổng duyệt. Ảnh và âm thanh tải lên theo nội dung tệp, tối đa 48 MiB mỗi lượt. Bản hiện tại được đối chiếu khi duyệt hoặc ghi đè từ Studio. |
 
 Mỗi flow là một danh sách bước phụ thuộc theo `after`. Studio sắp thứ tự trước khi thực thi và lưu phiên bản cấu hình. `ChapterState` xét đầu ra, phiên bản và điều kiện tiên quyết để xác định bước sẵn sàng, thiếu đầu vào, cần xử lý hay đã xong. `StudioJobs` gửi trạng thái đang chạy và kết quả thực thi, kể cả timeout hay lỗi. Các cổng duyệt làm flow dừng với mã bước để lần chạy sau tiếp tục.
 
+Trong Flow 2 mặc định, giọng đọc lấy đầu vào từ kịch bản đã duyệt. Duyệt mẫu nhân vật và dựng bối cảnh lấy đầu vào từ kế hoạch hình. Dựng video chờ cả hai nhánh hình và giọng. Khi nạp flow cũ, Studio cập nhật các liên kết nối tiếp mặc định có thể tách được. Trạng thái bản dựng dựa vào ảnh, âm thanh, khổ video và nhãn lớp kể đang dùng.
+
 Web lưu thông tin bản xem ở `studio/candidate.json`. Khi người dùng duyệt, Studio kiểm tra lại tập ảnh, âm thanh và bản bàn giao rồi ghi `published.json`. Lệnh CLI `render` ghi `published.json` khi xuất thành công. Chương sau dùng phần `handoff` của các bản đã xuất trước đó.
+
+Các kết quả trung gian được ghi trước khi tăng tín hiệu cập nhật trên SSE. Trình duyệt gộp các tín hiệu gần nhau rồi đọc bản mới. Khi dừng biên kịch, các đoạn đã lưu và chỉnh sửa từng đoạn ở `studio/previews/write.json`. Lượt tiếp theo lấy phần chỉnh sửa này làm đầu vào nối mạch và tra cache theo đầu vào từng đoạn. Chỉ kịch bản đầy đủ được ghi vào `script.json`.
 
 ## Tổ chức dữ liệu
 
@@ -64,6 +69,7 @@ data/
       settings.json         Model mặc định
       flow-1.json           Flow của bộ, nếu người dùng đã lưu
       flow-2.json
+      video-trash.json      Phiên bản video đã chuyển vào Thùng rác
       versions/             Các bản cấu hình flow
     chapters/<so-chuong>/
       source.txt
@@ -84,6 +90,7 @@ data/
         chats/              Hội thoại của chương
         repairs/            Đề xuất sửa kịch bản theo bản kiểm định
         image-reviews/      Cảnh báo và prompt sửa theo phiên bản ảnh
+        previews/           Kết quả trung gian theo batch đọc, viết, kiểm định và chuẩn bị ảnh
         candidate.json      Bản video chờ xem và duyệt
       assets/               Tệp đã nhập theo mã và hash
       gemini/               Bộ tệp được xuất theo yêu cầu
@@ -99,11 +106,13 @@ SQLite lưu mã bộ, số chương và phiên bản mẫu ảnh theo nhân vậ
 
 `deleted_at` trong bảng `stories` điều khiển Thùng rác. Thư mục của bộ đã chuyển vào Thùng rác vẫn ở trong cây `stories/` đến khi xóa vĩnh viễn. Các đường dẫn asset tương đối theo thư mục dữ liệu, nên chuyển cả SQLite lẫn cây tệp khi đổi máy. [Cách khôi phục](van-hanh.md#sao-lưu-và-khôi-phục-dữ-liệu).
 
+Thùng rác video ghi dấu theo số tập và mã bản xuất. Danh sách video bỏ qua các mục đã ẩn. MP4, SRT và dữ kiện bàn giao còn trong dữ liệu để khôi phục hoặc để chương sau kế thừa.
+
 ## Kế thừa và sửa từng phần
 
 - Chương sau tải trạng thái kết thúc từ bản đã xuất gần nhất trước nó. Hồ sơ mặt được tra theo mã bộ và tên nhân vật trong kịch bản. Dùng một tên chuẩn cho các biệt danh chỉ cùng một nhân vật.
 - Khoá `timeline` biểu thị mạch thời gian. Một giá trị trang phục, đạo cụ hoặc địa điểm rỗng sẽ lấy trạng thái gần nhất trong mạch tương ứng. Đặt khóa khác cho một hồi tưởng độc lập. Ghi một giá trị cụ thể khi ngoại trang hoặc vị trí đạo cụ đổi.
-- Mỗi kế hoạch ảnh ghi rõ phiên bản mẫu dùng cho cảnh. Một lần nhập ảnh giao đúng job, duyệt lại sau khi ảnh đổi. Các ảnh phiên bản cũ vẫn còn trên đĩa để kiểm tra.
+- Mỗi kế hoạch ảnh giữ phiên bản mẫu đã duyệt đang được dùng. Ảnh mẫu tạo lại đi qua bước duyệt trước khi thay phiên bản đó. Studio đánh dấu riêng các khung có mã nhân vật trong danh sách tham chiếu, kể cả với kế hoạch ảnh cũ chưa chia cụm. Các ảnh phiên bản trước vẫn còn trên đĩa.
 - Mỗi cụm liên kết ảnh chuẩn đã duyệt. Dấu vết của khung ghi bố trí đầu cảnh, phiên bản mẫu, ảnh chuẩn và prompt. Khi thay đổi một trong các đầu vào đó, khung tương ứng cần tạo lại. Kế hoạch cũ được giữ ở quy trình trước đến khi chạy lại **Chuẩn bị tạo hình**.
 - Kiểm tra ảnh gửi khung hiện tại cùng ảnh chuẩn, mẫu nhân vật và khung trước dùng được cho Codex. Cảnh báo và prompt sửa lưu theo phiên bản đầu vào. Bộ kiểm tra kích thước áp dụng khổ dựng thực tế. Ảnh tăng kích thước bằng Lanczos đi qua bước duyệt như một ảnh mới.
 - Một kết quả Codex được tra theo vai, mã đoạn/cảnh, đầu vào, schema và nội dung skill. File JSON được thay thế nguyên tử. Khóa ghi theo mã bộ giữ trạng thái ổn định khi mở nhiều cửa sổ.

@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from .agents import Codex
+from .agents import DEFAULT_TIMEOUT, Codex
 from .contracts import EMOTIONS
 from .media import (
     VIDEO_SIZES, audio_lines, export_vbee, ffmpeg_executable, import_audio, import_vbee, load_audio, match_audio, preview,
@@ -23,7 +23,7 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--data", type=Path)
     root.add_argument("--codex", default="codex", help="Đường dẫn Codex CLI")
     root.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
-    root.add_argument("--timeout", type=int, default=180, help="Giây cho một agent")
+    root.add_argument("--timeout", type=int, help="Đặt giới hạn chung tính bằng giây cho mỗi lượt Codex")
     commands = root.add_subparsers(dest="command")
     commands.add_parser("gui", help="Mở ứng dụng")
     web = commands.add_parser("web", help="Mở Truyện AI Studio trên trình duyệt")
@@ -101,7 +101,8 @@ def parser() -> argparse.ArgumentParser:
 
 def make_run(store, story, number, config, log=print) -> ChapterRun:
     folder = store.chapter_dir(story, number)
-    backend = Codex(store.project, folder / "jobs", config.codex, config.effort, config.timeout, log)
+    timeout = DEFAULT_TIMEOUT if config.timeout is None else config.timeout
+    backend = Codex(store.project, folder / "jobs", config.codex, config.effort, timeout, log)
     return ChapterRun(store, story, number, runner=backend)
 
 

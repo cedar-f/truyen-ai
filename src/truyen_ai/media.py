@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from .voices import (
     DEFAULT_VOICE, LOCAL_ORIGINS, VBEE_ORIGIN, VBEE_VOICE, VIENEU_VOICES, chosen_voice, local_speech, settings,
 )
 from .workflow import ChapterRun
+from .work_control import check_cancelled
+from .video_trash import hidden_videos
 
 RATE = 24000
 FPS = 24
@@ -30,15 +33,33 @@ def ffmpeg_executable() -> str:
     return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def ffmpeg(*arguments, cwd=None) -> None:
+def ffmpeg(*arguments, cwd=None, cancel=None) -> None:
     command = [ffmpeg_executable(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *map(str, arguments)]
+    check_cancelled(cancel)
     try:
-        proc = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=240, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with subprocess.Popen(command, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            deadline = time.monotonic() + 240
+            try:
+                while True:
+                    check_cancelled(cancel)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, 240)
+                    try:
+                        _, stderr = proc.communicate(timeout=min(remaining, .25) if cancel is not None else remaining)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StoryError(f"FFmpeg gặp lỗi: {exc}") from exc
+    check_cancelled(cancel)
     if proc.returncode:
-        raise StoryError("FFmpeg gặp lỗi:\n" + proc.stderr.decode("utf-8", errors="replace")[-2000:])
+        raise StoryError("FFmpeg gặp lỗi:\n" + stderr.decode("utf-8", errors="replace")[-2000:])
 
 
 def load_audio(run: ChapterRun) -> dict:
@@ -84,13 +105,13 @@ def pcm(path: Path) -> bytes:
     return data
 
 
-def convert_audio(source: Path, output: Path, tempo: float = 1.0) -> None:
+def convert_audio(source: Path, output: Path, tempo: float = 1.0, *, cancel=None) -> None:
     filters = () if tempo == 1.0 else ("-af", f"atempo={tempo:.6f}")
-    ffmpeg("-i", source.resolve(), "-vn", *filters, "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", output)
+    ffmpeg("-i", source.resolve(), "-vn", *filters, "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", output, cancel=cancel)
     pcm(output)
 
 
-def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: dict, tempo: float = 1.0) -> Path:
+def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: dict, tempo: float = 1.0, *, cancel=None) -> Path:
     source_bytes = source.read_bytes()
     if tempo != 1.0:
         source_bytes += f"\0tempo={tempo:.6f}".encode("ascii")
@@ -101,7 +122,7 @@ def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: d
     if not target.exists():
         with tempfile.TemporaryDirectory(dir=target.parent, prefix="convert-") as temp:
             output = Path(temp) / "converted.wav"
-            convert_audio(source, output, tempo)
+            convert_audio(source, output, tempo, cancel=cancel)
             output.replace(target)
     audio[line["id"]] = {
         "text_hash": text_hash, "speaker": line["speaker"], "file": run.store.relative(target), "origin": origin,
@@ -165,10 +186,11 @@ def import_vbee(run: ChapterRun, folder: Path) -> int:
         return len(pending)
 
 
-def preview(project: Path, voice_id: str, text: str, emotion: str, destination: Path) -> Path:
+def preview(project: Path, voice_id: str, text: str, emotion: str, destination: Path, *, cancel=None) -> Path:
     """Write an audition WAV outside the chapter's audio manifest."""
     if destination.suffix.lower() != ".wav":
         raise StoryError("Mẫu nghe thử cần đường dẫn .wav.")
+    check_cancelled(cancel)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix="preview-") as folder:
         raw = Path(folder) / "raw.wav"
@@ -176,12 +198,12 @@ def preview(project: Path, voice_id: str, text: str, emotion: str, destination: 
         with local_speech(project) as speech:
             speech.speak(voice_id, text, emotion, raw)
         tempo = 1 / EMOTIONS[emotion][1] if voice_id in VIENEU_VOICES else 1.0
-        convert_audio(raw, sample, tempo)
+        convert_audio(raw, sample, tempo, cancel=cancel)
         sample.replace(destination)
     return destination
 
 
-def synthesize(run: ChapterRun, model: Path | None = None, log=print) -> int:
+def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=None, progress=None) -> int:
     explicit_model = model.resolve() if model else None
     if explicit_model and not explicit_model.is_file():
         raise StoryError(f"Không tìm thấy model {explicit_model}.")
@@ -204,12 +226,18 @@ def synthesize(run: ChapterRun, model: Path | None = None, log=print) -> int:
             return 0
         with local_speech(run.store.project) as speech, tempfile.TemporaryDirectory(dir=run.path, prefix="voice-") as temp:
             raw = Path(temp) / "utterance.wav"
-            for line, voice_id, origin in pending:
+            for index, (line, voice_id, origin) in enumerate(pending):
+                check_cancelled(cancel)
                 emotion = line.get("emotion", "tu-nhien")
+                if progress:
+                    progress("voice", line["id"], index, len(pending))
                 log(f"Đang đọc · {line['id']} · {line['speaker']} · {voice_id}")
                 speech.speak(voice_id, line["text"], emotion, raw, explicit_model)
+                check_cancelled(cancel)
                 tempo = 1 / EMOTIONS[emotion][1] if origin.startswith("vieneu:") else 1.0
-                _save_audio(run, line, raw, origin, audio, tempo)
+                _save_audio(run, line, raw, origin, audio, tempo, cancel=cancel)
+                if progress:
+                    progress("voice", line["id"], index + 1, len(pending), saved=True)
         return len(pending)
 
 
@@ -242,15 +270,28 @@ def labeled_frame(source: Path, mode: str, destination: Path, size=(WIDTH, HEIGH
     return destination
 
 
+def render_scene_labels(plan: dict, *, hide_thought_labels=False, hide_scene_labels=False) -> tuple[str, set]:
+    modes = {scene.get("narrative_mode") for scene in plan["scenes"]} & NARRATIVE_MODES.keys()
+    if hide_scene_labels and modes:
+        return "v3-hide-scene-labels", set()
+    if hide_thought_labels and "suy-nghi" in modes:
+        return "v3-hide-thought-labels", modes - {"suy-nghi"}
+    return ("v3" if modes else "v2"), modes
+
+
+def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: str) -> str:
+    width, height = VIDEO_SIZES[resolution]
+    return digest(f"{labels}:{width}:{height}:{FPS}:{plan_hash}:{audio_hash}")[:16]
+
+
 def render(
     run: ChapterRun, log=print, *, hide_thought_labels: bool = False, hide_scene_labels: bool = False,
-    publish: bool = True, resolution: str = "720p",
+    publish: bool = True, resolution: str = "720p", cancel=None, progress=None,
 ) -> dict:
     width, height = VIDEO_SIZES[resolution]
     with run.store.lock(run.story_id):
         plan = run.plan()
-        pending = [job["id"] for job in run.image_jobs(plan)
-                   if job["id"] not in plan.get("extra_reference_jobs", {}) and run.job_status(plan, job) != "Đã duyệt"]
+        pending = run.pending_images(plan)
         if pending:
             raise StoryError("Cần duyệt ảnh cho " + ", ".join(pending) + ".")
         audio = load_audio(run)
@@ -261,16 +302,12 @@ def render(
             raise StoryError("Cần tạo hoặc nhập giọng cho " + ", ".join(missing) + ".")
 
         plan_hash, audio_hash = run.image_plan_hash(plan), digest(json_text(audio))
-        modes = {scene.get("narrative_mode") for scene in plan["scenes"]} & NARRATIVE_MODES.keys()
-        visible_modes = modes
-        revision = "v3" if modes else "v2"
-        if hide_scene_labels and modes:
-            visible_modes = set()
-            revision = "v3-hide-scene-labels"
-        elif hide_thought_labels and "suy-nghi" in modes:
-            visible_modes = modes - {"suy-nghi"}
-            revision = "v3-hide-thought-labels"
-        output_id = digest(f"{revision}:{width}:{height}:{FPS}:{plan_hash}:{audio_hash}")[:16]
+        labels, visible_modes = render_scene_labels(
+            plan, hide_thought_labels=hide_thought_labels, hide_scene_labels=hide_scene_labels,
+        )
+        output_id = render_output_id(plan_hash, audio_hash, labels, resolution)
+        if f"{run.number}:{output_id}" in hidden_videos(run.store, run.story_id):
+            raise StoryError("Bản video này đang ở Thùng rác. Khôi phục để dùng lại.")
         renders = run.path / "renders"
         renders.mkdir(parents=True, exist_ok=True)
         target = renders / output_id
@@ -286,7 +323,10 @@ def render(
                 with wave.open(str(base / "voice.wav"), "wb") as whole:
                     whole.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
                     for index, scene in enumerate(plan["scenes"], 1):
+                        check_cancelled(cancel)
                         shot = run.job(plan, scene["scene_id"])
+                        if progress:
+                            progress("render", shot["id"], index - 1, len(plan["scenes"]))
                         log(f"Đang ráp · {shot['id']} · {scene['title']}")
                         start = position
                         for line in scene["lines"]:
@@ -317,13 +357,15 @@ def render(
                             source = labeled_frame(source, mode, frame, (width, height))
                         ffmpeg("-loop", "1", "-framerate", str(FPS), "-i", source,
                                "-frames:v", str(frames), "-vf", scaling, "-an", "-pix_fmt", "yuv420p",
-                               "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", clip, cwd=base)
+                               "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", clip, cwd=base, cancel=cancel)
+                        if progress:
+                            progress("render", "", index, len(plan["scenes"]))
                 (base / "list.txt").write_text("\n".join(clips) + "\n", encoding="ascii")
                 (base / "chuong.srt").write_text("\n\n".join(captions) + "\n", encoding="utf-8")
                 ffmpeg("-f", "concat", "-safe", "1", "-i", "list.txt", "-i", "voice.wav", "-i", "chuong.srt",
                        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "copy",
                        "-c:a", "aac", "-b:a", "128k", "-c:s", "mov_text", "-metadata:s:s:0", "language=vie",
-                       "-disposition:s:0", "default", "-movflags", "+faststart", "chuong.mp4", cwd=base)
+                       "-disposition:s:0", "default", "-movflags", "+faststart", "chuong.mp4", cwd=base, cancel=cancel)
                 target.mkdir(parents=True, exist_ok=True)
                 os.replace(base / "chuong.mp4", video)
                 os.replace(base / "chuong.srt", subtitles)

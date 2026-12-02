@@ -1,4 +1,4 @@
-import {h, statusIcon, button, option, empty, callout, live, modelFields, videoPlayer, videoButtons,
+import {h, statusIcon, button, option, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, usageHTML, reviewIssues, reviewIssueList,
   imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows} from "/editors.js";
@@ -41,13 +41,16 @@ const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", writ
 const app = {
   boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
   node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
-  ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(),
+  ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
+  videoTrash:[], libraryEpisode:"", libraryOrder:"desc", libraryMode:"all", librarySelected:new Set(),
   flowJob:null, repairJob:null, imageJob:null, auditionJob:null, selectedSample:null,
 };
 let toastTimer = 0;
 let channel = null;
 let channelKey = "";
-const flowStatuses = ["done","skipped","ready","waiting","blocked","running","error"];
+let resultTimer=0, syncingResults=false, pendingResults="";
+const flowStatuses = ["done","skipped","ready","waiting","blocked","running","error","paused","cancelled"];
+const canResumeJob = job => !!job && ["paused","cancelled","error"].includes(job.state);
 const completedState = state => state==="done" || state==="skipped";
 
 async function request(path, options = {}) {
@@ -125,6 +128,7 @@ function visibleState(node) {
     if (run.state==="waiting" && node.status!=="done") return "waiting";
   }
   if (run?.state==="error" && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return "error";
+  if (["paused","cancelled"].includes(run?.state) && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return run.state;
   return node.skipped?"skipped":node.status;
 }
 async function loadView(preserve = true) {
@@ -165,7 +169,10 @@ async function selectProject(story) {
   const project=currentProject();
   app.chapter=(project?.chapters.find(row=>!row.published) || project?.chapters.at(-1))?.number || 0;
   app.scope="2"; app.page="flow"; app.edit=null; app.tab="studio";
-  resetChapterView(); app.libraryChoice="";
+  resetChapterView();
+  app.libraryChoice="";
+  app.libraryEpisode="";
+  app.librarySelected.clear();
   await loadView(false);
 }
 async function selectChapter(number) {
@@ -185,16 +192,40 @@ async function showPage(page) {
   app.page=page;
   const story=app.story;
   if (page==="trash") {
-    const rows=await request("/api/trash");
+    const [rows,videos]=await Promise.all([request("/api/trash"),request("/api/video-trash")]);
     if (app.page!==page) return;
     app.trash=rows;
+    app.videoTrash=videos;
   }
   if (page==="library" && story) {
     const versions=await request("/api/library?"+query({story}));
     if (app.page!==page || app.story!==story) return;
     app.library=versions;
+    const visible=new Set(versions.map(videoKey));
+    app.librarySelected=new Set([...app.librarySelected].filter(key=>visible.has(key)));
   }
   render();
+}
+
+function renderActiveJobs() {
+  $("#jobs-count").textContent=app.activeJobs.length?String(app.activeJobs.length):"";
+  const area=$("#active-jobs-list");
+  if (!area) return;
+  const labels={flow:"Quy trình",image:"Hình ảnh",chat:"Chat Codex",repair:"Sửa kịch bản",audition:"Nghe thử"};
+  const rows=app.activeJobs.map(job=>{
+    const project=app.boot.projects.find(row=>row.id===job.story);
+    const step=app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
+    return '<article class="job-list-row"><div><h3>'+h(step+(job.imageId?" · "+job.imageId:""))+
+      '</h3><p class="muted">'+h((project?.title||job.story)+" · Tập "+job.chapter)+'</p></div>'+stopButtons(job)+'</article>';
+  }).join("");
+  const contents=rows||'<p class="muted">Hiện không có công việc nào đang chạy.</p>';
+  if (area.innerHTML!==contents) area.innerHTML=contents;
+}
+
+async function refreshActiveJobs() {
+  const jobs=await request("/api/active-jobs");
+  app.activeJobs=jobs;
+  renderActiveJobs();
 }
 function nav() {
   const project=currentProject();
@@ -227,7 +258,8 @@ function presentFlow() {
   const flowJob=app.flowJob;
   const working=live(flowJob);
   const runBlocked=working || live(app.imageJob);
-  const paused=flowJob?.state==="waiting" && (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
+  const paused=(flowJob?.state==="waiting" || ["paused","cancelled"].includes(flowJob?.state)) &&
+    (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
   const heading=pageHeader(app.data.story.title,"Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title,
     editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
       button("Chỉnh flow","edit-flow","", "",working)+
@@ -296,7 +328,7 @@ function presentWorkbench(inspector,working) {
   const selectors={
     step:()=>inspector,
     source:()=>sourceEditor(app.data,current.source,working),
-    script:()=>scriptEditor(app.boot,app.data,app.ui,current.script,working),
+    script:()=>scriptEditor(app.boot,app.data,app.ui,current.script,working,current.writing),
     chat:()=>presentChat(),
   };
   return '<aside class="panel workbench" aria-label="Studio chương">'+menu+
@@ -309,23 +341,68 @@ function presentTrash() {
     h(row.chapters+" chương · "+localDate(row.deleted_at))+'</p></div><div class="actions">'+
     button("Khôi phục","restore-project","small",row.id)+
     button("Xóa vĩnh viễn","purge-project","small danger",row.id)+'</div></article>').join("");
-  return pageHeader("Thùng rác","Dự án đã xóa")+
-    (list?'<div class="panel trash-list">'+list+'</div>':empty("Thùng rác trống","Các dự án đã xóa sẽ xuất hiện ở đây."));
+  const videos=app.videoTrash.map(row=>'<article class="trash-row"><div><h2>'+h("Tập "+row.chapter+" · "+row.title)+
+    '</h2><p>'+h(row.storyTitle+" · Xuất "+localDate(row.date,true)+" · Đưa vào thùng rác "+localDate(row.deletedAt))+
+    '</p></div><div class="actions">'+button("Khôi phục video","restore-video","small",row.story+"/"+videoKey(row))+
+    '</div></article>').join("");
+  return pageHeader("Thùng rác","Dự án và video đã xóa")+
+    '<div class="stack trash-sections"><h2>Video</h2>'+
+    (videos?'<div class="panel trash-list">'+videos+'</div>':'<p class="muted">Thùng rác video trống.</p>')+
+    '<h2>Dự án</h2>'+(list?'<div class="panel trash-list">'+list+'</div>':'<p class="muted">Thùng rác dự án trống.</p>')+'</div>';
 }
+
+const videoKey = item => item.chapter+":"+item.id;
+
+function libraryGroups() {
+  const grouped=new Map();
+  const versions=[...app.library].sort((a,b)=>b.date-a.date||a.id.localeCompare(b.id));
+  for (const row of versions) {
+    if (!grouped.has(row.chapter)) grouped.set(row.chapter,[]);
+    grouped.get(row.chapter).push(row);
+  }
+  return [...grouped].sort(([a],[b])=>app.libraryOrder==="asc"?a-b:b-a)
+    .filter(([chapter])=>!app.libraryEpisode||String(chapter)===app.libraryEpisode)
+    .map(([chapter,rows])=>[chapter,app.libraryMode==="latest"?rows.slice(0,1):
+      app.libraryMode==="older"?rows.slice(1):rows,rows[0]])
+    .filter(([,rows])=>rows.length);
+}
+
 function presentLibrary() {
   const project=currentProject();
-  const result=app.library;
-  const video=result.find(item=>item.id+":"+item.chapter===app.libraryChoice) || result.find(item=>item.state!=="history") || result[0];
-  if (!video) return pageHeader("Thư viện video",project.title)+empty("Chưa có video","Bản dựng và các phiên bản đã xuất sẽ xuất hiện ở đây.");
-  const cards=result.map(row=>'<button type="button" class="panel library-card'+
-    (row.id===video.id&&row.chapter===video.chapter?" selected":"")+'" data-action="library-video" data-value="'+h(row.id+":"+row.chapter)+'">'+
-    '<div class="video-shell">'+(row.poster?'<img src="'+h(row.poster)+'" alt="" loading="lazy">':"▶")+'</div>'+
-    '<footer><strong>'+h("Chương "+row.chapter+" · "+row.title)+'</strong><span class="media-title">'+statusIcon(row.state,undefined,true)+'<small>'+
-    h(localDate(row.date))+'</small></span></footer></button>').join("");
-  return pageHeader("Thư viện video",project.title+" · "+result.length+" phiên bản")+
-    '<section class="panel library-player">'+videoPlayer(video)+'<div class="stack"><h2>'+h(video.title)+'</h2>'+
-      '<div>'+statusIcon(video.state)+'</div><p class="muted">'+h(localDate(video.date))+'</p>'+videoButtons(video)+'</div></section>'+
-    '<section class="library-grid" aria-label="Các phiên bản video">'+cards+'</section>';
+  const groups=libraryGroups();
+  const result=groups.flatMap(([,rows])=>rows);
+  const video=result.find(item=>videoKey(item)===app.libraryChoice) || result.find(item=>item.state!=="history") || result[0];
+  const count=app.librarySelected.size;
+  const episodes=[...project.chapters].sort((a,b)=>a.number-b.number);
+  const filters='<div class="panel library-controls">'+
+    '<label class="field"><span>Lọc tập</span><select id="library-episode" aria-label="Lọc tập">'+option("","Tất cả các tập",app.libraryEpisode)+
+    episodes.map(row=>option(row.number,"Tập "+row.number+" · "+row.title,app.libraryEpisode)).join("")+'</select></label>'+
+    '<label class="field"><span>Phiên bản</span><select id="library-mode" aria-label="Phiên bản">'+
+    [["all","Tất cả phiên bản"],["latest","Chỉ hiện bản mới nhất"],["older","Ẩn bản mới nhất"]]
+      .map(([key,label])=>option(key,label,app.libraryMode)).join("")+'</select></label>'+
+    button(app.libraryOrder==="asc"?"Tập tăng dần ↑":"Tập giảm dần ↓","library-sort","small")+
+    button("Chuyển vào Thùng rác"+(count?" ("+count+")":""),"trash-selected-videos","small danger","",!count)+
+    (count?button("Bỏ chọn","clear-video-selection","small"):"")+'</div>';
+  const groupHTML=groups.map(([chapter,rows,latest])=>{
+    const chapterVideos=app.library.filter(row=>row.chapter===chapter);
+    const selected=chapterVideos.every(row=>app.librarySelected.has(videoKey(row)));
+    const cards=rows.map(row=>'<article class="panel library-card'+(videoKey(row)===videoKey(video)?" selected":"")+'">'+
+      '<button type="button" class="library-open" data-action="library-video" data-value="'+h(videoKey(row))+
+      '" aria-label="'+h("Xem tập "+row.chapter+" · "+localDate(row.date,true))+'"><div class="video-shell">'+
+      (row.poster?'<img src="'+h(row.poster)+'" alt="" loading="lazy">':"▶")+'</div></button>'+
+      '<footer><div class="media-title">'+statusIcon(row.state)+'<small>'+h(localDate(row.date,true))+'</small>'+
+      (row===latest?'<small class="label">Mới nhất</small>':"")+'</div><div class="media-title">'+
+      '<label class="inline-check"><input type="checkbox" data-video-key="'+h(videoKey(row))+'"'+
+      (app.librarySelected.has(videoKey(row))?" checked":"")+'> Chọn video</label>'+
+      button("Xóa video","trash-one-video","small danger",videoKey(row))+'</div></footer></article>').join("");
+    return '<section class="library-episode stack"><div class="media-title"><h2>'+h("Tập "+chapter+" · "+latest.title)+'</h2>'+
+      button(selected?"Bỏ chọn cả tập":"Chọn cả tập","select-episode","small",chapter)+'</div><div class="library-grid">'+cards+'</div></section>';
+  }).join("");
+  const player=video?'<section class="panel library-player">'+videoPlayer(video)+'<div class="stack"><h2>'+
+    h("Tập "+video.chapter+" · "+video.title)+'</h2><div>'+statusIcon(video.state)+'</div><p class="muted">'+
+    h(localDate(video.date,true))+'</p>'+videoButtons(video)+'</div></section>':"";
+  return pageHeader("Thư viện video",project.title+" · "+app.library.length+" phiên bản")+filters+player+
+    (groupHTML||empty("Chưa có video trong bộ lọc","Thay đổi bộ lọc để xem các phiên bản khác."));
 }
 
 function presentChat() {
@@ -375,6 +452,11 @@ function render() {
   const samePanel=previous && box.dataset.panelKey===panelKey;
   const panelScroll=samePanel?previous.scrollTop:0;
   const focus=samePanel?keepField(previous):null;
+  const opened=[...box.querySelectorAll("details[data-preview-part][open]")].map(detail=>detail.dataset.previewPart);
+  const playback=samePanel?[...box.querySelectorAll("audio[src],video[src]")].map(media=>({
+    src:media.getAttribute("src"), time:media.currentTime, playing:!media.paused, volume:media.volume,
+    muted:media.muted, rate:media.playbackRate,
+  })).filter(media=>media.time || media.playing):[];
   const oldMessages=samePanel?$("#messages"):null;
   const scrollChat=oldMessages&&oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight>80?
     oldMessages.scrollTop:null;
@@ -382,14 +464,28 @@ function render() {
     box.innerHTML=presentTrash();
   } else if (!app.story) {
     box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở hai flow sản xuất.")+button("Thêm dự án","new-project","primary");
+  } else if (app.page==="library") {
+    box.innerHTML=presentLibrary();
   } else if (!app.data) {
     box.innerHTML=pageHeader(currentProject().title,"Chưa có chương")+empty("Nhập chương truyện","Dùng văn bản tiếng Việt hoặc tệp TXT.")+button("Nhập chương","new-chapter","primary");
   } else {
-    box.innerHTML=app.page==="library"?presentLibrary():presentFlow();
+    box.innerHTML=presentFlow();
   }
   box.dataset.panelKey=panelKey;
   refreshFlowBoard();
   refreshActivity();
+  for (const detail of box.querySelectorAll("details[data-preview-part]")) {
+    if (opened.includes(detail.dataset.previewPart)) detail.open=true;
+  }
+  for (const media of box.querySelectorAll("audio[src],video[src]")) {
+    const last=playback.find(row=>row.src===media.getAttribute("src"));
+    if (!last) continue;
+    media.volume=last.volume;
+    media.muted=last.muted;
+    media.playbackRate=last.rate;
+    media.currentTime=last.time;
+    if (last.playing) media.play().catch(()=>{});
+  }
   if (panelScroll && box.querySelector(".workbench-inner")) box.querySelector(".workbench-inner").scrollTop=panelScroll;
   if (app.panel==="chat" && $("#messages")) $("#messages").scrollTop=scrollChat??$("#messages").scrollHeight;
   const field=focus?box.querySelector(".workbench-inner "+focus.selector):null;
@@ -405,8 +501,12 @@ function activeFeedback(job) {
   const state=live(job)?"running":job.state;
   const message=job.message? callout(job.message,state==="error"?"error":state==="waiting"?"":"info"):"";
   const logs=job.logs?.length ? '<div class="step-log">'+job.logs.slice(-5).map(msg=>'<span>'+h(msg)+'</span>').join("")+'</div>':"";
+  const progress=job.value;
+  const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp"};
+  const unit=units[progress?.type];
+  const counted=unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
   return '<div class="media-title">'+statusIcon(state)+
-    (job.ended?'<small>'+h(localDate(job.ended))+'</small>':"")+'</div>'+message+usageHTML(job)+logs;
+    (job.ended?'<small>'+h(localDate(job.ended))+'</small>':"")+stopButtons(job)+'</div>'+counted+message+usageHTML(job)+logs;
 }
 function refreshStepDetails() {
   const log=$("#step-log-detail");
@@ -442,9 +542,9 @@ function refreshRepairProgress() {
     const progress=job?.value;
     const label=progress?"Đang tạo đề xuất · "+progress.completed+"/"+progress.total+" đoạn":"Đang tạo đề xuất sửa…";
     box.innerHTML='<div class="media-title">'+statusIcon("running")+'<p class="muted">'+h(label)+'</p></div>'+usageHTML(job)+
-      (job?.logs?.length?'<p class="muted">'+h(job.logs.at(-1))+'</p>':"");
-  } else if (draft.error || job?.state==="error") {
-    box.innerHTML=callout(draft.error||job.message,"error")+
+      (job?.logs?.length?'<p class="muted">'+h(job.logs.at(-1))+'</p>':"")+stopButtons(job);
+  } else if (draft.error || canResumeJob(job)) {
+    box.innerHTML=callout(draft.error||job.message,job?.state==="cancelled"?"info":"error")+
       '<div>'+button("Thử tạo lại","retry-repairs","small")+'</div>';
   } else {
     box.innerHTML='<p class="muted">Đang chuẩn bị tạo đề xuất…</p>';
@@ -513,6 +613,7 @@ function refreshImageControls() {
   const busy=working || generating;
   const pending=imageBatchItems(item.kind,true);
   const review=imageBatchItems(item.kind,false);
+  const regenerate=pending.filter(row=>row.status==="Cần tạo lại").length;
   const held=app.data.images.filter(row=>row.kind===item.kind && imageLocked(row)).length;
   const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && row.quality?.issues.length).length;
   const dirtyBatch=pending.some(hasImagePromptDraft) || review.some(hasImagePromptDraft);
@@ -527,7 +628,8 @@ function refreshImageControls() {
   }
   const note=pane.querySelector("#image-batch-note");
   const noteText=[
-    pending.length?"Codex tạo lần lượt các ảnh còn thiếu.":"",
+    pending.length?"Codex tạo lần lượt các ảnh trong hàng chờ.":"",
+    regenerate?(item.kind==="shot"?regenerate+" khung cần tạo lại.":regenerate+" ảnh cần tạo lại."):"",
     held?(item.kind==="background"?held+" biến thể chờ ảnh chuẩn gốc.":held+" khung cần mẫu nhân vật hoặc bối cảnh."):"",
     flags?flags+" khung có cảnh báo cần xem riêng.":"",
     dirtyBatch?"Lưu prompt đã chỉnh để xử lý các ảnh đó.":"",
@@ -575,6 +677,8 @@ function refreshActivity() {
   }
   const area=$("#flow-activity");
   if (area) area.innerHTML=activeFeedback(app.flowJob);
+  const scriptControls=$("#script-run-controls");
+  if (scriptControls) scriptControls.innerHTML=app.flowJob?.stepAction==="write"?stopButtons(app.flowJob):"";
   const chatBox=$("#chat-live");
   if (chatBox) {
     const job=currentChatJob();
@@ -584,7 +688,7 @@ function refreshActivity() {
     const content=job?.state==="error" ? callout(job.message,"error") : live(job) ?
       (prompt?'<article class="message user"><strong>Bạn</strong>'+h(prompt)+'</article>':"")+
         '<article class="message"><strong>'+h(job.model||"Codex")+'</strong>'+h(job.answer||"Đang chuẩn bị câu trả lời…")+'</article>' : "";
-    chatBox.innerHTML=content+(job?.logs?.length?
+    chatBox.innerHTML=content+stopButtons(job)+(job?.state==="cancelled"?callout(job.message,"info"):"")+(job?.logs?.length?
       '<div class="step-log">'+job.logs.map(message=>'<span>'+h(message)+'</span>').join("")+'</div>':"");
     const emptyChat=messages.querySelector(".chat-empty");
     if (emptyChat) emptyChat.hidden=!!content;
@@ -607,6 +711,8 @@ function refreshActivity() {
   }
   const counter=$("#chat-usage");
   if (counter) counter.innerHTML=usageHTML(currentChatJob());
+  const auditionProgress=$("#audition-progress");
+  if (auditionProgress) auditionProgress.innerHTML=live(app.auditionJob)?stopButtons(app.auditionJob):"";
   const player=$("#sample-player");
   if (player && app.selectedSample && player.dataset.audio!==app.selectedSample.audio) {
     player.innerHTML='<audio controls class="audio-player" preload="metadata" src="'+h(app.selectedSample.audio)+'" aria-label="Mẫu nghe thử"></audio>';
@@ -656,9 +762,15 @@ function refreshFlowBoard() {
     }
   }
   document.querySelectorAll("[data-when-idle]").forEach(control=>{
-    const revision=control.form.dataset.form==="source-edit"?app.data.sourceRevision:app.data.scriptRevision;
+    const revisions={"source-edit":app.data.sourceRevision,"script-edit":app.data.scriptRevision,
+      "script-preview-edit":app.data.batchPreviews?.write?.revision};
+    const revision=revisions[control.form.dataset.form];
     control.disabled=working || revision!==control.form.dataset.revision || !!control.form.dataset.submitting;
   });
+  const scriptFields=$("#script-fields");
+  if (scriptFields) scriptFields.disabled=working;
+  const writeMore=$('[data-action="resume-writing"]');
+  if (writeMore) writeMore.disabled=runBlocked;
   refreshRepairActions();
   refreshImageControls();
 }
@@ -707,7 +819,11 @@ function accountDialog() {
 async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface=""}={}) {
   const origin=chapterKey();
   const scope=resume ? app.flowJob?.rootScope || app.scope : app.scope;
-  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,chatId:surface==="chat"?app.chatId:""});
+  if (editorDrafts().writing && (!target || app.data.steps[scope]?.some(row=>row.id===target&&row.action==="write"))) {
+    throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
+  }
+  const resumeJob=resume && canResumeJob(app.flowJob)?app.flowJob.id:"";
+  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,chatId:surface==="chat"?app.chatId:""});
   if (chapterKey()!==origin) return;
   app.page="flow";
   if (job.chapter!==app.chapter) {
@@ -741,15 +857,28 @@ async function syncResults() {
   try {
     await loadView();
     if (chapterKey()===origin && app.page==="library") {
-      const versions=await request("/api/library?"+query({story}));
-      if (chapterKey()===origin && app.page==="library") {
-        app.library=versions;
-        render();
-      }
+      if (app.story===story) await showPage("library");
     }
   } catch (error) {
     if (chapterKey()===origin) notice(error.message,true);
   }
+}
+
+function scheduleResultSync() {
+  pendingResults=chapterKey();
+  if (syncingResults || resultTimer) return;
+  resultTimer=window.setTimeout(async ()=>{
+    resultTimer=0;
+    if (pendingResults!==chapterKey()) return;
+    pendingResults="";
+    syncingResults=true;
+    try {
+      await syncResults();
+    } finally {
+      syncingResults=false;
+      if (pendingResults===chapterKey()) scheduleResultSync();
+    }
+  },180);
 }
 
 function applyJob(job, auditionRequested=false) {
@@ -770,7 +899,7 @@ function applyJob(job, auditionRequested=false) {
       if (job.state==="done") {
         notice("Đã tạo mẫu "+job.value.voice+".");
         $("#sample-player audio")?.play().catch(()=>{});
-      } else notice(job.message,true);
+      } else if (job.state!=="cancelled") notice(job.message,true);
     }
     return;
   }
@@ -779,9 +908,9 @@ function applyJob(job, auditionRequested=false) {
       openJobStep(job,true);
       render();
     }
-    void syncResults();
-  } else if (job.imageBatch && job.value?.completed>(previous?.id===job.id?previous.value?.completed??0:0)) {
-    void syncResults();
+    scheduleResultSync();
+  } else if ((job.resultVersion??0)>(previous?.id===job.id?previous.resultVersion??0:0)) {
+    scheduleResultSync();
   }
   refreshFlowBoard();
   refreshActivity();
@@ -832,12 +961,15 @@ function collectDraft() {
 }
 function scriptDraft() {
   const current=editorDrafts();
-  if (!current.script) {
-    const form=$('[data-form="script-edit"]');
-    current.script={value:clone(app.data.script),revision:form.dataset.revision};
+  const form=$("#script-editor");
+  const preview=form.dataset.form==="script-preview-edit";
+  const key=preview?"writing":"script";
+  if (!current[key]) {
+    const value=preview?{sections:app.data.batchPreviews.write.sections}:app.data.script;
+    current[key]={value:clone(value),revision:form.dataset.revision};
     $("#script-editor-status").innerHTML=statusIcon("ready","Chưa lưu");
   }
-  return current.script;
+  return current[key];
 }
 function selectedScene(script) {
   const rows=sceneRows(script);
@@ -926,7 +1058,8 @@ async function confirmStep(payload, closeDialog=false) {
   notice("Đã duyệt bước. Có thể tiếp tục flow.");
 }
 function setScriptMode(mode) {
-  const draft=editorDrafts().script;
+  const key=$("#script-editor")?.dataset.form==="script-preview-edit"?"writing":"script";
+  const draft=editorDrafts()[key];
   if (mode==="scene" && draft?.json!==undefined) {
     draft.value=parseScript(draft.json);
     delete draft.json;
@@ -942,7 +1075,7 @@ function newProject() {
     '<div class="actions"><button class="button primary">Tạo dự án</button></div></form>');
 }
 function newChapter() {
-  showDialog("Nhập chương",'<form class="stack" data-form="chapter">'+
+  showDialog("Nhập chương",'<form class="stack" data-form="chapter" data-story="'+h(app.story)+'">'+
     '<div class="field-row"><label class="field"><span>Số chương</span><input name="chapter" type="number" min="1" value="'+
     (Math.max(0,...(currentProject().chapters || []).map(row=>row.number))+1)+'" required></label>'+
     '<label class="field"><span>Tên chương</span><input name="title" type="text" maxlength="180" required></label></div>'+
@@ -999,6 +1132,39 @@ async function click(actionName, choice) {
     case "resume-flow": await startFlow("",{resume:true}); break;
     case "run-next": await startFlow("",{next:true}); break;
     case "run-step": await startFlow(choice); break;
+    case "open-writing-preview":
+      app.ui.scriptVersion="preview";
+      await click("panel","script");
+      break;
+    case "script-version":
+      app.ui.scriptVersion=choice;
+      app.ui.scene="";
+      render();
+      break;
+    case "resume-writing": {
+      const writer=app.data.steps["2"].find(row=>row.action==="write");
+      if (!writer) throw Error("Flow hiện chưa có bước Biên kịch.");
+      app.scope="2";
+      const resume=canResumeJob(app.flowJob) && app.flowJob.stepAction==="write";
+      await startFlow(resume?"":writer.id,{resume});
+      break;
+    }
+    case "pause-job":
+    case "cancel-job": {
+      const all=[app.flowJob,app.imageJob,app.repairJob,app.auditionJob,currentChatJob(),...app.activeJobs];
+      const prior=all.find(row=>row?.id===choice);
+      if (!prior) throw Error("Lượt chạy này đã kết thúc.");
+      const mode=actionName==="pause-job"?"pause":"cancel";
+      const job=await action("job-control",{id:prior.id,story:prior.story,chapter:prior.chapter,mode});
+      applyJob(job);
+      await refreshActiveJobs();
+      break;
+    }
+    case "active-jobs":
+      showDialog("Công việc đang chạy",'<div class="stack" id="active-jobs-list"></div>');
+      renderActiveJobs();
+      await refreshActiveJobs();
+      break;
     case "run-from-chat":
       if (choice==="step" && !currentNode()) throw Error("Chọn bước cần chạy.");
       app.chatSettings=modelValue("chat");
@@ -1032,6 +1198,7 @@ async function click(actionName, choice) {
       break;
     case "edit-review-scene":
       setScriptMode("scene");
+      app.ui.scriptVersion="saved";
       app.ui.scene=choice;
       await click("panel","script");
       break;
@@ -1273,6 +1440,38 @@ async function click(actionName, choice) {
       await loadView(); notice(speaker?"Đã gán giọng cho "+speaker+".":"Đã lưu giọng mặc định."); break;
     }
     case "library-video": app.libraryChoice=choice; render(); break;
+    case "library-sort":
+      app.libraryOrder=app.libraryOrder==="asc"?"desc":"asc";
+      render();
+      break;
+    case "clear-video-selection":
+      app.librarySelected.clear();
+      render();
+      break;
+    case "select-episode": {
+      const keys=app.library.filter(row=>row.chapter===Number(choice)).map(videoKey);
+      const selected=keys.every(key=>app.librarySelected.has(key));
+      for (const key of keys) selected?app.librarySelected.delete(key):app.librarySelected.add(key);
+      render();
+      break;
+    }
+    case "trash-one-video":
+    case "trash-selected-videos": {
+      const videos=actionName==="trash-one-video"?[choice]:[...app.librarySelected];
+      if (!videos.length) break;
+      const story=app.story;
+      const result=await action("video-trash",{story,videos});
+      if (app.story===story && app.page==="library") await showPage("library");
+      notice("Đã chuyển "+result.count+" video vào Thùng rác.");
+      break;
+    }
+    case "restore-video": {
+      const [story,key]=choice.split("/");
+      await action("video-restore",{story,videos:[key]});
+      if (app.page==="trash") await showPage("trash");
+      notice("Đã khôi phục video về Thư viện.");
+      break;
+    }
   }
 }
 
@@ -1377,10 +1576,17 @@ async function submit(form) {
       notice("Đã xóa cuộc chat.");
       break;
     }
-    case "chapter":
-      await action("chapter",{...values,chapter:Number(values.chapter)});
-      modal.close(); await refreshCatalogue(); await selectChapter(values.chapter);
-      notice("Đã nhập chương."); break;
+    case "chapter": {
+      const story=form.dataset.story;
+      const busy=live(app.flowJob)||live(app.imageJob)||app.activeJobs.some(job=>job.story===story);
+      await action("chapter",{...values,story,chapter:Number(values.chapter)});
+      modal.close();
+      await refreshCatalogue();
+      if (app.story===story && !busy) await selectChapter(values.chapter);
+      else render();
+      notice("Đã nhập chương "+values.chapter+".");
+      break;
+    }
     case "settings":
       await action("settings",{settings:modelValue("project")});
       modal.close(); await loadView(); notice("Đã lưu model mặc định."); break;
@@ -1413,6 +1619,18 @@ async function submit(form) {
       app.edit={...clone(source.flows[app.scope]),version:app.data.flows[app.scope].version};
       app.node=app.edit.nodes[0].id;
       modal.close(); render(); break;
+    }
+    case "script-preview-edit": {
+      const origin=chapterKey();
+      const allDrafts=editorDrafts();
+      const script=app.ui.scriptMode==="json"?parseScript($("#script-json").value):
+        allDrafts.writing?.value??{sections:app.data.batchPreviews.write.sections};
+      const saved=await action("script-preview",{script,revision:form.dataset.revision});
+      delete allDrafts.writing;
+      if (chapterKey()!==origin) break;
+      await loadView();
+      notice(saved.changed?"Đã lưu đoạn sửa. Chọn Viết tiếp để xử lý phần còn lại.":"Bản xem đã được lưu.");
+      break;
     }
     case "source-edit":
     case "script-edit": {
@@ -1518,6 +1736,13 @@ document.addEventListener("submit",async event=>{
 });
 document.addEventListener("change",async event=>{
   const field=event.target;
+  if (field.id==="library-episode") {app.libraryEpisode=field.value;render();}
+  if (field.id==="library-mode") {app.libraryMode=field.value;render();}
+  if (field.dataset.videoKey) {
+    if (field.checked) app.librarySelected.add(field.dataset.videoKey);
+    else app.librarySelected.delete(field.dataset.videoKey);
+    render();
+  }
   if (field.matches(".model-select")) modelChange(field);
   keepStepConfig(field);
   if (field.matches("#chat-model,#chat-effort")) app.chatSettings=modelValue("chat");
@@ -1609,7 +1834,9 @@ async function start() {
     $("#workspace").innerHTML=callout(error.message,"error");
   }
   fetchAccount().catch(()=>{});
+  refreshActiveJobs().catch(()=>{});
   setInterval(()=>fetchAccount().catch(()=>{}),6500);
+  setInterval(()=>refreshActiveJobs().catch(()=>{}),2500);
   setInterval(()=>document.querySelectorAll("[data-step-clock]").forEach(clock=>{
     clock.textContent=durationText(Math.max(0,Date.now()/1000-Number(clock.dataset.stepClock)));
   }),1000);

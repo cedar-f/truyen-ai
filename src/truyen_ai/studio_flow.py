@@ -33,6 +33,12 @@ FLOW_ACTIONS = {
 AI_ACTIONS = {"read", "write", "review", "art", "ai"}
 IMAGE_GATES = {"reference": "approve-characters", "background": "approve-sets", "shot": "gemini"}
 GATES = {"approve-script", *IMAGE_GATES.values(), "approve-video", "manual"}
+MEDIA_DEPENDENCIES = {
+    "approve-sets": ["art"],
+    "gemini": ["approve-characters", "approve-sets"],
+    "voice": ["approve-script"],
+    "render": ["gemini", "voice"],
+}
 LEGACY_IMAGE_GATE = (
     "Gemini và duyệt ảnh", "Tạo hoặc nhập ảnh đúng mã. Duyệt mẫu trước khi duyệt cảnh có nhân vật đó.",
 )
@@ -87,7 +93,8 @@ def default_flow(scope: str) -> dict:
     return {"nodes": [
         {
             "id": key, "action": key, "title": ACTIONS[key][0], "description": ACTIONS[key][1],
-            "prompt": "", "after": [actions[index - 1]] if index else [], "settings": {},
+            "prompt": "", "after": list(MEDIA_DEPENDENCIES[key]) if key in MEDIA_DEPENDENCIES
+            else [actions[index - 1]] if index else [], "settings": {},
         }
         for index, key in enumerate(actions)
     ]}
@@ -165,6 +172,28 @@ def prepend_image_gate(document: dict, action: str) -> dict | None:
     return gate
 
 
+def split_media_dependencies(document: dict) -> None:
+    nodes = {node["action"]: node for node in document["nodes"] if node["action"] not in {"ai", "manual"}}
+    for old_links, changed in (
+        ({"approve-characters": "art", "approve-sets": "approve-characters", "gemini": "approve-sets"},
+         ("approve-sets", "gemini")),
+        ({"voice": "gemini", "render": "voice"}, ("voice", "render")),
+    ):
+        required = set(old_links) | set(old_links.values()) | {
+            dep for action in changed for dep in MEDIA_DEPENDENCIES[action]
+        }
+        if required <= nodes.keys() and all(nodes[action]["after"] == [nodes[dep]["id"]]
+                                             for action, dep in old_links.items()):
+            for action in changed:
+                nodes[action]["after"] = [nodes[dep]["id"] for dep in MEDIA_DEPENDENCIES[action]]
+            try:
+                ordered(document["nodes"])
+            except StoryError:
+                # An edited flow can have dependencies that make the older ordering intentional.
+                for action in changed:
+                    nodes[action]["after"] = [nodes[old_links[action]]["id"]]
+
+
 def load_flow(folder: Path, scope: str) -> dict:
     if scope not in FLOW_ACTIONS:
         raise StoryError("Chọn Flow 1 hoặc Flow 2.")
@@ -173,14 +202,17 @@ def load_flow(folder: Path, scope: str) -> dict:
         saved = read_json(path)
         document = checked(scope, saved)
         if scope == "2":
-            if saved.get("format") not in (2, 3):
+            saved_format = saved.get("format")
+            if saved_format not in (2, 3, 4):
                 gate = prepend_image_gate(document, IMAGE_GATES["reference"])
                 if gate:
                     for index, field in enumerate(("title", "description")):
                         if gate[field] == LEGACY_IMAGE_GATE[index]:
                             gate[field] = ACTIONS[gate["action"]][index]
-            if saved.get("format") != 3:
+            if saved_format not in (3, 4):
                 prepend_image_gate(document, IMAGE_GATES["background"])
+            if saved_format != 4:
+                split_media_dependencies(document)
     else:
         document = default_flow(scope)
     return {**document, "version": version(document)}
@@ -193,7 +225,7 @@ def save_flow(folder: Path, scope: str, value: dict) -> dict:
         raise StoryError("Flow đã thay đổi trong cửa sổ khác. Nạp lại trước khi lưu.")
     saved = {**deepcopy(document), "version": revision}
     path = folder / "studio"
-    stored = {**saved, "format": 3}
+    stored = {**saved, "format": 4}
     write_json(path / "versions" / f"flow-{scope}-{revision}.json", stored)
     write_json(path / f"flow-{scope}.json", stored)
     return saved

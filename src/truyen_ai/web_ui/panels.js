@@ -3,7 +3,7 @@ export const h = value => String(value ?? "").replace(/[&<>"']/g, char => ({
 })[char]);
 
 const effortNames = {none:"Không", minimal:"Tối thiểu", low:"Thấp", medium:"Vừa", high:"Cao", xhigh:"Rất cao", max:"Tối đa", ultra:"Ultra"};
-export const states = {done:"Hoàn tất", skipped:"Đã bỏ qua", ready:"Sẵn sàng", waiting:"Cần bạn", blocked:"Chờ đầu vào", running:"Đang chạy", error:"Có lỗi", published:"Đã duyệt", preview:"Bản xem", history:"Bản trước"};
+export const states = {done:"Hoàn tất", skipped:"Đã bỏ qua", ready:"Sẵn sàng", waiting:"Cần bạn", blocked:"Chờ đầu vào", running:"Đang chạy", error:"Có lỗi", paused:"Đã dừng để sửa", cancelled:"Đã hủy", published:"Đã duyệt", preview:"Bản xem", history:"Bản trước"};
 export const live = job => !!job && (job.ended === null || ["queued","running"].includes(job.state));
 const statusShapes = {
   done:'<path d="m3.5 8 3 3 6-6"/>',
@@ -15,6 +15,8 @@ const statusShapes = {
   skipped:'<path d="m4 4 4 4-4 4m7-8v8"/>',
   preview:'<path d="m6 4 6 4-6 4z"/>',
   history:'<path d="M3.5 4v4h4M4 7.5a4.5 4.5 0 1 1 1.5 4"/>',
+  paused:'<path d="M6 4v8m4-8v8"/>',
+  cancelled:'<circle cx="8" cy="8" r="5.5"/><path d="m4.5 11.5 7-7"/>',
 };
 export function statusIcon(state, label = states[state] || "Bản nháp", inButton=false) {
   const shape=statusShapes[state==="published"?"done":state] || statusShapes.ready;
@@ -28,6 +30,13 @@ export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh"].includes
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
 export const button = (label, action, extra = "", value = "", disabled = false) =>
   '<button type="button" class="button '+h(extra)+'" data-action="'+h(action)+'" data-value="'+h(value)+'"'+(disabled?" disabled":"")+'>'+h(label)+'</button>';
+export function stopButtons(job) {
+  if (!live(job)) return "";
+  return '<div class="actions job-controls">'+
+    (job.stepAction==="write"?button(job.stopRequested==="pause"?"Đang chờ hết đoạn":"Dừng sau đoạn để sửa",
+      "pause-job","small",job.id,!!job.stopRequested):"")+
+    button(job.stopRequested==="cancel"?"Đang hủy":"Hủy lượt chạy","cancel-job","small danger",job.id,job.stopRequested==="cancel")+'</div>';
+}
 export const callout = (message, type = "") => '<div class="callout '+h(type)+'">'+h(message)+'</div>';
 export const empty = (title, message) => '<div class="empty"><h2>'+h(title)+'</h2><p>'+h(message)+'</p></div>';
 export const field = (label, input) => '<label class="field"><span>'+h(label)+'</span>'+input+'</label>';
@@ -103,13 +112,36 @@ export function manualApprovalButton(data) {
   return data.canApproveManually?button("Bỏ qua kiểm định và duyệt","approve-script-manually","small"):"";
 }
 
+function batchOverview(data, action) {
+  const preview=data.batchPreviews?.[action];
+  if (!preview) return "";
+  const unit=action==="art"?" nhóm prompt":" đoạn";
+  const content=action==="write"?button("Xem bản kịch bản đang viết","open-writing-preview","small primary"):
+    preview.sections.map(part=>{
+      let details;
+      if (action==="read") {
+        details='<pre class="prose">'+h(JSON.stringify(part.facts,null,2))+'</pre>';
+      } else if (action==="review") {
+        const issues=reviewIssues({...data,review:{sections:[part]}});
+        details=issues.length?reviewIssueList(issues):'<p class="muted">Đoạn này chưa có lỗi hoặc góp ý.</p>';
+      } else {
+        details=part.prompts.map(item=>'<div><h3>'+h(item.id+" · "+item.title)+'</h3><p class="prose">'+h(item.prompt)+'</p></div>').join("");
+      }
+      return '<details data-preview-part="'+h(action+"-"+part.segment_id)+'"><summary>'+h(part.segment_id)+
+        '</summary><div class="stack">'+details+'</div></details>';
+    }).join("");
+  return '<section class="stack batch-preview"><div class="media-title"><h3>Bản xem trước</h3><small>'+
+    h(preview.sections.length+"/"+preview.total+unit)+'</small></div>'+content+'</section>';
+}
+
 function scriptStudio(data, node, repairs) {
+  const partial=batchOverview(data,node.action);
   if (node.action==="read") {
-    return field("Văn bản chương",'<pre class="prose">'+h(data.source)+'</pre>')+
+    return partial+field("Văn bản chương",'<pre class="prose">'+h(data.source)+'</pre>')+
       button("Sửa văn bản chương","panel","small","source")+
       (data.reading ? collapsible("Dữ kiện đã đọc",'<pre class="prose">'+h(JSON.stringify(data.reading.sections,null,2))+'</pre>') : "");
   }
-  if (!data.script) return empty("Chưa có kịch bản","Chạy Đọc hiểu rồi Biên kịch.");
+  if (!data.script) return partial||empty("Chưa có kịch bản","Chạy Đọc hiểu rồi Biên kịch.");
   const issues = reviewIssues(data);
   const errors = issues.filter(item=>item.severity==="error");
   const currentReport = !!data.reviewRevision;
@@ -139,7 +171,7 @@ function scriptStudio(data, node, repairs) {
   const manual = ["review","approve-script"].includes(node.action)?manualApprovalButton(data):"";
   body += '<div class="actions">'+button("Sửa kịch bản","panel","small","script")+approval+manual+'</div>'+repairs;
   const scenes = data.script.sections.flatMap(part => part.scenes);
-  return body+'<div class="reading-list">'+scenes.map((scene,index) =>
+  return partial+body+'<div class="reading-list">'+scenes.map((scene,index) =>
     collapsible(String(index+1).padStart(2,"0")+" · "+scene.title,
       scene.lines.map(line=>'<p class="prose"><strong>'+h(line.speaker)+'</strong> '+h(line.text)+'</p>').join(""))).join("")+'</div>';
 }
@@ -283,6 +315,8 @@ function imageStudio(data, ui, kind) {
     sceneComparison(data,group,job)+collapsible("Chi tiết cần giữ và thay đổi",
       '<h3>Chi tiết cần giữ</h3><p class="prose">'+h(job.keep)+'</p><h3>Thay đổi ở khung này</h3><p class="prose">'+h(job.change)+'</p>'):"";
   const canApprove=["Chờ duyệt","Đã duyệt"].includes(job.status);
+  const replacingSample=samples && job.status!=="Đã duyệt" &&
+    data.chapterReferences.some(ref=>ref.character_id===job.character_id);
   return '<section class="stack image-workbench" id="image-workbench">'+
     '<div class="media-title"><strong>'+count+'/'+total+(samples?" mẫu nhân vật":backgrounds?" bối cảnh":" khung")+
     '</strong>'+imageStatus(job)+'</div>'+
@@ -294,6 +328,7 @@ function imageStudio(data, ui, kind) {
     choice+(backgrounds&&group?sceneSetup(data,ui,group,job):continuity)+
     (addSample?'<div class="actions">'+addSample+'</div>':"")+
     (job.extraReference?'<p class="muted">Mẫu bổ sung. Duyệt ảnh để lưu vào hồ sơ bộ truyện.</p>':"")+
+    (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
     gallery+(locked?callout(backgrounds?"Duyệt ảnh chuẩn gốc trước khi tạo biến thể này.":
       job.status==="Chờ mẫu"?"Duyệt mẫu nhân vật để mở khung này.":"Duyệt ảnh chuẩn bối cảnh để mở khung này."):"")+
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
@@ -304,14 +339,15 @@ function imageStudio(data, ui, kind) {
 }
 
 function artOverview(data) {
-  if (!data.images.length) return empty("Chưa có công việc hình ảnh","Chạy bước này để chuẩn bị mẫu và prompt cho từng khung.");
+  const partial=batchOverview(data,"art");
+  if (!data.images.length) return partial||empty("Chưa có công việc hình ảnh","Chạy bước này để chuẩn bị mẫu và prompt cho từng khung.");
   const targets=data.steps["2"];
   const samples=targets.find(row=>row.action==="approve-characters");
   const backgrounds=targets.find(row=>row.action==="approve-sets");
   const frames=targets.find(row=>row.action==="gemini");
   const newSamples=data.images.filter(job=>job.kind==="reference").length;
   const shots=data.images.filter(job=>job.kind==="shot").length;
-  return '<p>'+h(newSamples+" việc mẫu nhân vật · "+data.sceneGroups.length+" cụm cảnh · "+shots+" khung truyện")+'</p><div class="actions">'+
+  return partial+'<p>'+h(newSamples+" việc mẫu nhân vật · "+data.sceneGroups.length+" cụm cảnh · "+shots+" khung truyện")+'</p><div class="actions">'+
     (samples?button("Mở mẫu nhân vật","node","small",samples.id):"")+
     (backgrounds?button("Mở bối cảnh","node","small",backgrounds.id):"")+
     (frames?button("Mở khung truyện","node","small",frames.id):"")+'</div>';
@@ -331,7 +367,7 @@ function voiceStudio(boot,data,ui) {
     button("Gán giọng mặc định","assign-voice","small")+'</div><div id="sample-player"></div></form>'+
     (roles.length ? '<div class="field-row">'+field("Vai",'<select id="speaker-choice">'+roles.map(role=>option(role,role,ui.speaker)).join("")+'</select>')+
       '<div class="actions">'+button("Gán cho vai","assign-role","small")+'</div></div>' : "")+
-    '<div class="divider"></div><div class="media-title"><strong>'+finished+'/'+data.lines.length+' lượt có âm thanh</strong>'+
+    '<div id="audition-progress"></div><div class="divider"></div><div class="media-title"><strong>'+finished+'/'+data.lines.length+' lượt có âm thanh</strong>'+
     button("Tải bộ lời Vbee","bundle","small","vbee",!line)+'</div>'+
     (line ? field("Lượt lời",'<select id="line-choice">'+data.lines.map(item=>option(item.id,item.id+" · "+item.speaker+(item.audio?" ✓":""),line.id)).join("")+'</select>')+
       '<p class="prose">'+h(line.text)+'</p>'+

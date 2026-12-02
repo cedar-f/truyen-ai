@@ -12,6 +12,7 @@ Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa 
 
 - Chọn dự án ở cột trái và mở **Phong cách hình ảnh** để sửa phong cách chung, kể cả khi chưa nhập chương. Sau khi đổi, chạy lại **Chuẩn bị tạo hình** và xử lý các bước phụ thuộc. Các video đã xuất vẫn có trong thư viện.
 - **Xóa dự án** chuyển dự án vào **Thùng rác** cùng toàn bộ nội dung. Mở **Thùng rác** để khôi phục hoặc xác nhận xóa vĩnh viễn. Khi khôi phục mà tên đã có, Studio thêm `(2)`, `(3)` hoặc số còn trống. Studio cấp mã có hậu tố nếu khi tạo mới, mã nhập vào đang nằm trong Thùng rác. Sau khi xóa vĩnh viễn, có thể dùng lại mã đó.
+- Nút **Nhập chương** dùng được khi đang xử lý một chương khác. Studio thêm chương vào danh sách và giữ màn hình hiện tại nếu còn công việc đang chạy.
 
 ## Dự án, chương và hai flow
 
@@ -38,6 +39,15 @@ Rê chuột vào biểu tượng hoặc dùng Tab để hiện tên trạng thá
 
 Bấm vào một bước rồi mở **Nhật ký** để xem lần thực thi gần nhất, gồm giờ bắt đầu, giờ kết thúc, thời lượng, model, token và thông báo. Với dữ liệu cũ, Studio hiển thị thông tin đã lưu. Khi Codex hết thời gian chờ và lượt trước đã dừng, Studio tự thử lại một lần và ghi vào log.
 
+Mặc định, **Kiểm định** chờ tối đa **20 phút cho mỗi lượt Codex xử lý một đoạn**. Đoạn tiếp theo và lượt thử lại đều bắt đầu với thời gian chờ riêng. Các bước Codex khác có giới hạn mặc định 180 giây mỗi lượt.
+
+### Xem từng kết quả và dừng công việc
+
+- **Đọc hiểu**, **Kiểm định** và **Chuẩn bị tạo hình** hiện kết quả từng đoạn hoặc nhóm prompt ngay khi lưu được. Trong panel **Kịch bản**, **Bản xem trước** hiện các đoạn đã viết trong lúc chạy. Kịch bản hoàn chỉnh được lưu để kiểm định khi viết xong cả chương.
+- Muốn chỉnh một đoạn đang xem, bấm **Dừng sau đoạn để sửa**, đợi đoạn hiện tại lưu xong, rồi chọn **Lưu đoạn đã sửa → Viết tiếp**. Studio giữ nội dung bạn sửa và dùng lại kết quả AI có đầu vào còn khớp. Khi lời hoặc tình tiết thay đổi, đoạn sau có thể cần viết lại để nối mạch. Chỉ mở bản xem trước dùng kết quả đã lưu và không phát sinh thêm lượt AI.
+- Ảnh xuất hiện khi lưu xong và cảnh báo hình cập nhật khi kiểm tra xong. **Giọng đọc** cho nghe từng lượt đã tạo được. **Dựng video** hiện tiến độ theo cảnh, rồi mở MP4 khi đã ghép xong.
+- Bấm **Hủy lượt chạy** ở khu vực tiến độ hoặc mở **Công việc** trên thanh đầu để hủy một job kể cả khi đã chuyển sang tập khác. Studio giữ phần đã lưu. Codex nhận lệnh ngắt, FFmpeg được dừng và giọng cục bộ dừng khi lượt xử lý hiện tại có thể trả quyền điều khiển. Hủy lượt đang chạy vẫn có thể dùng một phần hạn mức đã tiêu thụ.
+
 - Khi đã tự xem bản kịch bản đang lưu, chọn **Bỏ qua kiểm định và duyệt** ở **Kiểm định**, **Duyệt kịch bản** hoặc cuối tab **Kịch bản**. Studio duyệt đúng bản đang xem và mở **Chuẩn bị tạo hình**. Nếu phiên bản đó chưa được kiểm định, sơ đồ và **Nhật ký** ghi **Đã bỏ qua**. Sau khi sửa kịch bản, duyệt lại bản mới.
 - **Kiểm định** hiển thị lỗi và góp ý theo cảnh. Khi mở **Duyệt kịch bản** với mục mức **Lỗi**, Studio dùng Codex để tạo bản sửa theo cảnh. Các lỗi cùng cảnh nằm chung trong một đề xuất. Nếu AI giữ nguyên cảnh, Studio hiện lý do để bạn cân nhắc sửa trực tiếp. Bạn có thể so với **Bản đang lưu**, chỉnh lời đọc, nhân vật hoặc mô tả hình ngay tại đây. Dùng **Bỏ bản AI** nếu muốn sửa từ bản đang lưu.
 - Chọn các cảnh cần lưu rồi bấm **Áp dụng**. Studio lưu một phiên bản kịch bản mới và mở lại bước **Kiểm định**. Bấm **Chạy Kiểm định lại** khi đã chỉnh xong. Nếu đã đọc lỗi và muốn duyệt bản hiện tại, chọn **Duyệt với lỗi còn lại** rồi xác nhận. Xác nhận áp dụng cho báo cáo đang mở và được ghi trong **Nhật ký**.
@@ -57,7 +67,15 @@ Trong ba bước duyệt hình, **Tạo trong Studio** gọi ImageGen qua Codex.
 
 **Duyệt tất cả** áp dụng cho ảnh chờ duyệt chưa có cảnh báo. Mở **Khung cần xem** để xem các ảnh còn lại và dùng **Duyệt ảnh** nếu tự kiểm tra thấy phù hợp. Nếu kiểm tra AI gặp lỗi, ảnh vẫn nằm trong Studio để bạn kiểm tra hoặc thử lại.
 
+Khi thay mẫu nhân vật, bản đang chờ duyệt có thể xem ở **Duyệt mẫu nhân vật**. Chương dùng mẫu cũ cho đến khi bạn duyệt mẫu mới. Sau khi duyệt, **Duyệt khung truyện** hiển thị số khung cần tạo lại. **Chạy tất cả** xử lý các khung cần tạo lại và các khung còn thiếu, rồi bạn duyệt chúng trước khi dựng video. Kịch bản, bối cảnh, khung không có nhân vật đó và các lượt giọng hiện hành vẫn dùng được.
+
 Với chương đã làm trước khi có bước bối cảnh, mở **Dựng bối cảnh → Chuẩn bị lại hình chương** để áp dụng quy trình mới. Ảnh cũ vẫn có thể xem trong lúc duyệt bối cảnh mới và tạo lại các khung tương ứng. Video đã xuất vẫn có trong Thư viện.
+
+## Thư viện video
+
+- Thư viện gom các phiên bản theo tập. Chọn **Lọc tập** hoặc đổi thứ tự **Tập tăng dần / Tập giảm dần**. Trong **Phiên bản**, chọn xem tất cả, chỉ bản mới nhất hoặc ẩn bản mới nhất của mỗi tập. Bản mới nhất tính theo thời điểm xuất, dấu ✓ cho biết bản đã duyệt.
+- Dùng **Xóa video** trên một bản hoặc chọn từng bản hay **Chọn cả tập**. Lựa chọn được giữ khi đổi bộ lọc trong cùng dự án, nên có thể chọn nhiều tập rồi bấm **Chuyển vào Thùng rác** một lượt.
+- Mở **Thùng rác → Video** để khôi phục phiên bản. Bản bàn giao của video đã duyệt vẫn được dùng để nối mạch chương sau. Nếu dựng lại cho ra đúng bản đang trong Thùng rác, khôi phục bản đó để xem lại.
 
 ## ChatGPT và model
 

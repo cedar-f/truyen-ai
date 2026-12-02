@@ -275,11 +275,12 @@ class Store:
             staging.rmdir()
 
     def add_chapter(self, story_id: str, number: int, title: str, contents: str, source_url: str = "") -> None:
-        self.story(story_id)
         directory = self.chapter_dir(story_id, number)
         if not contents.strip() or not title.strip():
             raise StoryError("Chương cần có tiêu đề và văn bản.")
-        with self.lock(story_id), self.db() as db:
+        # Adding a chapter writes its own source. Serialize with catalogue changes in SQLite.
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
             try:
                 active = db.execute("SELECT 1 FROM stories WHERE id = ? AND deleted_at IS NULL", (story_id,)).fetchone()
                 if not active:

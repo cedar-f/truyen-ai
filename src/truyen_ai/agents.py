@@ -9,6 +9,8 @@ from pathlib import Path
 from .contracts import CONTRACTS, validate
 from .store import StoryError, digest, json_text, read_json, write_json, write_bytes
 
+DEFAULT_TIMEOUT = 180
+
 SKILLS = {
     "read": "doc-hieu-truyen",
     "write": "bien-kich-truyen",
@@ -37,7 +39,7 @@ def retry_timeout(call, log, label="Codex", *, on_retry=lambda: None):
 
 class Codex:
     def __init__(self, project: Path, cache: Path, executable: str = "codex",
-                 effort: str = "medium", timeout: int = 180, log=print, instructions: str = ""):
+                 effort: str = "medium", timeout: int = DEFAULT_TIMEOUT, log=print, instructions: str = ""):
         self.project = project
         self.cache = cache
         self.executable = executable

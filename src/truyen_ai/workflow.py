@@ -148,6 +148,7 @@ class ChapterRun:
                 for name in (
                     "reading.json", "script.json", "review.json", "approved.json", "audio.json",
                     "studio/steps.json", "studio/step-runs.json", "studio/candidate.json", "studio/flow-status.json",
+                    "studio/previews/read.json", "studio/previews/write.json", "studio/previews/review.json", "studio/previews/art.json",
                 ):
                     original = self.path / name
                     if original.is_file():
@@ -188,29 +189,49 @@ class ChapterRun:
         write_json(path, {"source_hash": revision, "segments": segments, "limit": limit, "scene_limit": scene_limit})
         return segments
 
-    def _write_sections(self, segments: list[str], facts_by_segment: list | None = None) -> dict:
+    def _write_sections(self, segments: list[str], facts_by_segment: list | None = None, *,
+                        on_section=None, edits=None, checkpoint=None) -> dict:
         scene_limit = read_json(self.path / "segments.json")["scene_limit"]
         sections = []
         previous_scene = {}
         canonical = [ref["name"] for ref in self.store.references(self.story_id).values()]
         for index, _ in enumerate(segments):
+            if checkpoint:
+                checkpoint(between_sections=True)
             base = self.segment_payload(segments, index)
             tag = base["segment_id"]
             facts = self.runner.run("read", tag, base) if facts_by_segment is None else facts_by_segment[index]
-            script = self.runner.run("write", tag, {
-                **base, "facts": facts, "previous_scene": previous_scene,
-                "scene_limit": scene_limit,
-                "existing_names": canonical,
-            })
-            scenes = script["scenes"]
-            if not 1 <= len(scenes) <= scene_limit:
-                raise StoryError(f"{tag} có {len(scenes)} cảnh, cần từ 1 đến {scene_limit}.")
-            sections.append({"segment_id": tag, "scenes": scenes})
+            manual = (edits or {}).get(tag)
+            if manual is None:
+                def check(value):
+                    scenes = value["scenes"]
+                    if not 1 <= len(scenes) <= scene_limit:
+                        raise StoryError(f"{tag} có {len(scenes)} cảnh, cần từ 1 đến {scene_limit}.")
+                    self.validate_scenes(scenes, tag)
+
+                script = self.runner.run("write", tag, {
+                    **base, "facts": facts, "previous_scene": previous_scene,
+                    "scene_limit": scene_limit, "existing_names": canonical,
+                }, check=check)
+                check(script)
+                scenes = script["scenes"]
+            else:
+                scenes = manual["scenes"]
+            part = {"segment_id": tag, "scenes": scenes}
+            sections.append(part)
             previous_scene = {
                 key: scenes[-1][key] for key in ("title", "timeline", "location", "cast", "narrative_mode")
                 if key in scenes[-1]
             }
+            if manual and manual["continuityChanged"]:
+                previous_scene["edited_scenes"] = [
+                    {"title": scene["title"], "shot": scene["shot"][:400],
+                     "lines": [{"speaker": line["speaker"], "text": line["text"][:180]} for line in scene["lines"][-2:]]}
+                    for scene in scenes[-8:]
+                ]
             canonical = list(dict.fromkeys(canonical + [c["name"] for s in scenes for c in s["cast"]]))
+            if on_section:
+                on_section(part, len(segments))
         return {"sections": sections}
 
     def draft(self, limit: int = 1600, scene_limit: int = 4) -> dict:
@@ -221,19 +242,22 @@ class ChapterRun:
                 write_json(path, self._write_sections(segments))
             return self._review()
 
-    def read_source(self, limit: int = 1600, scene_limit: int = 4) -> dict:
+    def read_source(self, limit: int = 1600, scene_limit: int = 4, *, on_section=None) -> dict:
         with self.store.lock(self.story_id):
             segments = self._chunk_source(limit, scene_limit)
             sections = []
             for index in range(len(segments)):
                 base = self.segment_payload(segments, index)
                 tag = base["segment_id"]
-                sections.append({"segment_id": tag, "facts": self.runner.run("read", tag, base)})
+                part = {"segment_id": tag, "facts": self.runner.run("read", tag, base)}
+                sections.append(part)
+                if on_section:
+                    on_section(part, len(segments))
             record = {"segments_hash": digest(json_text(segments)), "sections": sections}
             write_json(self.path / "reading.json", record)
             return record
 
-    def write_script(self) -> dict:
+    def write_script(self, *, on_section=None, edits=None, checkpoint=None) -> dict:
         with self.store.lock(self.story_id):
             segments = self.segments()
             reading_path = self.path / "reading.json"
@@ -243,7 +267,10 @@ class ChapterRun:
             if (reading["segments_hash"] != digest(json_text(segments))
                     or len(reading["sections"]) != len(segments)):
                 raise StoryError("Chạy lại Đọc hiểu để cập nhật phân đoạn.")
-            value = self._write_sections(segments, [section["facts"] for section in reading["sections"]])
+            value = self._write_sections(segments, [section["facts"] for section in reading["sections"]],
+                                         on_section=on_section, edits=edits, checkpoint=checkpoint)
+            if checkpoint:
+                checkpoint(between_sections=True)
             self.save_script(value, locked=True)
             return value
 
@@ -272,37 +299,40 @@ class ChapterRun:
         self.validate_script(record)
         return record
 
-    def validate_script(self, record: dict) -> None:
+    def validate_script(self, record: dict, *, partial=False) -> None:
         if not isinstance(record, dict) or not isinstance(record.get("sections"), list):
             raise StoryError("script.json cần mảng sections.")
         expected = [f"d{i + 1:03d}" for i in range(len(self.segments()))]
+        if partial:
+            expected = expected[:len(record["sections"])]
         if (any(not isinstance(row, dict) for row in record["sections"])
                 or [row.get("segment_id") for row in record["sections"]] != expected):
             raise StoryError("Mã đoạn trong script.json cần khớp và giữ thứ tự của segments.json.")
-        count = 0
         for row in record["sections"]:
-            validate(row.get("scenes"), array(STORED_SCENE), row["segment_id"])
-            if not row["scenes"]:
-                raise StoryError(f"{row['segment_id']} cần ít nhất một cảnh.")
-            for scene in row["scenes"]:
-                count += 1
-                if not all(scene[key].strip() for key in ("title", "timeline", "shot")):
-                    raise StoryError(f"Cảnh {count} cần tiêu đề, mốc và mô tả hình.")
-                names = [character_key(c["name"]) for c in scene["cast"] if c["name"].strip()]
-                if len(set(names)) != len(scene["cast"]):
-                    raise StoryError(f"Cảnh {count} có tên nhân vật rỗng hoặc trùng.")
-                if not scene["lines"] or any(
-                    not line["speaker"].strip() or not line["text"].strip() for line in scene["lines"]
-                ):
-                    raise StoryError(f"Cảnh {count} cần lời đọc có người nói.")
-                if any(not 0 <= line.get("pause_ms", 200) <= 3000 for line in scene["lines"]):
-                    raise StoryError(f"Cảnh {count} cần khoảng nghỉ từ 0 đến 3000 ms.")
+            self.validate_scenes(row.get("scenes"), row["segment_id"])
 
-    def review(self) -> dict:
+    @staticmethod
+    def validate_scenes(scenes, segment_id):
+        validate(scenes, array(STORED_SCENE), segment_id)
+        if not scenes:
+            raise StoryError(f"{segment_id} cần ít nhất một cảnh.")
+        for index, scene in enumerate(scenes, 1):
+            label = f"{segment_id} · Cảnh {index}"
+            if not all(scene[key].strip() for key in ("title", "timeline", "shot")):
+                raise StoryError(f"{label} cần tiêu đề, mốc và mô tả hình.")
+            names = [character_key(c["name"]) for c in scene["cast"] if c["name"].strip()]
+            if len(set(names)) != len(scene["cast"]):
+                raise StoryError(f"{label} có tên nhân vật rỗng hoặc trùng.")
+            if not scene["lines"] or any(not line["speaker"].strip() or not line["text"].strip() for line in scene["lines"]):
+                raise StoryError(f"{label} cần lời đọc có người nói.")
+            if any(not 0 <= line.get("pause_ms", 200) <= 3000 for line in scene["lines"]):
+                raise StoryError(f"{label} cần khoảng nghỉ từ 0 đến 3000 ms.")
+
+    def review(self, *, on_section=None) -> dict:
         with self.store.lock(self.story_id):
-            return self._review()
+            return self._review(on_section=on_section)
 
-    def _review(self) -> dict:
+    def _review(self, *, on_section=None) -> dict:
         script = self.script()
         sections = []
         segments = self.segments()
@@ -311,7 +341,10 @@ class ChapterRun:
             result = self.runner.run("review", section["segment_id"], {**base, "scenes": section["scenes"]})
             if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
                 raise StoryError(f"Kiểm định trả sai số cảnh tại {section['segment_id']}.")
-            sections.append({"segment_id": section["segment_id"], **result})
+            part = {"segment_id": section["segment_id"], **result}
+            sections.append(part)
+            if on_section:
+                on_section(part, len(segments))
         report = {"script_hash": digest(json_text(script)), "sections": sections}
         write_json(self.path / "review.json", report)
         return report
@@ -387,7 +420,8 @@ class ChapterRun:
                 result.append({**scene, "scene_id": tag, "segment_id": section["segment_id"], "lines": lines})
         return result
 
-    def prepare(self, local_prompts: bool = False, *, instructions: str = "", regenerate: bool = False) -> dict:
+    def prepare(self, local_prompts: bool = False, *, instructions: str = "", regenerate: bool = False,
+                on_section=None, checkpoint=None) -> dict:
         with self.store.lock(self.story_id):
             approved = self.approved()
             plan_path = self.path / "image-jobs.json"
@@ -445,6 +479,9 @@ class ChapterRun:
             # One small turn at a time even when the chapter has many frames.
             prepared_refs = set()
             for start in range(0, len(scenes), 2):
+                if checkpoint:
+                    checkpoint()
+                first_job = len(jobs)
                 batch = scenes[start:start + 2]
                 keys = {c["character_id"] for s in batch for c in s["cast"]}
                 new_keys = sorted(k for k in keys if not references[k]["file"] and k not in prepared_refs)
@@ -487,6 +524,11 @@ class ChapterRun:
                     job = self.new_job(tag, "shot", scene["title"], shot_prompts[tag], needed)
                     job["group"] = by_shot[tag]
                     jobs.append(job)
+                if on_section:
+                    on_section({
+                        "segment_id": batch[0]["scene_id"],
+                        "prompts": [{key: job[key] for key in ("id", "title", "prompt")} for job in jobs[first_job:]],
+                    }, (len(scenes) + 1) // 2)
 
             if previous_plan:
                 old_jobs = {job["id"]: job for job in previous_plan["jobs"]}
@@ -572,6 +614,7 @@ class ChapterRun:
     def image_plan_hash(plan: dict) -> str:
         # Extra character samples do not affect the frames or handoff for this chapter.
         fields = {key: value for key, value in plan.items() if key != "extra_reference_jobs"}
+        fields["jobs"] = [job.get("approved_sample", job) for job in plan["jobs"]]
         if "background_jobs" in fields:
             fields["background_jobs"] = {tag: fields["background_jobs"][tag]
                                          for tag in ChapterRun.active_background_ids(plan)}
@@ -642,6 +685,16 @@ class ChapterRun:
 
     def reference_paths(self, plan: dict, job: dict) -> list[Path]:
         return [self.store.asset(ref["file"]) for ref in self.image_request(plan, job)["references"] if ref["file"]]
+
+    def missing_references(self, plan: dict) -> list[str]:
+        return [f"ref-{key}" for key, ref in plan["references"].items()
+                if not ref["file"] or not self.store.asset(ref["file"]).is_file()]
+
+    def pending_images(self, plan: dict) -> list[str]:
+        return self.missing_references(plan) + [
+            job["id"] for job in self.image_jobs(plan)
+            if job["kind"] != "reference" and self.job_status(plan, job) != "Đã duyệt"
+        ]
 
     def job_status(self, plan: dict, job: dict) -> str:
         models = [plan["references"][key]["file"] for key in job["references"]]
@@ -812,8 +865,9 @@ class ChapterRun:
             if expected_revision and self.image_request(plan, job)["revision"] != expected_revision:
                 raise StoryError("Công việc ảnh vừa thay đổi. Nạp lại trước khi sửa.")
             if job["prompt"] != prompt.strip():
+                self._keep_approved_sample(plan, job)
                 job.update(prompt=prompt.strip(), approved=False, custom_prompt=True)
-                if job["kind"] == "background" and job["file"]:
+                if job["kind"] in {"reference", "background"} and job["file"]:
                     job["needs_regeneration"] = True
                 write_json(self.path / "image-jobs.json", plan)
 
@@ -844,19 +898,13 @@ class ChapterRun:
             if not target.exists():
                 write_bytes(target, data)
             if job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
+                self._keep_approved_sample(plan, job)
                 job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False)
                 job.pop("needs_regeneration", None)
                 if job.get("group"):
                     job.update(image_basis=self.shot_basis(plan, job), size=list(size))
                 elif job.get("base_id") and (base := self.background_base(plan, job)):
                     job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}
-                if job["kind"] == "reference":
-                    key = job["character_id"]
-                    if key in plan["references"]:
-                        plan["references"][key]["file"] = ""
-                        for shot in plan["jobs"]:
-                            if key in shot["references"]:
-                                shot["approved"] = False
             write_json(self.path / "image-jobs.json", plan)
             return target
 
@@ -884,11 +932,27 @@ class ChapterRun:
             write_json(self.path / "image-jobs.json", plan)
             return len(items)
 
+    @staticmethod
+    def _keep_approved_sample(plan: dict, job: dict) -> None:
+        # Preserve the plan hash of the video built with the sample still in use.
+        if job["kind"] == "reference" and job["approved"] and "approved_sample" not in job:
+            active = plan["references"].get(job["character_id"])
+            if active and active["file"] == job["file"]:
+                job["approved_sample"] = dict(job)
+
     def _mark_image_approved(self, plan: dict, job: dict) -> None:
         if job["kind"] == "reference":
-            reference = self.store.add_reference(self.story_id, job["title"], job["file"], job["origin"])
-            if job["character_id"] in plan["references"]:
-                plan["references"][job["character_id"]] = reference
+            key = job["character_id"]
+            active = plan["references"].get(key)
+            if active is None or active["file"] != job["file"]:
+                reference = self.store.add_reference(self.story_id, job["title"], job["file"], job["origin"])
+                job.pop("approved_sample", None)
+                if active is not None:
+                    plan["references"][key] = reference
+                    # Old plans have no image_basis. Mark only the frames that use this sample.
+                    for shot in plan["jobs"]:
+                        if key in shot["references"] and shot["file"] and not shot.get("group"):
+                            shot.update(approved=False, needs_regeneration=True)
         elif job["kind"] == "background":
             if not job["approved"]:
                 job["version"] = scene_art.approve_background(self, job, self.plan_style(plan))
@@ -925,8 +989,7 @@ class ChapterRun:
         plan = read_json(plan_path)
         if plan["script_hash"] != self.approved()["script_hash"]:
             return "Chờ chuẩn bị hình"
-        if any(self.job_status(plan, item) != "Đã duyệt" for item in self.image_jobs(plan)
-               if item["id"] not in plan.get("extra_reference_jobs", {})):
+        if self.pending_images(plan):
             return "Chờ ảnh hoặc duyệt"
         published_path = self.path / "published.json"
         if published_path.exists():

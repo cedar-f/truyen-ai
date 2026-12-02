@@ -83,6 +83,7 @@ code,.mono{font-family:Consolas,"Cascadia Mono",monospace}
   border-radius:50%;color:var(--muted);background:#f0f1f7;vertical-align:middle}
 .status-icon.done,.status-icon.published{color:var(--green);background:var(--green-bg)}
 .status-icon.waiting,.status-icon.preview{color:var(--amber);background:var(--amber-bg)}
+.status-icon.paused{color:var(--amber);background:var(--amber-bg)}
 .status-icon.running{color:var(--accent-deep);background:var(--accent-bg)}
 .status-icon.running svg{animation:status-spin .9s linear infinite}
 .status-icon.error{color:var(--red);background:var(--red-bg)}
@@ -140,6 +141,20 @@ figure{margin:0}
 .library-player{margin-bottom:16px;display:grid;grid-template-columns:minmax(0,560px) 1fr;gap:16px;padding:14px}
 .library-player .stack{align-content:start}
 .library-card.selected{border-color:var(--accent);box-shadow:0 0 0 1px #b7a9f3}
+.library-controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:12px;margin-bottom:16px}
+.library-controls .field{min-width:150px;flex:1}
+.library-episode{margin:16px 0 20px}
+.library-episode h2{overflow-wrap:anywhere}
+.library-open{display:block;width:100%;padding:0;border:0;background:#161824;color:#fff}
+.library-open:focus-visible{outline-offset:-3px}
+.trash-sections>h2:not(:first-child){margin-top:16px}
+.job-list-row{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;
+  padding:10px 0;border-bottom:1px solid var(--soft)}
+#jobs-count:not(:empty){padding:1px 5px;border-radius:5px;background:var(--accent-bg);color:var(--accent-deep)}
+.batch-preview{padding:10px 12px;border-radius:9px;background:#f7f5ff;border:1px solid #e6e0f6}
+#script-fields{border:0;margin:0;padding:0;min-width:0}
+#script-fields:disabled input,#script-fields:disabled select,#script-fields:disabled textarea{color:var(--text);opacity:1}
+#script-run-controls:empty,#audition-progress:empty{display:none}
 .chat-settings{padding:12px 16px;display:grid;grid-template-columns:1fr 1fr;gap:10px;border-bottom:1px solid var(--soft)}
 .chat-messages{min-height:205px;max-height:52vh;overflow:auto;display:flex;flex-direction:column;gap:13px;padding:16px}
 .message{max-width:88%;border-radius:12px;background:#f3f1fd;padding:11px 13px;color:var(--text);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}

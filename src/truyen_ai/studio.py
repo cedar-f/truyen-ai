@@ -8,18 +8,23 @@ import zipfile
 from pathlib import Path
 
 from . import image_review, scene_art
-from .agents import retry_timeout
+from .agents import DEFAULT_TIMEOUT, retry_timeout
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES
 from .media import VIDEO_SIZES, export_vbee, import_audio, preview, render, synthesize
 from .store import StoryError, digest, json_text, write_bytes, write_json
 from .studio_chats import ChapterChats
 from .studio_flow import ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_GATES, load_flow, save_flow, settings, step_inputs, text, writer_key
 from .studio_jobs import StudioAgent, StudioJobs
+from .studio_previews import PREVIEW_STEPS, BatchPreview, batch_previews, edit_writing_preview
 from .studio_repairs import repair_targets, revised_script, suggest_repairs
 from .studio_state import ChapterState, load, media_url
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
+from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
+from .work_control import WorkStopped
 from .workflow import ChapterRun
+
+REVIEW_TIMEOUT = 20 * 60
 
 
 def model_choices(*layers) -> dict:
@@ -34,7 +39,8 @@ def model_choices(*layers) -> dict:
 class Studio:
     def __init__(self, store, config, provider=None):
         self.store = store
-        self.config = config
+        self.timeout = DEFAULT_TIMEOUT if config.timeout is None else config.timeout
+        self.review_timeout = REVIEW_TIMEOUT if config.timeout is None else config.timeout
         self.jobs = StudioJobs()
         self.provider = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
 
@@ -118,6 +124,7 @@ class Studio:
             "steps": {"1": overall, "2": rows}, "defaults": defaults,
             "source": source, "sourceRevision": revision,
             "script": snapshot.script, "scriptRevision": snapshot.script_hash, "review": snapshot.review,
+            "batchPreviews": batch_previews(run, revision, snapshot.script_hash),
             "reviewRevision": snapshot.review_revision, "scriptRepairs": repairs, "repairJob": repair_job,
             "approved": snapshot.script_ok, "manualApproval": snapshot.manual_approval,
             "canApproveManually": bool(snapshot.script and not snapshot.script_ok and
@@ -134,14 +141,23 @@ class Studio:
             "chats": chats, "chatId": selected_id, "chatJob": chat_job, "chat": messages,
         }
 
-    def videos(self, story: str) -> list[dict]:
+    def videos(self, story: str, *, trashed=False) -> list[dict]:
         self._story(story)
         result = []
         for item in self.store.chapters(story):
             run = self.chapter(story, item["number"])
             result.extend({**video, "chapter": run.number, "title": item["title"]}
-                          for video in ChapterState(run).versions())
+                          for video in ChapterState(run).versions(trashed=trashed))
         return sorted(result, key=lambda video: video["date"], reverse=True)
+
+    def trashed_videos(self) -> list[dict]:
+        videos = [{**row, "story": story["id"], "storyTitle": story["title"]}
+                  for story in self.store.stories() for row in self.videos(story["id"], trashed=True)]
+        return sorted(videos, key=lambda row: row["deletedAt"], reverse=True)
+
+    def update_video_trash(self, story, keys, *, restore=False):
+        with self.jobs.while_idle(story):
+            return update_trash(self.store, story, keys, restore=restore)
 
     def trash_project(self, story: str) -> None:
         with self.jobs.while_idle(story, all_jobs=True):
@@ -197,6 +213,11 @@ class Studio:
     def update_script(self, run: ChapterRun, value: dict, revision: str | None) -> bool:
         with self.jobs.while_idle(run.story_id), self.store.lock(run.story_id):
             return self._save_script(run, value, revision)
+
+    def update_script_preview(self, run, value, revision):
+        with self.jobs.while_idle(run.story_id), self.store.lock(run.story_id):
+            script = load(run.path / "script.json")
+            return edit_writing_preview(run, value, revision, digest(json_text(script)) if script else "")
 
     def _save_script(self, run, value, revision):
         script_path = run.path / "script.json"
@@ -278,6 +299,7 @@ class Studio:
                     group = target_groups.get(segment)
                     if not group:
                         continue
+                    job.checkpoint()
                     self._repair_state(run, revision)
                     payload = {
                         **run.segment_payload(segments, i),
@@ -289,9 +311,10 @@ class Studio:
                     }
                     job.log(f"Đang đề xuất sửa · {segment}")
                     proposals, explanations = suggest_repairs(
-                        job, self.provider, options, self.config.timeout, segment, payload, part["scenes"], group,
+                        job, self.provider, options, self.timeout, segment, payload, part["scenes"], group,
                     )
                     with self.jobs.lock, self.store.lock(run.story_id):
+                        job.checkpoint()
                         self._repair_state(run, revision)
                         if proposals:
                             fixes = [{"id": tag, "revised": item["revised"]} for tag, item in proposals.items()]
@@ -300,7 +323,7 @@ class Studio:
                         notes.update(explanations)
                         write_json(path, {"suggestions": suggestions, "notes": notes})
                     done += 1
-                    job.update(value={"completed": done, "total": total})
+                    job.progress("repair", segment, done, total, saved=True)
                 job.update(message=f"Đã tạo đề xuất cho {len(suggestions)} cảnh.")
 
             return self.jobs.start(
@@ -352,28 +375,44 @@ class Studio:
         requested = {key: val for key, val in settings(body.get("settings", {})).items()
                      if key in {"model", "effort", "provider"}}
         from_chat = body.get("surface") == "chat"
+        resume_id = text(body.get("resumeJob", ""), 40, "Lượt chạy")
 
         def perform(job):
             write_json(run.path / "studio" / "runs" / f"{job.id}.json", {
                 "started": time.time(), "flows": flows, "defaults": defaults,
                 "scope": scope, "step": target, "instruction": instruction, "settings": requested,
+                "surface": "chat" if from_chat else "", "chatId": chat_id,
             })
             self._execute(run, job, scope, target, instruction, requested)
 
         with self.jobs.while_idle(story, include_images=True):
             run = self._start_chapter(story, number, scope, target, body.get("next", False))
+            source_revision = digest(run.source())
+            if resume_id:
+                previous = self.jobs.latest(story, "flow", run.number) or load(run.path / "studio" / "flow-status.json", {})
+                if (previous.get("id") != resume_id or previous.get("state") not in {"paused", "cancelled", "error"}
+                        or previous.get("sourceRevision") != source_revision):
+                    raise StoryError("Lượt chạy đã đổi. Nạp lại trước khi tiếp tục.")
+                config = load(run.path / "studio" / "runs" / f"{previous['id']}.json")
+                if not config:
+                    raise StoryError("Chưa có cấu hình của lượt đó. Hãy chạy lại bước từ sơ đồ.")
+                scope, target, instruction, requested = (
+                    config["scope"], config["step"], config["instruction"], config["settings"],
+                )
+                from_chat = config.get("surface") == "chat"
             flows = self._flows(story)
             defaults = self.get_defaults(story)
             if target and target not in {node["id"] for node in flows[scope]["nodes"]}:
                 raise StoryError("Bước không còn trong phiên bản flow.")
-            chat_id = text(body.get("chatId", ""), 32, "Cuộc chat") if from_chat else ""
+            selected_chat = config.get("chatId", "") if resume_id else body.get("chatId", "")
+            chat_id = text(selected_chat, 32, "Cuộc chat") if from_chat else ""
             if chat_id:
                 ChapterChats(run.path / "studio").read(chat_id)
             return self.jobs.start(
                 story, run.number, "flow", perform, scope=scope, step=target,
                 summary=run.path / "studio" / "flow-status.json",
                 surface="chat" if from_chat else "", request_text=instruction if from_chat else "",
-                source_revision=digest(run.source()), chat_id=chat_id,
+                source_revision=source_revision, chat_id=chat_id,
             )
 
     def _rows(self, snapshot, flows, defaults, scope):
@@ -385,6 +424,7 @@ class Studio:
     def _execute(self, run, job, scope, target, instruction, requested) -> bool:
         attempted = set()
         while True:
+            job.checkpoint()
             with self.jobs.lock:
                 flows = self._flows(run.story_id)
                 defaults = self.get_defaults(run.story_id)
@@ -420,7 +460,8 @@ class Studio:
                 attempted.add(attempt)
                 if action == "chapter":
                     if not self._execute(run, job, "2", "", instruction, requested):
-                        self._finish_step(run, job, scope, tag, "waiting", self.jobs.get(job.id)["message"])
+                        stopped = self.jobs.get(job.id)
+                        self._finish_step(run, job, scope, tag, stopped["state"], stopped["message"])
                         return False
                     job.update(step=tag, scope=scope, model=None)
                     result = None
@@ -429,6 +470,11 @@ class Studio:
                 report = self._finish_step(run, job, scope, tag, "done")
                 self.record(run, scope, step, job.id, usage=report["usage"], result=result,
                             model=report["models"][-1] if report["models"] else None)
+                job.result_saved()
+            except WorkStopped as exc:
+                self._finish_step(run, job, scope, tag, exc.state, str(exc))
+                job.update(state=exc.state, message=str(exc))
+                return False
             except Exception as exc:
                 self._finish_step(run, job, scope, tag, "error", str(exc))
                 raise
@@ -469,25 +515,29 @@ class Studio:
             choices = model_choices(defaults, conf, requested)
             resolved = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
             job.configure_model(resolved)
+            timeout = self.review_timeout if action == "review" else self.timeout
             run.runner = StudioAgent(
                 self.store.project, run.path / "studio" / "cache", self.provider, resolved,
-                guidance, job, self.config.timeout,
+                guidance, job, timeout,
             )
-        if action == "read":
-            run.read_source()
-        elif action == "write":
-            run.write_script()
-        elif action == "review":
-            run.review()
-        elif action == "art":
-            run.prepare(local_prompts=not art_codex, instructions=guidance if not art_codex else "",
-                        regenerate=bool(state.plan))
+        if action in PREVIEW_STEPS:
+            batch = BatchPreview(run, action, state.script_hash, job)
+            if action == "read":
+                run.read_source(on_section=batch.append)
+            elif action == "write":
+                run.write_script(on_section=batch.append, edits=batch.state["edits"], checkpoint=job.checkpoint)
+            elif action == "review":
+                run.review(on_section=batch.append)
+            else:
+                run.prepare(local_prompts=not art_codex, instructions=guidance if not art_codex else "",
+                            regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint)
+            batch.complete()
         elif action == "voice":
             if conf.get("voiceMode") != "manual":
-                synthesize(run, log=job.log)
+                synthesize(run, log=job.log, cancel=job.cancel, progress=job.progress)
         elif action == "render":
             output = render(run, log=job.log, hide_scene_labels=conf.get("sceneLabels") != "show", publish=False,
-                            resolution=conf.get("resolution", "720p"))
+                            resolution=conf.get("resolution", "720p"), cancel=job.cancel, progress=job.progress)
             with self.store.lock(run.story_id):
                 write_json(state.folder / "candidate.json", output)
         elif action == "ai":
@@ -497,7 +547,7 @@ class Studio:
             ]
             context = self._context(run, state, step, inputs)
             value = job.codex_turn(self.provider, context + "\n\nYêu cầu\n" + guidance, resolved,
-                                   timeout=self.config.timeout)
+                                   timeout=self.timeout)
             return value["text"]
         elif action == "handoff":
             job.log("Bản bàn giao nằm trong published.json.")
@@ -614,8 +664,9 @@ class Studio:
             context = self._context(run, state, step)
             turn = job.codex_turn(
                 self.provider, context + "\n\nTin nhắn\n" + prompt, resolved,
-                thread_id=chat["thread"], keep=True, totals=chat.get("totals"), timeout=self.config.timeout,
+                thread_id=chat["thread"], keep=True, totals=chat.get("totals"), timeout=self.timeout,
             )
+            job.checkpoint()
             messages = chats.save(chat_id, chat, prompt, turn, job.snapshot_usage())
             job.update(answer=turn["text"], value=messages)
 
@@ -640,7 +691,7 @@ class Studio:
 
         def perform(job):
             if not path.is_file():
-                preview(self.store.project, voice, sample, mood, path)
+                preview(self.store.project, voice, sample, mood, path, cancel=job.cancel)
             job.update(value={"audio": media_url(self.store.relative(path)), "voice": voice_label(voice)})
         with self.jobs.lock:
             self.store.story(run.story_id)
@@ -684,6 +735,9 @@ class Studio:
             job.begin_step("2", node, flow["version"])
             try:
                 message = perform(job)
+            except WorkStopped as exc:
+                self._finish_step(run, job, "2", node["id"], exc.state, str(exc))
+                raise
             except Exception as exc:
                 self._finish_step(run, job, "2", node["id"], "error", str(exc))
                 raise
@@ -698,11 +752,13 @@ class Studio:
         prompt = request["prompt"]
         if repair:
             prompt += "\n\nChỉnh trực tiếp khung cần sửa đã đính kèm\n" + repair
-        result = retry_timeout(
-            lambda: self.provider.generate_image(prompt, options, list(dict.fromkeys(references)),
-                                                 emit=job.stream(), timeout=self.config.timeout),
-            job.log, f"Tạo ảnh {tag}",
-        )
+        def generate():
+            job.checkpoint()
+            return self.provider.generate_image(prompt, options, list(dict.fromkeys(references)),
+                                                emit=job.stream(), timeout=self.timeout, cancel=job.cancel)
+
+        result = retry_timeout(generate, job.log, f"Tạo ảnh {tag}")
+        job.checkpoint()
         job.set_model(result.get("model"))
         with tempfile.TemporaryDirectory(prefix="truyen-ai-image-") as folder:
             source = Path(folder) / "generated-image"
@@ -711,6 +767,7 @@ class Studio:
                 current = self.chapter(run.story_id, run.number)
                 self._require_image_plan(ChapterState(current))
                 output = current.import_image(tag, source, "codex-imagegen", expected_revision=request["revision"])
+        job.result_saved()
         self._audit_image(current, job, tag, options, target)
         return media_url(self.store.relative(output))
 
@@ -718,7 +775,7 @@ class Studio:
         plan = run.plan()
         item = run.job(plan, tag)
         if item.get("group"):
-            return image_review.inspect(run, plan, item, self.provider, job, options, self.config.timeout, target)
+            return image_review.inspect(run, plan, item, self.provider, job, options, self.timeout, target)
         return {}
 
     def start_image(self, run, tag: str, revision: str, *, repair="") -> dict:
@@ -759,6 +816,7 @@ class Studio:
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
                 job.configure_model(options)
                 for item in items:
+                    job.checkpoint()
                     tag = item["id"]
                     progress = {**progress, "current": tag}
                     job.update(value=progress)
@@ -775,6 +833,7 @@ class Studio:
                     self._generate_image(current, job, tag, request, references, options, target)
                     progress = {**progress, "completed": progress["completed"] + 1, "current": ""}
                     job.update(value=progress)
+                    job.result_saved()
                 return f"Đã tạo {len(items)} ảnh. Mở ảnh để duyệt."
 
             return self._image_job(run, flow, node, perform, batch=kind)
@@ -813,6 +872,7 @@ class Studio:
                     with tempfile.TemporaryDirectory(prefix="truyen-ai-upscale-") as folder:
                         path = Path(folder) / "upscaled.png"
                         image_review.upscale(source, path, target)
+                        job.checkpoint()
                         run.import_image(tag, path, "upscaled", expected_revision=revision)
                     return f"Đã tăng kích thước {tag}. Mở ảnh để duyệt."
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))

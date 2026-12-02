@@ -93,6 +93,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
         job.log(f"Chưa kiểm tra được {item['id']} · {exc}")
         report = {"error": str(exc)}
     with run.store.lock(run.story_id):
+        job.checkpoint()
         fresh_plan = run.plan()
         fresh = run.job(fresh_plan, item["id"])
         if not fresh["file"] or review_input(run, fresh_plan, fresh)[-1] != revision:

@@ -8,19 +8,21 @@ flowchart TD
     B --> C["AI đọc từng đoạn, xác định ai nói và ai làm gì"]
     C --> D["Ghép và duyệt kịch bản theo cảnh"]
 
+    D --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
     D --> F["Chuẩn bị tạo hình, chia cụm cảnh và điền sẵn prompt"]
     F --> J["Kế thừa hoặc duyệt mẫu nhân vật"]
-    J --> G{"Cụm cảnh có bối cảnh đã duyệt?"}
+    F --> G{"Cụm cảnh có bối cảnh đã duyệt?"}
     G -->|Có| H["Dùng ảnh chuẩn và phiên bản tương ứng"]
     G -->|Chưa có| I["Dựng và duyệt ảnh chuẩn bối cảnh mới"]
-    H --> K["Tạo khung với ảnh chuẩn, mẫu nhân vật và khung trước phù hợp"]
+    J --> K["Tạo khung với ảnh chuẩn, mẫu nhân vật và khung trước phù hợp"]
+    H --> K
     I --> K
     K --> P{"Kiểm tra độ nét và liên kết"}
     P -->|Cần xem lại| Q["Hiện vấn đề và prompt sửa trong Studio"]
     Q -->|Áp dụng prompt sửa| K
-    P -->|Duyệt ảnh| E["Tạo hoặc nhập giọng theo từng lượt lời"]
-    Q -->|Duyệt sau khi tự xem| E
-    E --> L["Ráp hình theo thời lượng giọng và thêm phụ đề"]
+    P -->|Duyệt ảnh| L["Ráp hình theo thời lượng giọng và thêm phụ đề"]
+    Q -->|Duyệt sau khi tự xem| L
+    E --> L
     L --> M{"Bản dựng đạt?"}
     M -->|Cần sửa| N["Sửa đúng kịch bản, ảnh hoặc lượt lời"]
     N -->|Đổi kịch bản| D
@@ -44,7 +46,9 @@ flowchart TD
 4. **Duyệt khung truyện.** Mỗi khung gửi ảnh bối cảnh và mẫu của các vai lên hình. Studio dùng thêm khung liền trước cùng cụm nếu ảnh còn phù hợp. Mở **Chi tiết cần giữ và thay đổi** để xem phần bố cục kế thừa và biểu cảm, hành động, góc máy riêng. **Chạy tất cả** xử lý các khung sẵn sàng theo thứ tự.
 5. **Xem cảnh báo.** Studio so các khung liền nhau, kiểm tra kích thước theo khổ video và dùng Codex xem nền, nhận diện, biểu cảm và độ rõ. Mở khung bị đánh dấu để sửa prompt đề xuất rồi bấm **Áp dụng và tạo lại**. **Duyệt tất cả** dành cho các ảnh chờ duyệt chưa có cảnh báo. Bạn có thể duyệt riêng sau khi tự xem một khung được đánh dấu.
 
-Sửa một ảnh chuẩn sẽ mở lại các khung dùng ảnh đó trong chương. Đổi bố trí hoặc biến thể chỉ ảnh hưởng đến cụm được sửa. Khi duyệt bản dựng, Flow 1 nhận video và phiên bản bối cảnh đã dùng.
+Khi tạo lại mẫu nhân vật, các khung tiếp tục dùng mẫu đã duyệt trong lúc ảnh mới chờ xét. Duyệt mẫu khác sẽ đánh dấu **Cần tạo lại** cho các khung của chương có nhân vật đó. Khung khác giữ trạng thái duyệt. Giọng đọc lấy kịch bản đã duyệt làm đầu vào và được dùng lại khi ghép bản video mới. Bối cảnh và giọng có thể xử lý độc lập theo flow mặc định.
+
+Sửa ảnh chuẩn bối cảnh mở lại các khung dùng ảnh đó. Đổi bố trí hoặc biến thể chỉ ảnh hưởng cụm được sửa. Khi duyệt bản dựng, Flow 1 nhận video và các phiên bản hình đã dùng.
 
 ## Chạy Flow 2
 

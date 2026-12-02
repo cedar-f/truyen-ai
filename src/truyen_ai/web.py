@@ -188,6 +188,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json({**studio.catalogue(), "token": self.server.token})
         elif route == "/api/trash":
             self._json(studio.store.trashed_stories())
+        elif route == "/api/video-trash":
+            self._json(studio.trashed_videos())
+        elif route == "/api/active-jobs":
+            self._json(studio.jobs.running())
         elif route == "/api/view":
             self._json(studio.view(query.get("story", ""), int(query.get("chapter", 0)), query.get("chatId", "")))
         elif route == "/api/library":
@@ -277,7 +281,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             return studio.set_defaults(story, body.get("settings", {}))
         if route == "/api/run":
             return studio.start_flow(story, body.get("chapter", 0), body)
+        if route in {"/api/video-trash", "/api/video-restore"}:
+            return {"count": studio.update_video_trash(story, body.get("videos"), restore=route == "/api/video-restore")}
         run = self._run(body)
+        if route == "/api/job-control":
+            return studio.jobs.control(story, run.number, text(body.get("id", ""), 40, "Lượt chạy"), body.get("mode", ""))
         if route == "/api/chat":
             return studio.start_chat(run, body)
         if route == "/api/chat-create":
@@ -332,6 +340,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         if route == "/api/script":
             revision = text(body["revision"], 64, "Phiên bản") if "revision" in body else None
             return {"changed": studio.update_script(run, body.get("script"), revision)}
+        if route == "/api/script-preview":
+            revision = text(body.get("revision", ""), 64, "Phiên bản")
+            return {"changed": studio.update_script_preview(run, body.get("script"), revision)}
 
         studio.jobs.ensure_idle(story)
         if route == "/api/confirm":

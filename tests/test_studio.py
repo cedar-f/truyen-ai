@@ -24,6 +24,7 @@ from truyen_ai.studio_repairs import REPAIR_SCHEMA
 from truyen_ai.studio_flow import AI_ACTIONS, LEGACY_IMAGE_GATE, default_flow, ordered
 from truyen_ai.studio_state import ChapterState
 from truyen_ai.web_auth import ChatGPTLogin
+from truyen_ai.work_control import WorkStopped
 
 
 class SampleCodex:
@@ -352,6 +353,105 @@ class StudioTests(unittest.TestCase):
         self.assertEqual("waiting", self.wait_job(started)["state"])
         written = next(prompt for schema, prompt, _ in self.provider.requests if schema == CONTRACTS["write"])
         self.assertIn("Dùng chỉ dẫn vừa được lưu.", written)
+
+    def test_writing_preview_can_pause_edit_and_resume_without_rewriting_saved_input(self):
+        self.chapter.update_source("Mây đợi. " * 120, digest(self.chapter.source()))
+        with self.store.lock(self.story):
+            self.assertEqual(3, len(self.chapter._chunk_source(400, 4)))
+        self.background(step="read")
+        entered, release = Event(), Event()
+        original_turn = self.provider.turn
+        calls = []
+
+        def write(prompt, options, *, schema=None, emit, **kwargs):
+            if schema == CONTRACTS["write"]:
+                payload = json.loads(prompt.rsplit("\n\nDữ liệu\n", 1)[1])
+                calls.append(payload)
+                if len(calls) == 2:
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+            return original_turn(prompt, options, schema=schema, emit=emit, **kwargs)
+
+        self.provider.turn = write
+        job = self.studio.start_flow(self.story, 1, {"scope": "2", "step": "write", "instruction": "Giữ lời kể ngắn."})
+        try:
+            self.assertTrue(entered.wait(5))
+            current = self.view()
+            preview = current["batchPreviews"]["write"]
+            self.assertEqual(["d001"], [row["segment_id"] for row in preview["sections"]])
+            self.assertIsNone(current["script"])
+            self.store.add_chapter(self.story, 3, "Chương mới", "Gió quay lại.")
+            self.assertEqual(3, len(self.store.chapters(self.story)))
+            self.assertEqual("pause", self.studio.jobs.control(self.story, 1, job["id"], "pause")["stopRequested"])
+        finally:
+            release.set()
+        paused = self.wait_job(job)
+        self.assertEqual("paused", paused["state"])
+        self.assertEqual("paused", paused["stepRuns"]["2:write"]["state"])
+        self.studio = Studio(self.store, self.config, provider=self.provider)
+        preview = self.view()["batchPreviews"]["write"]
+        self.assertEqual(["d001", "d002"], [row["segment_id"] for row in preview["sections"]])
+        preview["sections"][0]["scenes"][0]["lines"][0]["text"] = "Tôi sẽ sang bờ bên kia."
+        self.assertTrue(self.studio.update_script_preview(self.chapter, {"sections": preview["sections"]}, preview["revision"]))
+        with self.assertRaisesRegex(StoryError, "Bản xem kịch bản đã đổi"):
+            self.studio.update_script_preview(self.chapter, {"sections": preview["sections"]}, preview["revision"])
+        resumed = self.studio.start_flow(self.story, 1, {"scope": "2", "resumeJob": job["id"]})
+        self.assertEqual("done", self.wait_job(resumed)["state"])
+        result = self.view()
+        self.assertEqual(["d001", "d002", "d002", "d003"], [entry["segment_id"] for entry in calls])
+        self.assertEqual("Tôi sẽ sang bờ bên kia.", calls[2]["previous_scene"]["edited_scenes"][0]["lines"][0]["text"])
+        self.assertEqual("Tôi sẽ sang bờ bên kia.", result["script"]["sections"][0]["scenes"][0]["lines"][0]["text"])
+        self.assertFalse(result["batchPreviews"])
+
+    def test_cancel_codex_requests_interrupt_without_timeout_retry(self):
+        provider = ChatGPTLogin("unused", self.data)
+        provider._start = lambda: None
+        cancel = Event()
+        calls = []
+
+        def send(method, params, **kwargs):
+            calls.append(method)
+            if method == "thread/start":
+                return {"thread": {"id": "thread"}}
+            if method == "turn/start":
+                cancel.set()
+                return {"turn": {"id": "turn"}}
+            if method == "turn/interrupt":
+                self.assertEqual({"threadId": "thread", "turnId": "turn"}, params)
+                provider.turns["thread"].put({"method": "turn/completed", "params": {"turn": {
+                    "id": "turn", "status": "interrupted",
+                }}})
+            return {}
+
+        provider._request = send
+        with self.assertRaises(WorkStopped):
+            provider.turn("Dừng lượt mẫu", {}, cancel=cancel, timeout=2)
+        self.assertEqual(1, calls.count("turn/start"))
+        self.assertEqual(1, calls.count("turn/interrupt"))
+
+    def test_video_trash_restores_multiple_versions_without_resetting_handoff(self):
+        self.background()
+        self.finalize_artifacts()
+        self.assertEqual("approve-video", self.background()["step"])
+        self.studio.confirm(self.chapter, "2", "approve-video", revision=self.view()["candidateRevision"])
+        latest, = self.studio.videos(self.story)
+        tag = "a" * 16
+        old = self.store.chapter_dir(self.story, 2) / "renders" / tag / "chuong.mp4"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"fixture")
+        keys = [f"1:{latest['id']}", f"2:{tag}"]
+        with self.assertRaises(StoryError):
+            self.studio.update_video_trash(self.story, keys + ["2:" + "f" * 16])
+        self.assertEqual(2, len(self.studio.videos(self.story)))
+        self.assertEqual(2, self.studio.update_video_trash(self.story, keys))
+        self.assertEqual([], self.studio.videos(self.story))
+        self.assertTrue(self.view()["handoff"])
+        self.assertTrue(all(row["status"] == "done" for row in self.view()["steps"]["2"]))
+        self.assertEqual(set(keys), {f"{row['chapter']}:{row['id']}" for row in self.studio.trashed_videos()})
+        reopened = Studio(self.store, self.config, provider=self.provider)
+        self.assertEqual(2, reopened.update_video_trash(self.story, keys, restore=True))
+        self.assertEqual(2, len(reopened.videos(self.story)))
+        self.assertEqual([], reopened.trashed_videos())
 
     def test_separate_chats_preserve_context_and_delete_the_selected_history(self):
         chats_dir = self.chapter.path / "studio"
@@ -736,6 +836,8 @@ class StudioTests(unittest.TestCase):
         view = self.view()
         rows = {row["action"]: row["status"] for row in view["steps"]["2"]}
         self.assertEqual(("waiting", "blocked"), (rows["approve-characters"], rows["gemini"]))
+        self.assertEqual("waiting", rows["approve-sets"])
+        self.assertEqual("ready", rows["voice"])
         reference = next(job for job in view["images"] if job["kind"] == "reference")
         self.assertEqual("Chờ mẫu", next(job["status"] for job in view["images"] if job["kind"] == "shot"))
 
@@ -759,6 +861,98 @@ class StudioTests(unittest.TestCase):
         self.chapter.approve_image(frame["id"])
         rows = {row["action"]: row["status"] for row in self.view()["steps"]["2"]}
         self.assertEqual(("done", "done", "ready"), (rows["approve-characters"], rows["gemini"], rows["voice"]))
+
+        legacy = self.chapter.plan()
+        legacy.pop("scene_groups")
+        legacy.pop("background_jobs")
+        legacy_shot = self.chapter.job(legacy, frame["id"])
+        for key in ("group", "image_basis", "size"):
+            legacy_shot.pop(key)
+        write_json(self.chapter.path / "image-jobs.json", legacy)
+        replacement = self.data / "replacement.png"
+        Image.new("RGB", (160, 90), "#5a2333").save(replacement)
+        self.chapter.import_image(reference["id"], replacement, "fixture")
+        self.assertEqual("Đã duyệt", self.image()["status"])
+        self.chapter.approve_image(reference["id"])
+        self.assertEqual("Cần tạo lại", self.image()["status"])
+
+    def test_replacing_an_approved_sample_reruns_only_its_frames_and_the_video(self):
+        self.background()
+        view = self.view()
+        script = view["script"]
+        scene = script["sections"][0]["scenes"][0]
+        script["sections"][0]["scenes"] = [
+            {**scene, "title": title, "cast": [{"name": name, "outfit": "", "props": ""}]}
+            for title, name in (("Mây nhìn sông", "Mây"), ("Gió đứng một mình", "Gió"), ("Mây quay lại", "Mây"))
+        ]
+        self.studio.update_script(self.chapter, script, view["scriptRevision"])
+        self.studio.approve_script_manually(self.chapter, self.view()["scriptRevision"])
+        self.background(step="art")
+        source = self.data / "sample.png"
+        Image.new("RGB", (1280, 720), "#3f6267").save(source)
+        for item in self.view()["images"]:
+            self.chapter.import_image(item["id"], source, "fixture")
+            self.chapter.approve_image(item["id"])
+
+        speech = self.data / "voice.wav"
+        with wave.open(str(speech), "wb") as file:
+            file.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            file.writeframes(b"\0" * (RATE // 3))
+        for line in self.view()["lines"]:
+            import_audio(self.chapter, line["id"], speech)
+        audio_manifest = self.chapter.path / "audio.json"
+        audio_before = audio_manifest.read_bytes()
+        self.assertEqual("approve-video", self.background()["step"])
+        before = self.view()
+        self.studio.confirm(self.chapter, "2", "approve-video", revision=before["candidateRevision"])
+        publication = read_json(self.chapter.path / "published.json")
+        sample = next(item for item in before["images"] if item["kind"] == "reference" and item["title"] == "Mây")
+        tag = sample["id"]
+
+        self.chapter.edit_image_prompt(tag, "Mây đội mũ đi mưa.")
+        self.assertEqual("Cần tạo lại", self.image(tag)["status"])
+        self.chapter.import_image(tag, source, "fixture")
+        self.chapter.approve_image(tag)
+        self.assertEqual(publication["plan_hash"], self.chapter.image_plan_hash(self.chapter.plan()))
+
+        image = BytesIO()
+        Image.new("RGB", (1280, 720), "#b9703f").save(image, "PNG")
+        jobs = []
+
+        def generate(prompt, options, references, **kwargs):
+            jobs.append(prompt.split()[2])
+            return {"image": image.getvalue(), "model": options["model"]}
+
+        self.provider.generate_image = generate
+        self.assertEqual("done", self.wait_job(self.studio.start_image(
+            self.chapter, tag, self.image(tag)["imageRevision"],
+        ))["state"])
+        draft = self.view()
+        self.assertEqual([tag], jobs)
+        self.assertEqual("Chờ duyệt", self.image(tag)["status"])
+        self.assertEqual("Đã duyệt", self.image()["status"])
+        self.assertEqual(sample["file"], next(ref["file"] for ref in draft["chapterReferences"] if ref["name"] == "Mây"))
+        self.assertTrue(all(row["status"] == "done" for row in draft["steps"]["2"]))
+
+        self.chapter.approve_image(tag)
+        after = self.view()
+        statuses = {node["id"]: node["status"] for node in after["steps"]["2"]}
+        self.assertEqual(("done", "done", "done", "waiting", "blocked"), tuple(
+            statuses[key] for key in ("art", "approve-sets", "voice", "gemini", "render")
+        ))
+        self.assertEqual("Đã duyệt", self.image("s002")["status"])
+        pending = {item["id"]: item["imageRevision"] for item in after["images"] if item["status"] == "Cần tạo lại"}
+        self.assertEqual({"s001", "s003"}, set(pending))
+        batch = self.wait_job(self.studio.start_image_batch(self.chapter, "shot", pending))
+        self.assertEqual("done", batch["state"], batch["message"])
+        self.assertEqual([tag, "s001", "s003"], jobs)
+        revisions = {item["id"]: item["imageRevision"] for item in self.view()["images"] if item["status"] == "Chờ duyệt"}
+        self.assertEqual(2, self.studio.approve_image_batch(self.chapter, "shot", revisions))
+        resumed = self.background()
+        self.assertEqual({"2:render", "2:approve-video"}, set(resumed["stepRuns"]))
+        self.assertNotEqual(publication["video"], read_json(self.chapter.path / "studio" / "candidate.json")["video"])
+        self.assertEqual(audio_before, audio_manifest.read_bytes())
+        self.assertEqual(publication, read_json(self.chapter.path / "published.json"))
 
     def test_image_batches_resume_missing_shots_and_approve_only_current_images(self):
         self.background(step="read")
@@ -836,27 +1030,42 @@ class StudioTests(unittest.TestCase):
         self.assertEqual("ready", nodes["voice"]["status"])
         self.assertEqual(["fixture-model"], nodes["gemini"]["lastRun"]["models"])
 
-    def test_existing_image_gate_migrates_without_changing_downstream_revisions(self):
+    def test_existing_image_gate_migrates_without_rebuilding_a_valid_video(self):
         old_flow = default_flow("2")
         old_flow["nodes"] = [node for node in old_flow["nodes"] if node["action"] not in {"approve-characters", "approve-sets"}]
         gate = next(node for node in old_flow["nodes"] if node["action"] == "gemini")
         gate.update(title=LEGACY_IMAGE_GATE[0], description=LEGACY_IMAGE_GATE[1], after=["art"],
                     settings={"model": "previous-model"}, note="Prompt chung")
+        next(node for node in old_flow["nodes"] if node["id"] == "voice")["after"] = ["gemini"]
+        next(node for node in old_flow["nodes"] if node["id"] == "render")["after"] = ["voice"]
         folder = self.store.story_dir(self.story) / "studio"
         write_json(folder / "flow-2.json", old_flow)
         previous = {node["id"]: node for node in ChapterState(self.chapter).nodes("2", old_flow, {})}
         current = self.view()
         nodes = {node["id"]: node for node in current["steps"]["2"]}
         self.assertEqual(["art"], nodes["approve-characters"]["after"])
-        self.assertEqual(["approve-characters"], nodes["approve-sets"]["after"])
-        self.assertEqual(["approve-sets"], nodes["gemini"]["after"])
+        self.assertEqual(["art"], nodes["approve-sets"]["after"])
+        self.assertEqual(["approve-characters", "approve-sets"], nodes["gemini"]["after"])
+        self.assertEqual(["approve-script"], nodes["voice"]["after"])
+        self.assertEqual(["gemini", "voice"], nodes["render"]["after"])
         self.assertEqual("Duyệt khung truyện", nodes["gemini"]["title"])
         self.assertEqual("Prompt chung", nodes["gemini"]["note"])
         self.assertEqual("previous-model", nodes["approve-characters"]["settings"]["model"])
-        for tag in ("art", "gemini", "voice", "render"):
+        for tag in ("art", "gemini"):
             self.assertEqual(previous[tag]["mark"], nodes[tag]["mark"])
         self.studio.set_flow(self.story, "2", current["flows"]["2"])
         self.assertEqual(current["flows"]["2"], self.view()["flows"]["2"])
+        self.background()
+        self.finalize_artifacts()
+        self.assertEqual("approve-video", self.background()["step"])
+        self.studio.confirm(self.chapter, "2", "approve-video", revision=self.view()["candidateRevision"])
+        saved = self.chapter.path / "studio" / "steps.json"
+        records = read_json(saved)
+        legacy_mark = next(row["mark"] for row in ChapterState(self.chapter).nodes("2", old_flow, {}) if row["id"] == "render")
+        self.assertNotEqual(records["2:render"]["mark"], legacy_mark)
+        records["2:render"]["mark"] = legacy_mark
+        write_json(saved, records)
+        self.assertEqual({}, self.background()["stepRuns"])
 
     def test_visual_repair_uses_current_image_and_leaves_flagged_frames_out_of_batch_approval(self):
         self.background()

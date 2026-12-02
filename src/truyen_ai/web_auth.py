@@ -13,6 +13,7 @@ from queue import Empty, Queue
 from urllib.parse import urlparse
 
 from .agents import CodexTimeout
+from .work_control import WorkStopped, check_cancelled
 from .store import StoryError, digest
 
 OPENAI_SIGNIN = {"auth.openai.com", "chatgpt.com", "auth.chatgpt.com"}
@@ -230,7 +231,8 @@ class ChatGPTLogin:
         return selected
 
     def generate_image(self, prompt: str, options: dict, references: list[Path], *,
-                       emit=lambda **kw: None, timeout: int = 180) -> dict:
+                       emit=lambda **kw: None, timeout: int = 180, cancel=None) -> dict:
+        check_cancelled(cancel)
         self._start()
         if not self._request("modelProvider/capabilities/read", {}).get("imageGeneration"):
             raise StoryError("Nhà cung cấp Codex đang kết nối chưa hỗ trợ tạo ảnh tích hợp.")
@@ -246,7 +248,7 @@ class ChatGPTLogin:
                 "Mỗi đường dẫn ứng với tên tệp và vai trò mô tả trong prompt.\n"
                 + "\n".join(str(path) for path in references)
             )
-        turn = self.turn(guide, options, emit=emit, timeout=timeout, images=references, expect_image=True)
+        turn = self.turn(guide, options, emit=emit, timeout=timeout, images=references, expect_image=True, cancel=cancel)
         item = turn.pop("image")
         observed = {source.get("sha256") for source in item.get("inputImages") or []}
         if observed != expected:
@@ -276,7 +278,8 @@ class ChatGPTLogin:
 
     def turn(self, text: str, options: dict, *, thread_id: str = "", schema=None,
              emit=lambda **kw: None, timeout: int = 180, keep: bool = False,
-             images=(), expect_image: bool = False) -> dict:
+             images=(), expect_image: bool = False, cancel=None) -> dict:
+        check_cancelled(cancel)
         self._start()
         config = {"cwd": str(self.scratch), "approvalPolicy": "never", "sandbox": "read-only"}
         if options.get("model"):
@@ -296,7 +299,7 @@ class ChatGPTLogin:
             queue = self.turns[thread_id] = Queue()
         try:
             return self._run_turn(queue, thread_id, text, options, schema, emit, timeout,
-                                  images=images, expect_image=expect_image)
+                                  images=images, expect_image=expect_image, cancel=cancel)
         finally:
             with self.guard:
                 self.turns.pop(thread_id, None)
@@ -306,7 +309,8 @@ class ChatGPTLogin:
                 except StoryError:
                     pass
 
-    def _run_turn(self, queue, thread_id, text, options, schema, emit, timeout, *, images=(), expect_image=False) -> dict:
+    def _run_turn(self, queue, thread_id, text, options, schema, emit, timeout, *,
+                  images=(), expect_image=False, cancel=None) -> dict:
         params = {
             "threadId": thread_id,
             "input": [{"type": "text", "text": text}, *({"type": "localImage", "path": str(path)} for path in images)],
@@ -315,6 +319,7 @@ class ChatGPTLogin:
         }
         if schema is not None:
             params["outputSchema"] = schema
+        check_cancelled(cancel)
         turn = self._request("turn/start", params)["turn"]
         turn_id = turn["id"]
         deadline = time.monotonic() + timeout
@@ -322,21 +327,23 @@ class ChatGPTLogin:
         answer, usage, actual_model = "", {}, options.get("model")
         image_item = None
         while True:
-            try:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Empty
-                message = queue.get(timeout=remaining)
-            except Empty:
-                if interrupted:
-                    raise StoryError("Codex hết thời gian chờ và chưa xác nhận lượt chạy đã dừng.")
-                # Wait for the previous turn to stop before attempting the same work again.
+            remaining = deadline - time.monotonic()
+            cancelled = cancel is not None and cancel.is_set()
+            if not interrupted and (cancelled or remaining <= 0):
                 try:
                     self._request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=3)
                 except StoryError:
                     pass
                 interrupted = True
                 deadline = time.monotonic() + 4
+                continue
+            if remaining <= 0:
+                if cancelled:
+                    raise WorkStopped(message="Studio đã dừng chờ. Codex chưa xác nhận đã hủy lượt chạy.")
+                raise StoryError("Codex hết thời gian chờ và chưa xác nhận lượt chạy đã dừng.")
+            try:
+                message = queue.get(timeout=min(.25, remaining) if cancel is not None else remaining)
+            except Empty:
                 continue
             if not message:
                 raise StoryError("Kết nối Codex bị ngắt trong lúc chạy.")
@@ -358,6 +365,7 @@ class ChatGPTLogin:
                 actual_model = details.get("toModel", actual_model)
                 emit(model=actual_model)
             elif method == "turn/completed" and details["turn"]["id"] == turn_id:
+                check_cancelled(cancel)
                 final = details["turn"]
                 status = final.get("status")
                 if interrupted and status == "interrupted":
