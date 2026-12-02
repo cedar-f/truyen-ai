@@ -10,9 +10,10 @@ flowchart TD
     D --> V["Kiểm định kịch bản"]
     V -->|Cần AI sửa khi chạy toàn flow| X["Sửa và áp dụng lỗi, góp ý"]
     X -->|Có bản sửa| V
-    V -->|Còn góp ý sau lần sửa| Z["Chờ người dùng duyệt"]
+    V -->|Luồng thường còn góp ý sau khi hết lỗi| Z["Chờ người dùng duyệt"]
     X -->|Cần người dùng xem lại| Z
     V -->|Báo cáo sạch| T["Kịch bản đã duyệt"]
+    V -->|Chế độ AI đã hết lỗi, góp ý còn lại dưới ngưỡng| T
     Z -->|Duyệt| T
 
     T --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
@@ -46,6 +47,19 @@ flowchart TD
 - Trong Web Studio, **Chạy toàn flow** áp dụng bản sửa AI rồi kiểm định lại. Studio lặp khi còn lỗi, dừng để bạn xem nếu còn góp ý, hoặc tự duyệt khi báo cáo sạch. Bạn có thể chọn **AI sửa tất cả lỗi** hay **AI sửa tất cả lỗi và góp ý** để sửa và kiểm định một lượt ở bước duyệt.
 - **Run all with AI** chấm lỗi 10/10, chấm góp ý theo mức ảnh hưởng và lặp sửa các mục ở ngưỡng trở lên. Mặc định, khi không còn lỗi và mọi góp ý còn lại dưới 4/10, Studio tự duyệt và đi tiếp qua tạo hình, giọng, dựng và bàn giao. Ngưỡng và timeout mỗi lượt chỉnh được khi khởi chạy.
 - Tạo âm thanh theo từng lượt lời bằng giọng đã chốt cho vai. Dùng lời đã duyệt và thời lượng âm thanh thực để căn hình và phụ đề.
+
+## Đầu ra tại mỗi cổng
+
+| Bước hoặc cổng | Đầu ra cần có | Điểm đối chiếu |
+| --- | --- | --- |
+| Nhập nguồn và đọc hiểu | `source.txt`, `segments.json`, `reading.json` | Đúng chương, đoạn có thứ tự và dữ kiện nối được với đoạn liền kề. |
+| Biên kịch và kiểm định | `script.json`, `review.json` | Đủ đoạn. Kiểm tra ai nói, ai được thấy, thời điểm và mức ảnh hưởng của từng nhận xét. |
+| Duyệt kịch bản | `approved.json` | Khớp bản kịch bản đang dùng để dựng. Với AI tự duyệt, hết lỗi và mọi góp ý thấp hơn ngưỡng đã chọn. |
+| Chuẩn bị, dựng và duyệt hình | `image-jobs.json`, mẫu `ref-…`, nền `nen-…` và khung `s…` trong `assets/` | Vai đúng ngoại trang theo mốc, dấu mốc bối cảnh liền mạch, ảnh đủ độ rõ. Xem riêng cổng mẫu, nền và từng khung. |
+| Giọng đọc | `audio.json` và các tệp `audio/` theo mã lượt `s…-l…` | Mỗi câu có đúng tiếng, giọng theo vai và khớp phiên bản lời đã duyệt. |
+| Dựng và chốt video | MP4/SRT trong `renders/`, bản xem `studio/candidate.json`, bản bàn giao `published.json` | Phát đủ hình, tiếng và phụ đề. Chọn đúng bản bàn giao cho Flow 1. |
+
+Nếu dùng **Run all with AI**, bước thiếu đầu vào thủ công vẫn dừng để xử lý. Sau khi nhập hoặc duyệt xong, tiếp tục lượt chạy từ kết quả đã lưu. [Theo dõi và hủy công việc](docs/web-studio.md#xem-từng-kết-quả-và-dừng-công-việc).
 
 ## Dựng bối cảnh và kiểm tra khung truyện
 

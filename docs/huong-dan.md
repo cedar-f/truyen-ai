@@ -7,6 +7,8 @@
 - Chạy `.\scripts\run.ps1 doctor` để kiểm tra đường dẫn. Codex CLI phải có trên PATH hoặc được truyền qua `--codex`. Đăng nhập bằng `codex login` nếu trạng thái yêu cầu. Khi nhận lại dữ liệu từ người khác, trỏ `--data` vào thư mục chứa SQLite. [Cài đặt và khôi phục](van-hanh.md).
 - Mở app bằng `.\scripts\run.ps1 gui`. Có thể dùng các lệnh bên dưới từ PowerShell.
 
+Web Studio dùng `.\scripts\run.ps1 web --open`. Nút **Run all with AI** và cấu hình ngưỡng ảnh hưởng theo dự án nằm trong Flow 2 của Web Studio. Các lệnh dưới đây dành cho vận hành từng phần hoặc xử lý lại trên cùng dữ liệu. [Các chế độ chạy của Web Studio](web-studio.md#chạy-và-duyệt).
+
 ## Chạy theo CLI
 
 Có thể gọi [script cả bộ](../scripts/flow-01-ca-bo.ps1) để nhập mục lục và tiếp tục chương đang chờ, hoặc [script từng chương](../scripts/flow-02-tung-chuong.ps1) để chọn một chương cụ thể. Hai flow lưu tiến độ theo cùng hồ sơ với app. [Bàn giao giữa hai flow](../flow-01-ca-bo.md) · [Các bước chạy Flow 2](../flow-02-tung-chuong.md).
@@ -23,11 +25,22 @@ Ví dụ dùng mã bộ `hac-am-tay-du`, chương 1. Hai lệnh nhập dành cho
 .\scripts\run.ps1 jobs hac-am-tay-du 1
 ```
 
-`draft` đã gọi kiểm định. Dùng `review` sau khi chỉnh `script.json`, hoặc để xem lại kết quả theo lựa chọn model của lệnh. Thứ tự của `sections` theo `segments.json`. Hai bản ghi kịch bản và kiểm định phải khớp khi duyệt. Lỗi nghiêm trọng cần sửa, kiểm định lại hoặc xác nhận rõ bằng `approve --accept-errors`. Ghi chú mức `warning` hỗ trợ quyết định biên tập.
+`draft` đã gọi kiểm định. Dùng `review` sau khi chỉnh `script.json` hoặc khi cần làm mới báo cáo. Thứ tự của `sections` theo `segments.json`. Hai bản ghi kịch bản và kiểm định phải khớp khi duyệt. Lỗi cần sửa, kiểm định lại hoặc xác nhận rõ bằng `approve --accept-errors`. `review.json` lưu điểm `impact` cho từng mục, lỗi 10 và góp ý 0–9. Đọc báo cáo trong Studio để mở đúng đoạn và cảnh.
 
 Mỗi cảnh mới có trường `narrative_mode`. Dùng `hien-tai` cho thời điểm neo của chương, `hoi-tuong` cho chuyện đã xảy ra được kể lại và `suy-nghi` cho hình dung hoặc suy luận. Lệnh CLI `render` có thể gắn nhãn ở góc trên trái. Studio và hai script Flow mặc định ẩn nhãn. Dùng `timeline` để quản lý ngoại trang, đạo cụ và địa điểm theo mốc.
 
-Các tùy chọn toàn cục đứng trước tên lệnh. Ví dụ `--effort high`, `--timeout 240` hoặc `--data C:\Data\truyen-thu`. Tham số độ dài và số cảnh của `draft` được lưu khi phân đoạn lần đầu. Sau khi tạo kịch bản, bản JSON đã lưu là bản dùng để chỉnh và duyệt.
+Các tùy chọn toàn cục đứng trước tên lệnh. Ví dụ `--effort high`, `--timeout 3600` hoặc `--data C:\Data\truyen-thu`. `--timeout` nhận giây. Lượt Codex trong CLI mặc định 180 giây khi chưa truyền giá trị. Trên Web Studio mặc định 60 phút mỗi lượt và có thể lưu timeout theo dự án. Tham số độ dài và số cảnh của `draft` được lưu khi phân đoạn lần đầu. Sau khi tạo kịch bản, bản JSON đã lưu là bản dùng để chỉnh và duyệt.
+
+| Việc cần làm | Lệnh đọc hoặc kiểm tra |
+| --- | --- |
+| Kiểm tra Python, đường dẫn dữ liệu, Codex và FFmpeg | `doctor` |
+| Xem danh mục và chương | `list` |
+| Xem công việc còn lại của một chương | `status <mã-bộ> <chương>` |
+| Xem chương đầu tiên còn việc để xuất | `next <mã-bộ>` |
+| Xem mã ảnh và trạng thái | `jobs <mã-bộ> <chương>` hoặc thêm `--job <mã-ảnh>` |
+| Đối chiếu mã lời và trạng thái âm thanh | `lines <mã-bộ> <chương>` |
+
+Khi chạy vào bản sao để thử, dùng cùng `--data` trước mỗi lệnh. Với hai script flow, tham số tương ứng là `-Data`. [Thử trên dữ liệu riêng](nghiem-thu.md#kiểm-thử-bản-cài-trong-thư-mục-riêng).
 
 ## Xuất prompt và nhập ảnh
 
@@ -80,7 +93,7 @@ $boTepVbee = .\scripts\run.ps1 export-vbee hac-am-tay-du 1
 .\scripts\run.ps1 render hac-am-tay-du 1 --hide-scene-labels
 ```
 
-Lệnh in đường dẫn tới MP4 vừa xuất. Để chỉ ẩn nhãn **Suy nghĩ**, dùng `--hide-thought-labels`.
+Lệnh in đường dẫn tới MP4 và SRT. Để chỉ ẩn nhãn **Suy nghĩ**, dùng `--hide-thought-labels`. Thêm `--layout plain` để trình bày một ảnh mỗi cảnh. Mặc định `--layout comic` ghép nhóm khung liên tục thành trang. Bộ kết xuất hiện hành tắt bong bóng thoại và giữ track phụ đề.
 
 Để thử prompt riêng cho cảnh linh hải, chạy `.\scripts\run.ps1 export-job hac-am-tay-du 1 s017` và dùng `prompt.txt` cùng ảnh tham chiếu trong thư mục được in ra. Sau khi tạo ảnh, nhập và duyệt lại khung `s017`. [Xuất prompt và nhập ảnh](#xuất-prompt-và-nhập-ảnh).
 
@@ -95,6 +108,7 @@ Lệnh in đường dẫn tới MP4 vừa xuất. Để chỉ ẩn nhãn **Suy n
 - TTS giữ các tệp đã nhập khi khớp lời đọc. Dùng `tts --voice C:\Data\model.onnx` khi cần một model Piper cụ thể.
 - Lời đọc có loại **Lời kể**, **Thoại** hoặc **Lời bình**. Mỗi lượt có nhịp cảm xúc và khoảng nghỉ. Phụ đề đánh dấu những lượt là lời bình.
 - MP4 mặc định 1280 × 720 ở 24 fps, có track phụ đề tiếng Việt và tệp SRT. Thêm `--resolution 1080p` khi gọi `render` để xuất 1920 × 1080. `published.json` ghi đường dẫn và thông tin bàn giao.
+- CLI `render` ghi bản bàn giao ngay khi xuất xong. Khi muốn giữ một bản để xem trước và duyệt sau, dùng **Dựng video** trong Web Studio. [Các loại phiên bản khi bàn giao](ban-giao.md#những-phiên-bản-cần-phân-biệt).
 
 ## Xử lý lỗi
 

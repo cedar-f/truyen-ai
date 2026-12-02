@@ -35,7 +35,7 @@ Hạn mức tài khoản và đếm token là hai số đo riêng. Hạn mức �
 | Nguồn và kịch bản | `POST /api/source`, `/api/script`, `/api/script-preview`, `/api/script-repairs`, `/api/script-repairs-apply`, `/api/script-approve-manual`, `/api/confirm`. Chọn revision theo đúng loại dữ liệu. |
 | Công việc ảnh | `POST /api/image-reference`, `/api/image-prompt`, `/api/image-generate`, `/api/image-audit`, `/api/image-upscale`, `/api/image-approve`, `/api/image-run-all`, `/api/image-approve-all`, `/api/scene-group`. Batch cần bản đồ `revisions` từ mã công việc đến `imageRevision` của tất cả mục đủ điều kiện. |
 | Nhập, xuất và audio | `POST /api/upload?story=…&chapter=…&kind=…&id=…&name=…&origin=…&revision=…`, `/api/bundle`, `/api/voice`, `/api/audition`. `/api/bundle` nhận mã ảnh hoặc `vbee`. |
-| Video | `POST /api/confirm` cho cổng duyệt bản dựng. `GET /api/video-trash`, `POST /api/video-trash`, `/api/video-restore` cho thư viện. Mỗi mục video nhận số chương và mã bản xuất. |
+| Video | `POST /api/confirm` cho cổng duyệt bản dựng. `GET /api/video-trash`, `POST /api/video-trash`, `/api/video-restore` cho thư viện. `videos` là danh sách khóa dạng `<chương>:<mã-bản-xuất>`. |
 | Tài khoản và chat | `GET /api/account`, `GET /api/models`, `POST /api/login`, `/api/chat`, `/api/chat-create`, `/api/chat-delete`. Với chat, giữ `chatId` của cuộc trò chuyện được chọn. |
 
 ### Gửi lần chạy và lấy tiến độ

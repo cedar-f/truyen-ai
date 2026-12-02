@@ -86,6 +86,8 @@ Video dùng giọng Ngọc Huyền của VieNeu đã lưu, khổ 1280 × 720 và
 
 ## Ghi kết quả cho người nhận
 
+Lần rà soát ngày 02/12/2026 trên Windows với Python 3.12.16 chạy đạt 50 bài `unittest`. Đã thử `doctor`, danh mục trống, nhập chương mẫu, sao lưu và khôi phục trên thư mục riêng. SQLite có hash SHA-256 khớp trước khi mở lại và `quick_check` trả `ok`. Hai MP4 đối chiếu giải mã được cả ba track, SRT có 92 và 108 lượt lời. Luồng chạy cả chương với AI trong bộ kiểm thử dùng nhà cung cấp giả lập. Thử phiên đăng nhập và model thật theo môi trường máy nhận khi nghiệm thu sử dụng.
+
 | Mục | Kết quả cần ghi |
 | --- | --- |
 | Mã nguồn và môi trường | Mã commit, ngày chạy, bản Python từ `doctor`, đường dẫn dữ liệu thử |

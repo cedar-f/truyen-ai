@@ -2,7 +2,7 @@
 
 Bản dựng kể Chương 1 *Hắc Ám Tây Du* từ điểm nhìn của Ngộ Không sau khi được phong Đấu Chiến Thắng Phật. Lời kịch bản diễn ý, thêm lời bình về những lựa chọn và điều Ngộ Không tự nhận đã trải qua. [Văn bản dùng trong app](../examples/hac-am-tay-du/chuong-01.txt) · [Chương 1 trên Việt Nam Thư Quán](https://vnthuquan.org/TacPham/hac-am-tay-du-23530/).
 
-Tài liệu này ghi lại kết quả lần chạy thử. Git có văn bản, kịch bản mẫu, một số ảnh, giọng nghe thử và prompt. Video, bản kiểm định và bộ tệp đã xuất nằm trong thư mục dữ liệu của lần chạy. Có thể dùng đầu vào trong `examples/` để tạo một chương thử mới theo quy trình hiện hành. [Flow 2](../flow-02-tung-chuong.md).
+Tài liệu này ghi lại lần chạy thử 18 cảnh với nhãn lớp kể. Git có văn bản, kịch bản mẫu, một số ảnh, giọng nghe thử và prompt. Video, bản kiểm định và bộ tệp đã xuất nằm trong thư mục dữ liệu của lần chạy. Có thể dùng đầu vào trong `examples/` để tạo một chương thử mới theo quy trình hiện hành. Hai bản xuất Chương 1 và Chương 2 sau này tắt bong bóng và có mốc nghiệm thu riêng. [Flow 2](../flow-02-tung-chuong.md) · [Hai bản xuất đối chiếu](nghiem-thu.md#hai-bản-xuất-đối-chiếu).
 
 ## Bản dựng 18 cảnh
 

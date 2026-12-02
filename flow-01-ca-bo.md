@@ -17,7 +17,9 @@ flowchart TD
 
 ## Chạy Flow 1
 
-Mở PowerShell tại `C:\Data\truyen-ai`. Với bộ đã có trong app, chạy một lượt bằng [flow-01-ca-bo.ps1](scripts/flow-01-ca-bo.ps1).
+Trong Web Studio, chọn bộ rồi mở **Flow 1 · Cả bộ**. **Hồ sơ bộ truyện** hiển thị mẫu và bối cảnh đã duyệt. Node **Dựng và duyệt chương** gọi Flow 2 cho chương đang chọn. **Chương kế tiếp** xét danh sách theo số chương và chọn chương đầu tiên có việc chưa hoàn tất trong flow. Nếu muốn tự duyệt và bàn giao một chương theo ngưỡng ảnh hưởng, mở chương đó ở **Flow 2 → Run all with AI**. [Các cách chạy trong Web Studio](docs/web-studio.md#chạy-và-duyệt).
+
+Mở PowerShell tại thư mục repo để tiếp tục qua CLI. Với bộ đã có trong app, chạy một lượt bằng [flow-01-ca-bo.ps1](scripts/flow-01-ca-bo.ps1).
 
 ```powershell
 .\scripts\flow-01-ca-bo.ps1 -Story hac-am-tay-du -LocalPrompts
@@ -29,7 +31,7 @@ Dùng `-Manifest` để tạo bộ hoặc nhập nhiều chương từ tệp TXT
 .\scripts\flow-01-ca-bo.ps1 -Story hac-am-tay-du -Manifest .\examples\hac-am-tay-du\muc-luc.json -LocalPrompts
 ```
 
-Flow 1 gọi Flow 2 một chương mỗi lần. Nếu còn việc chờ, lần chạy sau chọn lại chương đó. Sau khi xem bản vừa xuất, chạy lại Flow 1 để đi tiếp. Mỗi lần đổi `-Story`, app lấy văn bản, tiến độ và hồ sơ theo mã bộ được chọn.
+Flow 1 PowerShell dùng `next` dựa trên trạng thái xuất của chương và gọi Flow 2 một chương mỗi lần. Nếu còn việc chờ, lần chạy sau chọn lại chương đó. Sau khi xem bản vừa xuất, chạy lại Flow 1 để đi tiếp. Mỗi lần đổi `-Story`, app lấy văn bản, tiến độ và hồ sơ theo mã bộ được chọn. Dùng `-Data` khi làm việc trên bản sao hoặc thư mục dữ liệu ngoài repo.
 
 ## Hồ sơ chuẩn của mỗi bộ
 
@@ -47,3 +49,10 @@ Flow 1 gọi Flow 2 một chương mỗi lần. Nếu còn việc chờ, lần c
 | **Flow 2 → Flow 1** | Tranh, giọng, phụ đề, video, diễn biến mới, các tuyến còn mở, trạng thái nhân vật và phiên bản bối cảnh đã dùng. |
 
 Ảnh bối cảnh được lưu vào thư viện ngay khi duyệt trong Flow 2. Chương sau chọn ảnh đã duyệt ở bước **Chuẩn bị tạo hình**. Chương đã dựng vẫn tham chiếu đến phiên bản đã dùng. Sau khi xuất và duyệt video, `published.json` lưu dữ kiện nối mạch, trạng thái theo `timeline` và phiên bản bối cảnh.
+
+### Trước khi chạy chương sau
+
+1. Mở bản **Đã duyệt** của chương trước và xác nhận đúng lời, ảnh và tiếng. Nếu bản video muốn dùng còn ở trạng thái **Bản xem**, chốt nó ở **Duyệt bản dựng** hoặc chạy đến hết bước tự duyệt video.
+2. Đối chiếu `handoff` trong `published.json` với các tình tiết vừa tiết lộ, tuyến còn mở và trạng thái cuối của vai. Studio lấy bản đã bàn giao gần nhất trước chương mới, rồi lấy thêm các bản cũ có nhân vật phù hợp với đoạn.
+3. Kiểm tra mẫu nhận diện, mốc thời gian, ngoại trang, đạo cụ và biến thể bối cảnh ở hai đầu chương. Nếu vai có danh xưng khác nhau trong lời kể, giữ một tên chuẩn trong danh sách vai lên hình để ảnh tham chiếu được truy đúng.
+4. Ghi số chương sẽ chạy tiếp, bước đang chờ và các tệp cần nhập nếu giao cho người khác. [Hồ sơ lần bàn giao](docs/ban-giao.md#hồ-sơ-của-một-lần-bàn-giao).
