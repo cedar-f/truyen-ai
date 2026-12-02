@@ -49,6 +49,7 @@ CHOICES = {
     "voiceMode": {"local", "manual"},
     "sceneLabels": {"hide", "show"},
     "resolution": {"720p", "1080p"},
+    "comicLayout": {"comic", "plain"},
 }
 
 
@@ -81,6 +82,8 @@ def step_inputs(node: dict) -> dict:
         inputs[key] = node["settings"].get(key, fallback)
     if action == "render" and node["settings"].get("resolution") == "1080p":
         inputs["resolution"] = "1080p"
+    if action == "render" and node["settings"].get("comicLayout") == "plain":
+        inputs["comicLayout"] = "plain"
     return inputs
 
 

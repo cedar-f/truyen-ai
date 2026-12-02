@@ -16,6 +16,7 @@ def array(items):
 
 TEXT = {"type": "string"}
 NUMBER = {"type": "integer"}
+SCRIPT_IMPACT_LIMIT = 4
 LINE_KINDS = {"ke": "Lời kể", "thoai": "Thoại", "binh": "Lời bình"}
 NARRATIVE_MODES = {"hien-tai": "Hiện tại", "hoi-tuong": "Hồi tưởng", "suy-nghi": "Suy nghĩ"}
 EMOTIONS = {
@@ -50,7 +51,8 @@ CONTRACTS = {
     ),
     "write": obj(scenes=array(SCENE)),
     "review": obj(
-        issues=array(obj(scene=NUMBER, severity={"type": "string", "enum": ["error", "warning"]}, message=TEXT)),
+        issues=array(obj(scene=NUMBER, severity={"type": "string", "enum": ["error", "warning"]}, message=TEXT,
+                         impact={"type": "integer", "minimum": 0, "maximum": 10})),
         events=array(TEXT),
         open_threads=array(TEXT),
         revealed=array(TEXT),
@@ -63,6 +65,18 @@ CONTRACTS = {
         openings=array(obj(shot=TEXT, variant=TEXT, layout=TEXT, staging=TEXT)),
     ),
 }
+
+
+def issue_impact(issue: dict) -> int | None:
+    if issue["severity"] == "error":
+        return 10
+    score = issue.get("impact")
+    return min(score, 9) if type(score) is int and 0 <= score <= 10 else None
+
+
+def needs_script_repair(issue: dict, limit: int = SCRIPT_IMPACT_LIMIT) -> bool:
+    score = issue_impact(issue)
+    return score is None or score >= limit
 
 
 def validate(value, schema, label: str) -> None:

@@ -96,6 +96,7 @@ def parser() -> argparse.ArgumentParser:
     sub["render"].add_argument("--hide-scene-labels", action="store_true",
                                help="Ẩn cả ba nhãn Hiện tại, Hồi tưởng và Suy nghĩ trên hình")
     sub["render"].add_argument("--resolution", choices=tuple(VIDEO_SIZES), default="720p", help="Khổ video")
+    sub["render"].add_argument("--layout", choices=("comic", "plain"), default="comic", help="Bố cục video")
     return root
 
 
@@ -204,7 +205,7 @@ def main(argv=None) -> int:
             print(f"Đã tạo {synthesize(run, args.voice)} lượt lời.")
         elif name == "render":
             result = render(run, hide_thought_labels=args.hide_thought_labels, hide_scene_labels=args.hide_scene_labels,
-                            resolution=args.resolution)
+                            resolution=args.resolution, layout=args.layout)
             print(json_text({**result, "video": str(store.asset(result["video"])),
                              "subtitles": str(store.asset(result["subtitles"]))}))
         elif name == "status":

@@ -18,7 +18,9 @@ Tùy chọn `-VieNeu` thêm giọng Ngọc Huyền và Quỳnh Anh chạy trên 
 
 ## Web Studio
 
-Mở `http://127.0.0.1:8765/` trên máy chạy app. Studio hiển thị hai flow, cho phép chạy toàn luồng hoặc từng bước, chỉnh kịch bản, prompt và xem các phiên bản MP4. Dùng nút **ChatGPT** để kết nối Codex. [Hướng dẫn Web Studio](docs/web-studio.md).
+Mở `http://127.0.0.1:8765/` trên máy chạy app. Studio hiển thị hai flow, cho phép chạy toàn luồng hoặc từng bước, chỉnh kịch bản, prompt và xem các phiên bản MP4. Dùng nút **ChatGPT** để kết nối Codex.
+
+Trong **Flow 2 → Run all with AI**, Studio tự sửa và kiểm định lại kịch bản, kiểm tra hình, dựng và bàn giao khi đủ đầu vào. Hộp chạy lưu timeout và ngưỡng ảnh hưởng theo dự án. Mặc định là 60 phút mỗi lượt, lỗi 10/10 và mọi góp ý còn lại phải dưới 4/10. Bố cục xuất mặc định ghép các khung cùng cảnh thành trang và hiện tắt bong bóng thoại. [Hướng dẫn Web Studio](docs/web-studio.md#chạy-và-duyệt).
 
 ## Chạy bằng PowerShell
 
@@ -39,7 +41,7 @@ Lệnh đầu chọn chương cần tiếp tục theo bộ. Lệnh sau mở đú
 
 ## Bản thử Hắc Ám Tây Du
 
-[Bản dựng lại Chương 1](docs/thu-nghiem-chuong-01.md) có 18 cảnh với nhãn **Hiện tại**, **Hồi tưởng** và **Suy nghĩ**, dùng giọng **Ngọc Huyền của VieNeu**. Nghe cùng một câu với [Ngọc Huyền](examples/hac-am-tay-du/voice-previews/vieneu-ngoc-huyen.wav) và [Quỳnh Anh](examples/hac-am-tay-du/voice-previews/vieneu-quynh-anh.wav).
+Bản thử 18 cảnh lưu một cách dàn dựng các lớp **Hiện tại**, **Hồi tưởng** và **Suy nghĩ**. Tài liệu nghiệm thu ghi riêng hai bản xuất sau này của Chương 1 và Chương 2. Nghe cùng một câu bằng hai giọng VieNeu. [Bản thử 18 cảnh](docs/thu-nghiem-chuong-01.md) · [Nghiệm thu video](docs/nghiem-thu.md#hai-bản-xuất-đối-chiếu) · [Ngọc Huyền](examples/hac-am-tay-du/voice-previews/vieneu-ngoc-huyen.wav) · [Quỳnh Anh](examples/hac-am-tay-du/voice-previews/vieneu-quynh-anh.wav).
 
 ## Dự án và tài liệu
 
@@ -49,8 +51,11 @@ Lệnh đầu chọn chương cần tiếp tục theo bộ. Lệnh sau mở đú
 | [flow-02-tung-chuong.md](flow-02-tung-chuong.md) | Trình tự sản xuất một chương |
 | [docs/ban-giao.md](docs/ban-giao.md) | Hạng mục bàn giao và kiểm tra khi nhận |
 | [docs/van-hanh.md](docs/van-hanh.md) | Cài đặt, Git bundle, sao lưu, khôi phục và chẩn đoán |
+| [docs/web-studio.md](docs/web-studio.md) | Chạy chương, cấu hình AI, nhập liệu, duyệt và thư viện |
 | [docs/huong-dan.md](docs/huong-dan.md) | Lệnh CLI, ảnh, giọng và xuất video |
 | [docs/kien-truc.md](docs/kien-truc.md) | Agent, giao diện, schema, lưu trữ và hướng dẫn sửa mã |
+| [docs/tich-hop.md](docs/tich-hop.md) | API cục bộ, job, dữ liệu theo phiên bản và cách nối nhà cung cấp |
+| [docs/nghiem-thu.md](docs/nghiem-thu.md) | Tiêu chí, lệnh tái hiện, kết quả kiểm thử và đối chiếu video |
 | [docs/thu-nghiem-chuong-01.md](docs/thu-nghiem-chuong-01.md) | Đầu vào, ảnh mẫu và kết quả chạy Chương 1 |
 | `src/truyen_ai/` | Mã app, CLI, điều phối, dữ liệu và xử lý media |
 | `.agents/skills/` | Bốn skill theo vai của Codex |
@@ -65,4 +70,4 @@ Lệnh đầu chọn chương cần tiếp tục theo bộ. Lệnh sau mở đú
 .\.runtime\venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Bộ kiểm thử dùng dữ liệu mẫu trong thư mục tạm. Chạy Codex thật và xuất chương thử được ghi riêng trong tài liệu thử nghiệm.
+Bộ kiểm thử dùng dữ liệu mẫu trong thư mục tạm và giả lập nhà cung cấp AI. [Quy trình nghiệm thu](docs/nghiem-thu.md).

@@ -35,8 +35,11 @@ class ChapterState:
         self.script_hash = digest(json_text(self.script)) if self.script else ""
         self.review = load(run.path / "review.json", {})
         self.approval = load(run.path / "approved.json", {})
-        self.review_ok = bool(self.script_hash and self.review.get("script_hash") == self.script_hash)
+        self.review_ok = bool(self.script_hash and self.review.get("script_hash") == self.script_hash
+                              and [part.get("segment_id") for part in self.review.get("sections", [])]
+                              == [part["segment_id"] for part in self.script["sections"]])
         self.review_revision = digest(json_text(self.review)) if self.review_ok else ""
+        self.review_issues = [issue for part in self.review["sections"] for issue in part["issues"]] if self.review_ok else []
         matches = self.script_hash and self.approval.get("script_hash") == self.script_hash
         self.manual_approval = bool(matches and self.approval.get("approval_method") == "manual")
         self.script_ok = self.manual_approval or bool(
@@ -86,7 +89,8 @@ class ChapterState:
         if not current:
             return False
         labels, _ = render_scene_labels(self.plan, hide_scene_labels=config.get("sceneLabels") != "show")
-        output_id = render_output_id(current["plan_hash"], current["audio_hash"], labels, config.get("resolution", "720p"))
+        output_id = render_output_id(current["plan_hash"], current["audio_hash"], labels,
+                                     config.get("resolution", "720p"), config.get("comicLayout", "comic"))
         return Path(current["video"]).parent.name == output_id
 
     def image_jobs(self) -> list[dict]:

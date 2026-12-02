@@ -100,7 +100,7 @@ Sao lưu dữ liệu khi đổi commit có thay đổi cách lưu hoặc duyệt
 | Studio mở nhưng thiếu bộ truyện | Xem `doctor` và `list` với cùng `--data`. Kiểm tra vị trí `project.sqlite3` và mở Thùng rác. |
 | Studio báo cổng đã được dùng | Mở địa chỉ của Studio đang chạy hoặc dùng `web --port 8766 --open`. |
 | Nút ChatGPT báo chưa kết nối | Xem `doctor`, kiểm tra đường dẫn đến `codex.exe`, mở lại **Kiểm tra kết nối** sau khi đăng nhập. Nếu model trong cấu hình đã hết khả dụng, chọn lại model ở dự án hoặc bước. |
-| Một bước AI treo hoặc có lỗi | Mở **Nhật ký** của đúng bước. Studio đợi tối đa 20 phút mỗi lượt **Kiểm định** theo đoạn và thử lại một lần khi Codex xác nhận lượt timeout đã dừng. Để đặt giới hạn chung theo giây cho mọi bước khi khởi chạy, đặt `--timeout` trước lệnh `web`. Xem thời điểm đặt lại hạn mức nếu lỗi báo giới hạn. |
+| Một bước AI treo hoặc có lỗi | Mở **Nhật ký** của đúng bước. Studio chờ mặc định 60 phút mỗi lượt AI và thử lại một lần khi Codex xác nhận lượt timeout đã dừng. Chỉnh thời gian theo dự án ở **Run all with AI**. Dùng `--timeout` trước `web` để đặt giới hạn theo giây cho máy chủ trước khi dự án có cấu hình riêng. Xem thời điểm đặt lại hạn mức nếu lỗi báo giới hạn. |
 | Khung đang chờ mẫu hoặc bối cảnh | Duyệt mẫu nhân vật và bối cảnh liên quan. Với biến thể chờ ảnh gốc, duyệt ảnh gốc trước rồi chạy tạo phần còn lại. |
 | Kịch bản hoặc ảnh báo đã đổi | Nạp lại bước và duyệt bản đang mở. Sửa nguồn có thể mở lại đọc hiểu. Sửa kịch bản cần duyệt phiên bản mới. Thay ảnh chuẩn hoặc prompt có thể mở lại những khung đang dùng đầu vào đó. |
 | Video thiếu giọng hoặc ảnh | Xem lượt lời trong **Giọng đọc** và khung trong **Duyệt khung truyện**. Kiểm tra tệp đã nhập khớp kịch bản hiện tại và duyệt lại ảnh nếu đầu vào đã đổi. |

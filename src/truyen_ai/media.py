@@ -12,6 +12,7 @@ from pathlib import Path
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from . import comic
 from .contracts import EMOTIONS, NARRATIVE_MODES
 from .store import StoryError, digest, json_text, read_json, write_json
 from .voices import (
@@ -249,10 +250,7 @@ def timestamp(samples: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
-def labeled_frame(source: Path, mode: str, destination: Path, size=(WIDTH, HEIGHT)) -> Path:
-    with Image.open(source) as original:
-        image = ImageOps.pad(ImageOps.exif_transpose(original).convert("RGB"), size,
-                             Image.Resampling.LANCZOS, color="#101820")
+def draw_scene_label(image: Image.Image, mode: str) -> None:
     try:
         font = ImageFont.truetype("arialbd.ttf", 27)
     except OSError:
@@ -266,6 +264,13 @@ def labeled_frame(source: Path, mode: str, destination: Path, size=(WIDTH, HEIGH
     box = (34, 25, 78 + round(pen.textlength(label, font=font)), 73)
     pen.rounded_rectangle(box, radius=10, fill="#101820", outline=accent, width=2)
     pen.text((55, 49), label, font=font, anchor="lm", fill="#FFF8EA")
+
+
+def labeled_frame(source: Path, mode: str, destination: Path, size=(WIDTH, HEIGHT)) -> Path:
+    with Image.open(source) as original:
+        image = ImageOps.pad(ImageOps.exif_transpose(original).convert("RGB"), size,
+                             Image.Resampling.LANCZOS, color="#101820")
+    draw_scene_label(image, mode)
     image.save(destination)
     return destination
 
@@ -279,14 +284,16 @@ def render_scene_labels(plan: dict, *, hide_thought_labels=False, hide_scene_lab
     return ("v3" if modes else "v2"), modes
 
 
-def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: str) -> str:
+def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: str, layout: str = "comic") -> str:
     width, height = VIDEO_SIZES[resolution]
+    if layout == "comic":
+        labels = f"{labels}:{comic.COMIC_VERSION}"
     return digest(f"{labels}:{width}:{height}:{FPS}:{plan_hash}:{audio_hash}")[:16]
 
 
 def render(
     run: ChapterRun, log=print, *, hide_thought_labels: bool = False, hide_scene_labels: bool = False,
-    publish: bool = True, resolution: str = "720p", cancel=None, progress=None,
+    publish: bool = True, resolution: str = "720p", layout: str = "comic", cancel=None, progress=None,
 ) -> dict:
     width, height = VIDEO_SIZES[resolution]
     with run.store.lock(run.story_id):
@@ -305,7 +312,7 @@ def render(
         labels, visible_modes = render_scene_labels(
             plan, hide_thought_labels=hide_thought_labels, hide_scene_labels=hide_scene_labels,
         )
-        output_id = render_output_id(plan_hash, audio_hash, labels, resolution)
+        output_id = render_output_id(plan_hash, audio_hash, labels, resolution, layout)
         if f"{run.number}:{output_id}" in hidden_videos(run.store, run.story_id):
             raise StoryError("Bản video này đang ở Thùng rác. Khôi phục để dùng lại.")
         renders = run.path / "renders"
@@ -320,6 +327,14 @@ def render(
                 position = 0
                 per_frame = RATE // FPS
                 frame = base / "frame.png"
+                pages = {}
+                sources = {}
+                if layout == "comic":
+                    for page in comic.page_groups(plan):
+                        for scene in page:
+                            key = scene["scene_id"]
+                            pages[key] = page
+                            sources[key] = run.store.asset(run.job(plan, key)["file"])
                 with wave.open(str(base / "voice.wav"), "wb") as whole:
                     whole.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
                     for index, scene in enumerate(plan["scenes"], 1):
@@ -329,9 +344,11 @@ def render(
                             progress("render", shot["id"], index - 1, len(plan["scenes"]))
                         log(f"Đang ráp · {shot['id']} · {scene['title']}")
                         start = position
+                        turns = []
                         for line in scene["lines"]:
                             samples = pcm(sounds[line["id"]])
                             end = position + len(samples) // 2
+                            turns.append((position - start, end - start, line))
                             label = " ".join(line["text"].split())
                             if line.get("kind") == "binh":
                                 label = "Lời bình · " + label
@@ -347,15 +364,25 @@ def render(
                         position += tail
                         clip = f"scene-{index:03d}.mp4"
                         clips.append(f"file '{clip}'")
-                        scaling = (
-                            f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101820,setsar=1"
-                        )
-                        source = run.store.asset(shot["file"])
                         mode = scene.get("narrative_mode")
-                        if mode in visible_modes:
-                            source = labeled_frame(source, mode, frame, (width, height))
-                        ffmpeg("-loop", "1", "-framerate", str(FPS), "-i", source,
+                        if layout == "comic":
+                            caption = (lambda image: draw_scene_label(image, mode)) if mode in visible_modes else None
+                            manifest = comic.frame_manifest(
+                                base / f"frames-{index:03d}", pages[shot["id"]], scene, sources, (width, height),
+                                turns, frames, per_frame, FPS, caption=caption, cancel=cancel,
+                            )
+                            visual = ("-f", "concat", "-safe", "0", "-i", manifest)
+                            scaling = f"fps={FPS},setsar=1"
+                        else:
+                            source = run.store.asset(shot["file"])
+                            if mode in visible_modes:
+                                source = labeled_frame(source, mode, frame, (width, height))
+                            visual = ("-loop", "1", "-framerate", str(FPS), "-i", source)
+                            scaling = (
+                                f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101820,setsar=1"
+                            )
+                        ffmpeg(*visual,
                                "-frames:v", str(frames), "-vf", scaling, "-an", "-pix_fmt", "yuv420p",
                                "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", clip, cwd=base, cancel=cancel)
                         if progress:
@@ -365,7 +392,8 @@ def render(
                 ffmpeg("-f", "concat", "-safe", "1", "-i", "list.txt", "-i", "voice.wav", "-i", "chuong.srt",
                        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "copy",
                        "-c:a", "aac", "-b:a", "128k", "-c:s", "mov_text", "-metadata:s:s:0", "language=vie",
-                       "-disposition:s:0", "default", "-movflags", "+faststart", "chuong.mp4", cwd=base, cancel=cancel)
+                       "-disposition:s:0", "0" if layout == "comic" else "default",
+                       "-movflags", "+faststart", "chuong.mp4", cwd=base, cancel=cancel)
                 target.mkdir(parents=True, exist_ok=True)
                 os.replace(base / "chuong.mp4", video)
                 os.replace(base / "chuong.srt", subtitles)
@@ -373,7 +401,7 @@ def render(
         result = {
             "video": run.store.relative(video), "subtitles": run.store.relative(subtitles),
             "plan_hash": plan_hash, "audio_hash": audio_hash,
-            "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(plan),
+            "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(plan), "layout": layout,
         }
         if publish:
             write_json(run.path / "published.json", result)

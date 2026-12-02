@@ -27,7 +27,7 @@ flowchart TD
     K --> P{"Kiểm tra độ nét và liên kết"}
     P -->|Cần xem lại| Q["Hiện vấn đề và prompt sửa trong Studio"]
     Q -->|Áp dụng prompt sửa| K
-    P -->|Duyệt ảnh| L["Ráp hình theo thời lượng giọng và thêm phụ đề"]
+    P -->|Duyệt ảnh| L["Ghép trang truyện theo lượt giọng và xuất phụ đề"]
     Q -->|Duyệt sau khi tự xem| L
     E --> L
     L --> M{"Bản dựng đạt?"}
@@ -44,6 +44,7 @@ flowchart TD
 - Ghi rõ cảnh thuộc hiện tại, hồi tưởng hay suy nghĩ. Dùng địa điểm neo và lời chuyển mỗi khi nhân vật rời hoặc quay về hiện tại.
 - Tách lời kể, thoại nhân vật và lời bình. Lời bình bám sự kiện của cảnh, làm rõ động cơ hoặc hệ quả trong phạm vi người xem đã biết. Ghi nhịp đọc và khoảng nghỉ theo lượt.
 - Trong Web Studio, **Chạy toàn flow** áp dụng bản sửa AI rồi kiểm định lại. Studio lặp khi còn lỗi, dừng để bạn xem nếu còn góp ý, hoặc tự duyệt khi báo cáo sạch. Bạn có thể chọn **AI sửa tất cả lỗi** hay **AI sửa tất cả lỗi và góp ý** để sửa và kiểm định một lượt ở bước duyệt.
+- **Run all with AI** chấm lỗi 10/10, chấm góp ý theo mức ảnh hưởng và lặp sửa các mục ở ngưỡng trở lên. Mặc định, khi không còn lỗi và mọi góp ý còn lại dưới 4/10, Studio tự duyệt và đi tiếp qua tạo hình, giọng, dựng và bàn giao. Ngưỡng và timeout mỗi lượt chỉnh được khi khởi chạy.
 - Tạo âm thanh theo từng lượt lời bằng giọng đã chốt cho vai. Dùng lời đã duyệt và thời lượng âm thanh thực để căn hình và phụ đề.
 
 ## Dựng bối cảnh và kiểm tra khung truyện
@@ -53,6 +54,8 @@ flowchart TD
 3. **Dựng bối cảnh.** Mở từng cụm để xem bố trí đầu cảnh, hướng nhìn, ánh sáng và biến thể. Studio dùng lại ảnh chuẩn đã duyệt. Với địa điểm mới, tạo hoặc nhập ảnh rồi duyệt để lưu vào **Hồ sơ bộ truyện**. Bạn có thể đổi biến thể hoặc tách cụm từ khung được chọn.
 4. **Duyệt khung truyện.** Mỗi khung gửi ảnh bối cảnh và mẫu của các vai lên hình. Studio dùng thêm khung liền trước cùng cụm nếu ảnh còn phù hợp. Mở **Chi tiết cần giữ và thay đổi** để xem phần bố cục kế thừa và biểu cảm, hành động, góc máy riêng. **Chạy tất cả** xử lý các khung sẵn sàng theo thứ tự.
 5. **Xem cảnh báo.** Studio so các khung liền nhau, kiểm tra kích thước theo khổ video và dùng Codex xem nền, nhận diện, biểu cảm và độ rõ. Mở khung bị đánh dấu để sửa prompt đề xuất rồi bấm **Áp dụng và tạo lại**. **Duyệt tất cả** dành cho các ảnh chờ duyệt chưa có cảnh báo. Bạn có thể duyệt riêng sau khi tự xem một khung được đánh dấu.
+
+Trong các nhịp kể của cùng một vai, prompt luân phiên cỡ cảnh và góc máy, giữ địa hình, ánh sáng và ngoại trang. Khi ráp video, Studio ghép tối đa ba khung liền nhau có cùng bối cảnh và lớp kể. Bản xuất hiện tại tắt bong bóng thoại, dùng giọng đọc và phụ đề để truyền tải lời. Thay đổi bố cục chỉ cần dựng lại từ ảnh và giọng đã có.
 
 Khi tạo lại mẫu nhân vật, các khung tiếp tục dùng mẫu đã duyệt trong lúc ảnh mới chờ xét. Duyệt mẫu khác sẽ đánh dấu **Cần tạo lại** cho các khung của chương có nhân vật đó. Khung khác giữ trạng thái duyệt. Giọng đọc lấy kịch bản đã duyệt làm đầu vào và được dùng lại khi ghép bản video mới. Bối cảnh và giọng có thể xử lý độc lập theo flow mặc định.
 
@@ -92,7 +95,7 @@ $boTepVbee = .\scripts\run.ps1 export-vbee hac-am-tay-du 1
 .\scripts\flow-02-tung-chuong.ps1 -Story hac-am-tay-du -Chapter 1 -LocalPrompts -Audio Manual
 ```
 
-Khi ảnh và tiếng đã đủ, script xuất MP4 với các nhãn lớp kể được ẩn, kèm SRT và `published.json`. Studio đặt khổ video ở **Dựng video → Cấu hình bước → Khổ video**. Dùng `render --resolution 1080p` với các tham số bộ và chương khi chạy lệnh rời. Với chương cũ, bấm **Chuẩn bị lại hình chương** trong Studio hoặc chạy `prepare <mã-bộ> <chương> --rebuild` để áp dụng bước dựng bối cảnh. [Hướng dẫn Web Studio](docs/web-studio.md).
+Khi ảnh và tiếng đã đủ, script xuất MP4 theo bố cục trang truyện với các nhãn lớp kể được ẩn, kèm SRT và `published.json`. Trong Studio, chỉnh **Khổ video** và **Bố cục video** ở **Dựng video → Cấu hình bước**. Dùng `render --resolution 1080p` để chọn Full HD hoặc `render --layout plain` để chọn một khung mỗi cảnh khi chạy lệnh rời. Với chương cũ, bấm **Chuẩn bị lại hình chương** trong Studio hoặc chạy `prepare <mã-bộ> <chương> --rebuild` để áp dụng bước dựng bối cảnh. [Hướng dẫn Web Studio](docs/web-studio.md).
 
 ## Các prompt trong dự án
 

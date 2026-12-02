@@ -8,9 +8,9 @@ import zipfile
 from pathlib import Path
 
 from . import image_review, scene_art
-from .agents import DEFAULT_TIMEOUT, retry_timeout
-from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES
-from .media import VIDEO_SIZES, export_vbee, import_audio, preview, render, synthesize
+from .agents import retry_timeout
+from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
+from .media import VIDEO_SIZES, export_vbee, ffmpeg, import_audio, preview, render, synthesize
 from .store import StoryError, digest, json_text, write_bytes, write_json
 from .studio_chats import ChapterChats
 from .studio_flow import ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_GATES, load_flow, save_flow, settings, step_inputs, text, writer_key
@@ -24,8 +24,9 @@ from .web_auth import ChatGPTLogin
 from .work_control import WorkStopped
 from .workflow import ChapterRun
 
-REVIEW_TIMEOUT = 20 * 60
+AI_TIMEOUT_MINUTES = 60
 REPAIR_STALL_ROUNDS = 2
+IMAGE_KIND_BY_GATE = {action: kind for kind, action in IMAGE_GATES.items()}
 
 
 def model_choices(*layers) -> dict:
@@ -40,8 +41,7 @@ def model_choices(*layers) -> dict:
 class Studio:
     def __init__(self, store, config, provider=None):
         self.store = store
-        self.timeout = DEFAULT_TIMEOUT if config.timeout is None else config.timeout
-        self.review_timeout = REVIEW_TIMEOUT if config.timeout is None else config.timeout
+        self.timeout = AI_TIMEOUT_MINUTES * 60 if config.timeout is None else config.timeout
         self.jobs = StudioJobs()
         self.provider = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
 
@@ -51,6 +51,16 @@ class Studio:
 
     def get_defaults(self, story: str) -> dict:
         return load(self.store.story_dir(story) / "studio" / "settings.json", {})
+
+    def automation(self, story: str) -> dict:
+        return {"timeoutMinutes": AI_TIMEOUT_MINUTES, "impactLimit": SCRIPT_IMPACT_LIMIT,
+                **load(self.store.story_dir(story) / "studio" / "automation.json", {})}
+
+    def _ai_timeout(self, run, job) -> int:
+        if "timeoutMinutes" in job.data.get("automation", {}):
+            return job.data["automation"]["timeoutMinutes"] * 60
+        saved = load(self.store.story_dir(run.story_id) / "studio" / "automation.json", {})
+        return saved["timeoutMinutes"] * 60 if "timeoutMinutes" in saved else self.timeout
 
     def _flows(self, story: str) -> dict:
         folder = self.store.story_dir(story)
@@ -121,7 +131,7 @@ class Studio:
             chat_job = self.jobs.latest(story, "chat", chapter, chat_id=selected_id) if selected else None
         return {
             "story": run.story, "chapter": run.chapter, "flows": flows,
-            "steps": {"1": overall, "2": rows}, "defaults": defaults,
+            "steps": {"1": overall, "2": rows}, "defaults": defaults, "automation": self.automation(story),
             "source": source, "sourceRevision": revision,
             "script": snapshot.script, "scriptRevision": snapshot.script_hash, "review": snapshot.review,
             "batchPreviews": batch_previews(run, revision, snapshot.script_hash),
@@ -129,6 +139,7 @@ class Studio:
             "appliedRepairs": self._applied_repairs(run, snapshot),
             "approved": snapshot.script_ok, "manualApproval": snapshot.manual_approval,
             "automaticApproval": bool(snapshot.script_ok and snapshot.approval.get("approval_method") == "automatic"),
+            "approvalImpactLimit": snapshot.approval.get("approval_impact_limit") if snapshot.script_ok else None,
             "canApproveManually": bool(snapshot.script and not snapshot.script_ok and
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
@@ -281,7 +292,7 @@ class Studio:
                 "checked": checked, "issueNotes": saved.get("issueNotes", {}),
                 "pending": pending, "automatic": automatic, "complete": not pending}
 
-    def _repair_state(self, run, revision):
+    def _repair_state(self, run, revision, *, allow_approved=False):
         state = ChapterState(run)
         if not revision or state.review_revision != revision:
             raise StoryError("Báo cáo kiểm định vừa thay đổi. Mở lại bản hiện tại trước khi sửa.")
@@ -289,7 +300,7 @@ class Studio:
         defaults = self.get_defaults(run.story_id)
         rows = state.nodes("2", flows["2"], defaults)
         approval = next((row for row in rows if row["action"] == "approve-script"), None)
-        if not approval or approval["status"] != "waiting":
+        if not approval or (approval["status"] != "waiting" and not (allow_approved and approval["status"] == "done")):
             raise StoryError("Chương cần ở bước chờ duyệt kịch bản.")
         targets = repair_targets(state.script, state.review)
         if not targets:
@@ -342,7 +353,7 @@ class Studio:
             )
 
     def _generate_script_repairs(self, run, state, job, options, pending, path, repairs, *,
-                                 guidance="", draft=None, issue_number=None, focused=False):
+                                 guidance="", draft=None, issue_number=None, focused=False, allow_approved=False):
         script, revision = state.script, state.review_revision
         parts, segments = script["sections"], run.segments()
         groups = {}
@@ -359,7 +370,7 @@ class Studio:
             if not group:
                 continue
             job.checkpoint()
-            self._repair_state(run, revision)
+            self._repair_state(run, revision, allow_approved=allow_approved)
             payload = {
                 **run.segment_payload(segments, i),
                 "scenes": part["scenes"],
@@ -376,11 +387,11 @@ class Studio:
             location = f"Đoạn {segment} · Cảnh {group[0]['scene']:02d}" if focused else f"Đoạn {segment}"
             job.log(f"Đang sửa · {location}")
             proposals, explanations, pointers = suggest_repairs(
-                job, self.provider, options, self.timeout, location, payload, part["scenes"], group,
+                job, self.provider, options, self._ai_timeout(run, job), location, payload, part["scenes"], group,
             )
             with self.jobs.lock, self.store.lock(run.story_id):
                 job.checkpoint()
-                self._repair_state(run, revision)
+                self._repair_state(run, revision, allow_approved=allow_approved)
                 if proposals:
                     fixes = [{"id": tag, "revised": item["revised"]} for tag, item in proposals.items()]
                     run.validate_script(revised_script(script, group, fixes))
@@ -457,9 +468,10 @@ class Studio:
         from_chat = body.get("surface") == "chat"
         resume_id = text(body.get("resumeJob", ""), 40, "Lượt chạy")
         auto_repair = body.get("autoRepair", False)
+        auto_all = body.get("autoAll", False)
         repair_mode = text(body.get("repairMode", ""), 12, "Phạm vi sửa")
         review_revision = text(body.get("reviewRevision", ""), 64, "Báo cáo kiểm định")
-        if not isinstance(auto_repair, bool) or repair_mode not in {"", "errors", "all"}:
+        if type(auto_repair) is not bool or type(auto_all) is not bool or repair_mode not in {"", "errors", "all"}:
             raise StoryError("Chọn phạm vi sửa kịch bản hợp lệ.")
         already_applied = {}
 
@@ -469,18 +481,22 @@ class Studio:
                 "scope": scope, "step": target, "instruction": instruction, "settings": requested,
                 "surface": "chat" if from_chat else "", "chatId": chat_id,
                 "autoRepair": auto_repair, "repairMode": repair_mode, "reviewRevision": review_revision,
+                "autoAll": auto_all, "automation": automation,
             })
+            job.update(autoAll=auto_all, automation=automation)
             if already_applied:
                 job.update(scriptRepairApplied=already_applied)
             self._execute(run, job, scope, target, instruction, requested,
-                          auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision)
+                          auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
+                          auto_all=auto_all)
 
         with self.jobs.while_idle(story, include_images=True):
             run = self._start_chapter(story, number, scope, target, body.get("next", False))
             source_revision = digest(run.source())
             if resume_id:
                 previous = self.jobs.latest(story, "flow", run.number) or load(run.path / "studio" / "flow-status.json", {})
-                if (previous.get("id") != resume_id or previous.get("state") not in {"paused", "cancelled", "error"}
+                allowed_states = {"paused", "cancelled", "error"} | ({"waiting"} if previous.get("autoAll") else set())
+                if (previous.get("id") != resume_id or previous.get("state") not in allowed_states
                         or previous.get("sourceRevision") != source_revision):
                     raise StoryError("Lượt chạy đã đổi. Nạp lại trước khi tiếp tục.")
                 config = load(run.path / "studio" / "runs" / f"{previous['id']}.json")
@@ -491,6 +507,7 @@ class Studio:
                 )
                 from_chat = config.get("surface") == "chat"
                 auto_repair, repair_mode = config.get("autoRepair", False), config.get("repairMode", "")
+                auto_all = config.get("autoAll", False)
                 review_revision = config.get("reviewRevision", "")
                 saved_apply = previous.get("scriptRepairApplied", {})
                 if saved_apply and saved_apply["after"] == ChapterState(run).script_hash:
@@ -509,7 +526,7 @@ class Studio:
                         item["severity"] == "error" for row in targets for item in row["issues"]
                     ):
                         raise StoryError("Báo cáo hiện tại chỉ còn góp ý.")
-            if repair_mode or (auto_repair and not target):
+            if repair_mode or ((auto_repair or auto_all) and not target):
                 active = self.jobs.latest(story, "repair", run.number)
                 if active and active["ended"] is None:
                     raise StoryError("Chờ lượt đề xuất sửa đang chạy hoặc hủy lượt đó trước khi sửa hàng loạt.")
@@ -517,6 +534,21 @@ class Studio:
             chat_id = text(selected_chat, 32, "Cuộc chat") if from_chat else ""
             if chat_id:
                 ChapterChats(run.path / "studio").read(chat_id)
+            automation = {}
+            if auto_all:
+                if target or repair_mode:
+                    raise StoryError("Chạy với AI áp dụng cho cả chương.")
+                choices = config.get("automation", {}) if resume_id else body
+                defaults_for_ai = self.automation(story)
+                minutes = choices.get("timeoutMinutes", defaults_for_ai["timeoutMinutes"])
+                limit = choices.get("impactLimit", defaults_for_ai["impactLimit"])
+                if type(minutes) is not int or not 1 <= minutes <= 1440:
+                    raise StoryError("Timeout mỗi lượt AI cần là số nguyên từ 1 đến 1440 phút.")
+                if type(limit) is not int or not 0 <= limit <= 10:
+                    raise StoryError("Ngưỡng ảnh hưởng cần là số nguyên từ 0 đến 10.")
+                automation = {"timeoutMinutes": minutes, "impactLimit": limit}
+                if not resume_id:
+                    write_json(self.store.story_dir(story) / "studio" / "automation.json", automation)
             return self.jobs.start(
                 story, run.number, "flow", perform, scope=scope, step=target,
                 summary=run.path / "studio" / "flow-status.json",
@@ -531,8 +563,9 @@ class Studio:
         return snapshot.nodes(scope, flows[scope], defaults, chapter_done=chapter_done)
 
     def _execute(self, run, job, scope, target, instruction, requested, *,
-                 auto_repair=False, repair_mode="", review_revision="") -> bool:
+                 auto_repair=False, repair_mode="", review_revision="", auto_all=False) -> bool:
         attempted = set()
+        impact_limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT) if auto_all else None
         while True:
             job.checkpoint()
             with self.jobs.lock:
@@ -547,18 +580,30 @@ class Studio:
                 if step is None:
                     raise StoryError("Bước không còn trong phiên bản flow.")
             else:
-                step = next((row for row in rows if row["status"] in {"ready", "waiting"}), None)
+                revisit = set()
+                if auto_all and scope == "2":
+                    issues = snapshot.review_issues
+                    if not snapshot.review_ok or any(issue_impact(issue) is None for issue in issues):
+                        revisit.add("review")
+                    if any(needs_script_repair(issue, impact_limit) for issue in issues):
+                        revisit.add("approve-script")
+                step = next((row for row in rows if row["status"] in {"ready", "waiting"}
+                             or (row["status"] == "done" and row["action"] in revisit)), None)
                 if step is None:
                     step = next((row for row in rows if row["status"] != "done"), None)
                     if step is None:
                         return True
             tag, action = step["id"], step["action"]
-            if action in GATES and step["status"] == "done":
+            if action in GATES and step["status"] == "done" and not (auto_all and action == "approve-script"):
                 return True
-            if action == "approve-script" and (repair_mode or (auto_repair and not target)):
+            if action == "approve-script" and (repair_mode or ((auto_repair or auto_all) and not target)):
+                attempt = (tag, snapshot.review_revision)
+                if attempt in attempted:
+                    raise StoryError("Duyệt kịch bản chưa tạo ra báo cáo hợp lệ.")
+                attempted.add(attempt)
                 if not self._repair_script_gate(run, job, tag, instruction, requested,
                                                 mode=repair_mode or "all", automatic=not target,
-                                                expected_review_revision=review_revision):
+                                                expected_review_revision=review_revision, impact_limit=impact_limit):
                     return False
                 if target:
                     return True
@@ -568,23 +613,31 @@ class Studio:
             try:
                 if step["status"] == "blocked":
                     raise StoryError(step["message"])
-                if action in GATES or step["status"] == "waiting":
-                    self._finish_step(run, job, scope, tag, "waiting", step["message"])
-                    job.update(state="waiting", message=step["message"])
-                    return False
                 attempt = (tag, step["mark"])
                 if attempt in attempted:
                     raise StoryError("Bước chưa có đầu ra hợp lệ sau khi chạy.")
                 attempted.add(attempt)
-                if action == "chapter":
-                    if not self._execute(run, job, "2", "", instruction, requested, auto_repair=auto_repair and not target):
+                result, wait_message = None, ""
+                if auto_all and action in IMAGE_KIND_BY_GATE:
+                    wait_message = self._auto_image_gate(run, snapshot, step, defaults, flows[scope], job, requested)
+                elif auto_all and action == "approve-video":
+                    self._approve_render(run, snapshot, snapshot.candidate_revision, job=job)
+                elif action in GATES or step["status"] == "waiting":
+                    wait_message = step["message"]
+                elif action == "chapter":
+                    if not self._execute(run, job, "2", "", instruction, requested,
+                                         auto_repair=auto_repair and not target, auto_all=auto_all):
                         stopped = self.jobs.get(job.id)
                         self._finish_step(run, job, scope, tag, stopped["state"], stopped["message"])
                         return False
                     job.update(step=tag, scope=scope, model=None)
-                    result = None
                 else:
                     result = self._step(run, snapshot, step, defaults, rows, job, instruction, requested)
+                if wait_message:
+                    job.log(wait_message)
+                    self._finish_step(run, job, scope, tag, "waiting", wait_message)
+                    job.update(state="waiting", message=wait_message)
+                    return False
                 report = self._finish_step(run, job, scope, tag, "done")
                 self.record(run, scope, step, job.id, usage=report["usage"], result=result,
                             model=report["models"][-1] if report["models"] else None)
@@ -599,16 +652,17 @@ class Studio:
             if target:
                 return True
 
-    def _batch_script_fixes(self, run, state, job, review_step, defaults, requested, mode, guidance):
-        targets = repair_targets(state.script, state.review, errors_only=mode == "errors")
+    def _batch_script_fixes(self, run, state, job, review_step, defaults, requested, mode, guidance, *, impact_limit):
+        targets = repair_targets(state.script, state.review, errors_only=mode == "errors", impact_limit=impact_limit)
         choices = model_choices(defaults, review_step["settings"], requested)
         options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
-        key = digest(json_text([REPAIR_PROMPT, REPAIR_SCHEMA, mode, options, guidance]))[:16]
+        key = digest(json_text([REPAIR_PROMPT, REPAIR_SCHEMA, mode, options, guidance, impact_limit]))[:16]
         path = self._repair_file(state).with_name(f"{state.review_revision}-batch-{key}.json")
         repairs = self._repair_results(load(path, {}), targets)
         pending = [target for target in targets if target["id"] in repairs["pending"]]
         if pending:
-            self._generate_script_repairs(run, state, job, options, pending, path, repairs, guidance=guidance)
+            self._generate_script_repairs(run, state, job, options, pending, path, repairs, guidance=guidance,
+                                          allow_approved=impact_limit is not None)
         else:
             job.log("Dùng lại các bản sửa đã xử lý ở lượt trước.")
         fixes = [{"id": target["id"], "revised": repairs["suggestions"][target["id"]]["revised"]}
@@ -616,9 +670,10 @@ class Studio:
         return fixes, path
 
     def _repair_script_gate(self, run, job, tag, instruction, requested, *,
-                            mode, automatic, expected_review_revision="") -> bool:
+                            mode, automatic, expected_review_revision="", impact_limit=None) -> bool:
         applied = job.data.get("scriptRepairApplied", {})
         seen_scripts = {applied.get("before"), applied.get("after")}
+        seen_feedback = {}
         best_errors, stalled = None, 0
         while True:
             job.checkpoint()
@@ -642,24 +697,36 @@ class Studio:
                     raise StoryError("Báo cáo kiểm định vừa thay đổi. Mở lại bản hiện tại trước khi sửa.")
                 if step["status"] == "blocked":
                     raise StoryError(step["message"])
-                if step["status"] == "done":
+                issues = state.review_issues
+                blocking = issues if impact_limit is None else [issue for issue in issues if needs_script_repair(issue, impact_limit)]
+                if step["status"] == "done" and (impact_limit is None or not blocking):
                     self._finish_step(run, job, "2", tag, "done", "Kịch bản đã được duyệt.")
                     return True
                 job.update(repairReviewRevision=state.review_revision)
-                issues = [item for part in state.review["sections"] for item in part["issues"]]
                 errors = sum(item["severity"] == "error" for item in issues)
                 warnings = len(issues) - errors
                 summary = f"Kết quả kiểm định · {errors} lỗi · {warnings} góp ý."
+                if impact_limit is not None:
+                    summary += f" Còn {len(blocking)} mục cần xử lý để đạt ngưỡng dưới {impact_limit}/10."
                 job.log(summary)
-                if automatic and not issues:
+                if automatic and not blocking:
                     job.checkpoint()
-                    run.approve(expected_review_revision=state.review_revision, require_clean=True)
-                    message = "Kiểm định sạch. Studio đã tự duyệt kịch bản."
+                    run.approve(expected_review_revision=state.review_revision, require_clean=impact_limit is None,
+                                impact_limit=impact_limit)
+                    message = (f"Đã tự duyệt. Còn {warnings} góp ý dưới {impact_limit}/10."
+                               if warnings else "Kiểm định sạch. Studio đã tự duyệt kịch bản.")
                     job.log(message)
                     self._finish_step(run, job, "2", tag, "done", message)
                     job.result_saved()
                     return True
-                if errors:
+                if impact_limit is not None:
+                    feedback = tuple(sorted((part["segment_id"], issue["scene"], issue_impact(issue) or 0,
+                                             " ".join(issue["message"].casefold().split()))
+                                            for part in state.review["sections"] for issue in part["issues"]
+                                            if needs_script_repair(issue, impact_limit)))
+                    stalled = seen_feedback.get(feedback, 0)
+                    seen_feedback[feedback] = stalled + 1
+                elif errors:
                     if best_errors is None or errors < best_errors:
                         best_errors, stalled = errors, 0
                     else:
@@ -667,17 +734,19 @@ class Studio:
 
                 if (applied and not automatic) or not issues:
                     message = summary + " Xem bản sửa trước khi duyệt."
-                elif applied and not errors:
+                elif applied and not errors and impact_limit is None:
                     message = f"Đã hết lỗi. Còn {warnings} góp ý để bạn xem trước khi duyệt."
                 elif stalled >= REPAIR_STALL_ROUNDS:
-                    message = summary + f" Số lỗi không giảm sau {REPAIR_STALL_ROUNDS} vòng. Mở báo cáo để xem."
+                    label = "Các nhận xét cùng mức ảnh hưởng vẫn lặp lại" if impact_limit is not None else "Số lỗi không giảm"
+                    message = summary + f" {label} sau {REPAIR_STALL_ROUNDS} vòng. Mở báo cáo để xem."
                 elif not review or review["status"] == "blocked":
                     message = "Hoàn tất các bước trước Kiểm định để Studio có thể kiểm tra bản sửa."
                 else:
                     mode_label = "lỗi" if mode == "errors" else "lỗi và góp ý"
                     job.log(f"AI đang sửa {mode_label} theo báo cáo hiện tại.")
                     guidance = "\n".join(filter(None, (step.get("prompt"), instruction)))
-                    fixes, stage = self._batch_script_fixes(run, state, job, review, defaults, requested, mode, guidance)
+                    fixes, stage = self._batch_script_fixes(run, state, job, review, defaults, requested, mode, guidance,
+                                                           impact_limit=impact_limit)
                     if not fixes:
                         message = summary + " AI chưa đưa ra bản sửa cho các nhận xét còn lại."
                     else:
@@ -691,7 +760,7 @@ class Studio:
                             scenes = list(dict.fromkeys([*applied.get("scenes", []), *(fix["id"] for fix in fixes)]))
                             with self.jobs.lock, self.store.lock(run.story_id):
                                 job.checkpoint()
-                                self._repair_state(run, state.review_revision)
+                                self._repair_state(run, state.review_revision, allow_approved=impact_limit is not None)
                                 self._save_script(run, value, state.script_hash, repair_ids=scenes, repair_before=before)
                                 applied = {"before": before, "after": revision, "scenes": scenes}
                                 job.update(scriptRepairApplied=applied)
@@ -752,10 +821,9 @@ class Studio:
             choices = model_choices(defaults, conf, requested)
             resolved = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
             job.configure_model(resolved)
-            timeout = self.review_timeout if action == "review" else self.timeout
             run.runner = StudioAgent(
                 self.store.project, run.path / "studio" / "cache", self.provider, resolved,
-                guidance, job, timeout,
+                guidance, job, self._ai_timeout(run, job),
             )
         if action in PREVIEW_STEPS:
             batch = BatchPreview(run, action, state.script_hash, job)
@@ -774,7 +842,8 @@ class Studio:
                 synthesize(run, log=job.log, cancel=job.cancel, progress=job.progress)
         elif action == "render":
             output = render(run, log=job.log, hide_scene_labels=conf.get("sceneLabels") != "show", publish=False,
-                            resolution=conf.get("resolution", "720p"), cancel=job.cancel, progress=job.progress)
+                            resolution=conf.get("resolution", "720p"), layout=conf.get("comicLayout", "comic"),
+                            cancel=job.cancel, progress=job.progress)
             with self.store.lock(run.story_id):
                 write_json(state.folder / "candidate.json", output)
         elif action == "ai":
@@ -784,7 +853,7 @@ class Studio:
             ]
             context = self._context(run, state, step, inputs)
             value = job.codex_turn(self.provider, context + "\n\nYêu cầu\n" + guidance, resolved,
-                                   timeout=self.timeout)
+                                   timeout=self._ai_timeout(run, job))
             return value["text"]
         elif action == "handoff":
             job.log("Bản bàn giao nằm trong published.json.")
@@ -835,18 +904,33 @@ class Studio:
                 if count:
                     message = f"Đã duyệt kịch bản và chấp nhận {count} lỗi kiểm định."
         elif action == "approve-video" and not state.published_ok:
-            with self.store.lock(run.story_id):
-                current = ChapterState(run)
-                if not current.draft_ok:
-                    raise StoryError("Bản xem đã cũ. Dựng lại video để duyệt.")
-                if revision and revision != current.candidate_revision:
-                    raise StoryError("Bản xem vừa thay đổi. Nạp lại và xem video trước khi duyệt.")
-                write_json(run.path / "published.json", current.draft)
+            self._approve_render(run, state, revision)
         elif action == "manual":
             self.record(run, scope, step, "manual-" + str(time.time_ns()))
         self._save_step_run(run, scope, tag, {
             "state": "done", "mark": step["mark"], "ended": time.time(), "message": message,
         })
+
+    def _approve_render(self, run, state, revision, *, job=None):
+        if not state.draft_ok:
+            raise StoryError("Bản xem đã cũ. Dựng lại video để duyệt.")
+        if job is not None:
+            job.log("Kiểm tra hình, tiếng và phụ đề của MP4 trước khi bàn giao.")
+            if not self.store.asset(state.draft["subtitles"]).is_file():
+                raise StoryError("Thiếu tệp SRT của bản dựng. Xuất lại trước khi bàn giao.")
+            ffmpeg("-xerror", "-i", self.store.asset(state.draft["video"]), "-map", "0:v:0", "-map", "0:a:0",
+                   "-map", "0:s:0", "-c:s", "copy", "-f", "null", "-", cancel=job.cancel)
+        with self.store.lock(run.story_id):
+            if job is not None:
+                job.checkpoint()
+            current = ChapterState(run)
+            if not current.draft_ok:
+                raise StoryError("Bản xem đã cũ. Dựng lại video để duyệt.")
+            if revision and revision != current.candidate_revision:
+                raise StoryError("Bản xem vừa thay đổi. Nạp lại và xem video trước khi duyệt.")
+            write_json(run.path / "published.json", current.draft)
+        if job is not None:
+            job.log("Bản dựng đạt kiểm tra kỹ thuật và đã ghi bàn giao.")
 
     def _context(self, run, state, step=None, inputs=None) -> str:
         source = run.source()
@@ -901,7 +985,7 @@ class Studio:
             context = self._context(run, state, step)
             turn = job.codex_turn(
                 self.provider, context + "\n\nTin nhắn\n" + prompt, resolved,
-                thread_id=chat["thread"], keep=True, totals=chat.get("totals"), timeout=self.timeout,
+                thread_id=chat["thread"], keep=True, totals=chat.get("totals"), timeout=self._ai_timeout(run, job),
             )
             job.checkpoint()
             messages = chats.save(chat_id, chat, prompt, turn, job.snapshot_usage())
@@ -984,7 +1068,7 @@ class Studio:
         return self.jobs.start(run.story_id, run.number, "image", record_image_step, step=node["id"],
                                source_revision=digest(run.source()), image_batch=batch, image_id=tag)
 
-    def _generate_image(self, run, job, tag, request, references, options, target, *, repair="") -> str:
+    def _generate_image(self, run, job, tag, request, references, options, target, *, repair="", audit=True) -> str:
         job.log(f"Đang tạo ảnh bằng Codex · {tag}")
         prompt = request["prompt"]
         if repair:
@@ -992,7 +1076,7 @@ class Studio:
         def generate():
             job.checkpoint()
             return self.provider.generate_image(prompt, options, list(dict.fromkeys(references)),
-                                                emit=job.stream(), timeout=self.timeout, cancel=job.cancel)
+                                                emit=job.stream(), timeout=self._ai_timeout(run, job), cancel=job.cancel)
 
         result = retry_timeout(generate, job.log, f"Tạo ảnh {tag}")
         job.checkpoint()
@@ -1000,20 +1084,85 @@ class Studio:
         with tempfile.TemporaryDirectory(prefix="truyen-ai-image-") as folder:
             source = Path(folder) / "generated-image"
             source.write_bytes(result["image"])
-            with self.jobs.while_idle(run.story_id):
+            with self.jobs.lock:
+                if job.data["kind"] != "flow":
+                    self.jobs.ensure_idle(run.story_id)
+                job.checkpoint()
                 current = self.chapter(run.story_id, run.number)
                 self._require_image_plan(ChapterState(current))
                 output = current.import_image(tag, source, "codex-imagegen", expected_revision=request["revision"])
         job.result_saved()
-        self._audit_image(current, job, tag, options, target)
+        if audit:
+            self._audit_image(current, job, tag, options, target)
         return media_url(self.store.relative(output))
 
     def _audit_image(self, run, job, tag, options, target):
         plan = run.plan()
         item = run.job(plan, tag)
         if item.get("group"):
-            return image_review.inspect(run, plan, item, self.provider, job, options, self.timeout, target)
+            return image_review.inspect(run, plan, item, self.provider, job, options, self._ai_timeout(run, job), target)
         return {}
+
+    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested):
+        plan = self._require_image_plan(state)
+        kind = IMAGE_KIND_BY_GATE[step["action"]]
+        missing_refs = set(run.missing_references(plan))
+        tags = [item["id"] for item in run.image_jobs(plan) if item["kind"] == kind
+                and (kind != "reference" or item["id"] in missing_refs)
+                and run.job_status(plan, item) != "Đã duyệt"]
+        if not tags:
+            return step["message"]
+        if self.provider.status()["state"] != "connected":
+            return "Cần kết nối ChatGPT để tự tạo và kiểm tra ảnh ở bước này."
+        choices = model_choices(defaults, step["settings"], requested)
+        options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+        job.configure_model(options)
+        target = self._video_size(flow)
+        for index, tag in enumerate(tags):
+            job.checkpoint()
+            job.progress("image", tag, index, len(tags))
+            plan = run.plan()
+            item = run.job(plan, tag)
+            status = run.job_status(plan, item)
+            if status in {"Chờ mẫu", "Chờ bối cảnh"}:
+                return f"{tag} đang {status.lower()}. Duyệt đầu vào rồi chạy tiếp."
+            if status in {"Chờ ảnh", "Cần tạo lại"}:
+                revision = run.image_request(plan, item)["revision"]
+                request, references = self._image_inputs(run, plan, item, revision)
+                self._generate_image(run, job, tag, request, references, options, target, audit=False)
+            for attempt in range(2):
+                plan = run.plan()
+                item = run.job(plan, tag)
+                quality = image_review.summary(run, plan, item, target)
+                if not quality or not quality["checked"]:
+                    report = image_review.inspect(run, plan, item, self.provider, job, options,
+                                                  self._ai_timeout(run, job), target)
+                    if report.get("error"):
+                        return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
+                    quality = image_review.summary(run, plan, item, target)
+                revision = run.image_request(plan, item)["revision"]
+                if not quality["issues"]:
+                    job.checkpoint()
+                    run.approve_image(tag, expected_revision=revision)
+                    job.log(f"Đã kiểm tra và duyệt ảnh · {tag}")
+                    job.progress("image", "", index + 1, len(tags), saved=True)
+                    break
+                if attempt:
+                    return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
+                source = run.store.asset(item["file"])
+                if quality["canUpscale"]:
+                    with tempfile.TemporaryDirectory(prefix="truyen-ai-upscale-") as folder:
+                        output = Path(folder) / "upscaled.png"
+                        image_review.upscale(source, output, target)
+                        job.checkpoint()
+                        run.import_image(tag, output, "upscaled", expected_revision=revision)
+                else:
+                    request, references = self._image_inputs(run, plan, item, revision)
+                    request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
+                    self._generate_image(run, job, tag, request, [source, *references], options, target,
+                                         repair=quality["prompt"], audit=False)
+                job.result_saved()
+        return ""
 
     def start_image(self, run, tag: str, revision: str, *, repair="") -> dict:
         with self.jobs.while_idle(run.story_id, include_images=True):

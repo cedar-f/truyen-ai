@@ -10,6 +10,7 @@ from pathlib import Path
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 from PIL import Image
@@ -775,9 +776,11 @@ class StudioTests(unittest.TestCase):
                 review_calls.append(segment)
                 report = json.loads(result["text"])
                 if segment == "d001" and line != "Tôi đợi thuyền bên bến.":
-                    report["issues"].append({"scene": 1, "severity": "error", "message": "Cần làm rõ điều đang đợi."})
+                    report["issues"].append({"scene": 1, "severity": "error", "impact": 10,
+                                             "message": "Cần làm rõ điều đang đợi."})
                 if segment == "d001" or line == "Tôi đợi ở đây.":
-                    report["issues"].append({"scene": 1, "severity": "warning", "message": "Cân nhắc nhịp đọc."})
+                    report["issues"].append({"scene": 1, "severity": "warning", "impact": 2,
+                                             "message": "Cân nhắc nhịp đọc."})
                 result["text"] = json.dumps(report)
             return result
 
@@ -817,9 +820,9 @@ class StudioTests(unittest.TestCase):
                 line = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])["scenes"][0]["lines"][0]
                 report = json.loads(result["text"])
                 if line["speaker"] != "Người kể":
-                    report["issues"].append({"scene": 1, "severity": "error", "message": "Đổi người kể."})
+                    report["issues"].append({"scene": 1, "severity": "error", "impact": 10, "message": "Đổi người kể."})
                 if line["pause_ms"] < 500:
-                    report["issues"].append({"scene": 1, "severity": "warning", "message": "Thêm khoảng nghỉ."})
+                    report["issues"].append({"scene": 1, "severity": "warning", "impact": 2, "message": "Thêm khoảng nghỉ."})
                 result["text"] = json.dumps(report)
             return result
 
@@ -864,7 +867,7 @@ class StudioTests(unittest.TestCase):
             result = original(prompt, options, schema=schema, **kwargs)
             if schema == CONTRACTS["review"]:
                 report = json.loads(result["text"])
-                report["issues"] = [{"scene": 1, "severity": "error", "message": "Xem lại lời thoại."}]
+                report["issues"] = [{"scene": 1, "severity": "error", "impact": 10, "message": "Xem lại lời thoại."}]
                 result["text"] = json.dumps(report)
             return result
 
@@ -873,6 +876,121 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(("waiting", "approve-script"), (job["state"], job["step"]))
         self.assertIn("Số lỗi không giảm sau 2 vòng", job["message"])
         self.assertEqual(["d001", "d001"], rounds)
+        self.assertFalse(self.view()["approved"])
+
+    def test_run_all_with_ai_repairs_to_strict_threshold_and_hands_off_the_chapter(self):
+        self.assertEqual({"timeoutMinutes": 60, "impactLimit": 4}, self.view()["automation"])
+        self.configure("art", settings={"artMode": "local"})
+        self.provider.status = lambda: {"state": "connected"}
+        original = self.provider.turn
+        repair_turns, deadlines, image_requests = [], [], []
+
+        def turn(prompt, options, *, schema, **kwargs):
+            deadlines.append(kwargs["timeout"])
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                repair_turns.append([item["impact"] for item in body["issues"]])
+                shot = body["scenes"][0]
+                line = shot["lines"][0]
+                if line["text"] == "Tôi đợi ở đây.":
+                    line["text"] = "Tôi đợi ở bến."
+                else:
+                    line["pause_ms"] += 25
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Sửa theo báo cáo.", "revised": shot,
+                                                       "locations": []}]})}
+            result = original(prompt, options, schema=schema, **kwargs)
+            value = json.loads(result["text"])
+            if schema == CONTRACTS["write"]:
+                value["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "", "props": ""}]
+            if schema == CONTRACTS["review"]:
+                line = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])["scenes"][0]["lines"][0]
+                value["issues"] = [{"scene": 1, "severity": "warning", "impact": 3, "message": "Nhịp kể hơi chậm."}]
+                if line["text"] == "Tôi đợi ở đây.":
+                    value["issues"].append({"scene": 1, "severity": "error", "impact": 1, "message": "Cần nêu nơi đợi."})
+                if line["pause_ms"] < 275:
+                    value["issues"].append({"scene": 1, "severity": "warning", "impact": 4,
+                                            "message": f"Chuyển cảnh chưa rõ ở nhịp {line['pause_ms']} ms."})
+            result["text"] = json.dumps(value)
+            return result
+
+        picture = BytesIO()
+        Image.new("RGB", (1280, 720), "#255c5d").save(picture, format="PNG")
+
+        def generate(prompt, options, references, **kwargs):
+            deadlines.append(kwargs["timeout"])
+            image_requests.append(prompt)
+            return {"image": picture.getvalue(), "model": options["model"]}
+
+        speech = self.data / "voice.wav"
+        with wave.open(str(speech), "wb") as file:
+            file.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            file.writeframes(b"\0" * (RATE // 2))
+        self.provider.turn = turn
+        self.provider.generate_image = generate
+        with patch("truyen_ai.studio.synthesize", side_effect=lambda run, **kw: import_audio(run, "s001-l01", speech)):
+            job = self.wait_job(self.studio.start_flow(self.story, 1, {
+                "autoAll": True, "timeoutMinutes": 62, "impactLimit": 4,
+            }))
+        self.assertEqual("done", job["state"], job["message"])
+        self.assertEqual([[10, 4], [4], [4], [4]], repair_turns)
+        self.assertEqual({62 * 60}, set(deadlines))
+        self.assertEqual(3, len(image_requests))
+        view = self.view()
+        self.assertEqual({"timeoutMinutes": 62, "impactLimit": 4}, view["automation"])
+        self.assertEqual(4, view["approvalImpactLimit"])
+        self.assertEqual([3], [issue["impact"] for issue in view["review"]["sections"][0]["issues"]])
+        self.assertTrue(all(node["status"] == "done" for node in view["steps"]["2"]))
+        published = read_json(self.chapter.path / "published.json")
+        self.assertTrue(self.store.asset(published["video"]).is_file())
+
+    def test_run_all_with_ai_rechecks_legacy_suggestions_before_the_image_gate(self):
+        self.background()
+        path = self.chapter.path / "review.json"
+        old = read_json(path)
+        old["sections"][0]["issues"] = [{"scene": 1, "severity": "warning", "message": "Cân nhắc nhịp đọc."}]
+        write_json(path, old)
+        for cached in (self.chapter.path / "studio" / "cache").glob("review-*.json"):
+            cached.unlink()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        original = self.provider.turn
+
+        def turn(prompt, options, *, schema, **kwargs):
+            result = original(prompt, options, schema=schema, **kwargs)
+            if schema == CONTRACTS["review"]:
+                value = json.loads(result["text"])
+                value["issues"] = [{**old["sections"][0]["issues"][0], "impact": 4}]
+                result["text"] = json.dumps(value)
+            return result
+
+        self.provider.turn = turn
+        job = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True, "impactLimit": 5}))
+        self.assertEqual(("waiting", "approve-sets"), (job["state"], job["step"]), job["message"])
+        self.assertEqual(4, self.view()["review"]["sections"][0]["issues"][0]["impact"])
+        self.assertEqual(5, self.view()["approvalImpactLimit"])
+
+    def test_run_all_with_ai_does_not_approve_repeated_blocking_feedback(self):
+        original = self.provider.turn
+        attempts = []
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == REPAIR_SCHEMA:
+                body = json.loads(prompt.split("\n\n", 1)[1])
+                shot = body["scenes"][0]
+                attempts.append(shot["lines"][0]["text"])
+                shot["lines"][0]["text"] = f"Lời kể mới {len(attempts)}."
+                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Thử đổi câu.", "revised": shot,
+                                                       "locations": []}]})}
+            result = original(prompt, options, schema=schema, **kwargs)
+            if schema == CONTRACTS["review"]:
+                value = json.loads(result["text"])
+                value["issues"] = [{"scene": 1, "severity": "warning", "impact": 4, "message": "Chuyển cảnh còn mơ hồ."}]
+                result["text"] = json.dumps(value)
+            return result
+
+        self.provider.turn = turn
+        job = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+        self.assertEqual(("waiting", "approve-script"), (job["state"], job["step"]), job["message"])
+        self.assertEqual(2, len(attempts))
         self.assertFalse(self.view()["approved"])
 
     def test_cancelled_batch_resumes_rechecking_the_already_saved_script(self):

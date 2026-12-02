@@ -1,4 +1,4 @@
-import {h, statusIcon, button, option, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
+import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, usageHTML, reviewIssues, reviewIssueList,
   imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
@@ -276,12 +276,13 @@ function presentFlow() {
   const paused=((flowJob?.state==="waiting" && flowJob.reviewHold?.automatic!==false) || canResumeJob(flowJob)) &&
     (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
   const reviewHold=paused && flowJob.reviewHold?.automatic &&
-    flowJob.reviewHold.revision===app.data.reviewRevision && !app.data.approved;
+    flowJob.reviewHold.revision===app.data.reviewRevision && (!app.data.approved || flowJob.autoAll);
   const heading=pageHeader(app.data.story.title,"Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title,
     editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
       button("Chỉnh flow","edit-flow","", "",working)+
       button(reviewHold?"Xem kịch bản cần duyệt":paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
         paused?"resume-flow":"run-all","primary","",batchBlocked)+
+      (app.scope==="2"?button("Run all with AI","run-all-ai","","",batchBlocked):"")+
       (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",batchBlocked) : "")+
       (app.scope==="1"?button("Chương kế tiếp","run-next","", "",batchBlocked):""));
   const tabs='<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+["1","2"].map(scope=>
@@ -818,7 +819,7 @@ function refreshFlowBoard() {
   document.querySelectorAll('[data-action="edit-flow"],[data-action="approve-script-manually"]').forEach(
     control=>{control.disabled=working;},
   );
-  document.querySelectorAll('[data-action="run-all"],[data-action="resume-flow"],[data-action="run-next"],[data-action="run-repair-review"]').forEach(
+  document.querySelectorAll('[data-action="run-all"],[data-action="run-all-ai"],[data-action="resume-flow"],[data-action="run-next"],[data-action="run-repair-review"]').forEach(
     control=>{control.disabled=control.dataset.action==="run-repair-review"?runBlocked:batchBlocked;},
   );
   const repairButtons=document.querySelectorAll('[data-action="repair-batch"]');
@@ -898,20 +899,22 @@ function accountDialog() {
     button("Kiểm tra kết nối","refresh-account")+'</div>');
 }
 
-async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface="",repairMode=""}={}) {
+async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface="",repairMode="",automation=null}={}) {
   const origin=chapterKey();
   const scope=resume ? app.flowJob?.rootScope || app.scope : app.scope;
+  const autoAll=Boolean(automation || (resume && app.flowJob?.autoAll));
   if (editorDrafts().writing && (!target || app.data.steps[scope]?.some(row=>row.id===target&&row.action==="write"))) {
     throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
   }
   const hold=app.flowJob?.reviewHold;
-  if (resume && hold?.automatic && hold.revision===app.data.reviewRevision && !app.data.approved) {
+  if (resume && hold?.automatic && hold.revision===app.data.reviewRevision && (!app.data.approved || autoAll)) {
     openJobStep(app.flowJob);
     render();
     return;
   }
-  const resumeJob=resume && canResumeJob(app.flowJob)?app.flowJob.id:"";
-  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,autoRepair:!target,
+  const resumeJob=resume && (canResumeJob(app.flowJob) || (autoAll && app.flowJob?.state==="waiting"))?app.flowJob.id:"";
+  const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,autoRepair:!target,autoAll,
+    ...(automation || {}),
     repairMode,reviewRevision:repairMode?app.data.reviewRevision:"",chatId:surface==="chat"?app.chatId:""});
   if (chapterKey()!==origin) return;
   app.page="flow";
@@ -1032,7 +1035,7 @@ function modelChange(select) {
 function applyNode(form, node) {
   const data=new FormData(form);
   const choices=modelValue("step");
-  for (const key of ["artMode","voiceMode","sceneLabels","resolution"]) {
+  for (const key of ["artMode","voiceMode","sceneLabels","resolution","comicLayout"]) {
     if (data.has(key)) choices[key]=data.get(key);
   }
   for (const [key,value] of Object.entries(choices)) if (!value) delete choices[key];
@@ -1221,6 +1224,18 @@ async function click(actionName, choice) {
       render(); break;
     case "tab": app.tab=choice; render(); break;
     case "run-all": await startFlow(); break;
+    case "run-all-ai": {
+      const config=app.data.automation;
+      showDialog("Run all with AI",'<form class="stack" data-form="run-ai-flow" data-chapter-key="'+h(chapterKey())+'">'+
+        '<p class="muted">Tự kiểm định kịch bản, tạo và duyệt hình, dựng video và ghi bản bàn giao khi đủ đầu vào.</p>'+
+        '<div class="field-row">'+field("Timeout mỗi lượt AI (phút)",
+          '<input name="timeoutMinutes" type="number" min="1" max="1440" step="1" required value="'+h(config.timeoutMinutes)+'">')+
+        field("Ngưỡng ảnh hưởng (0–10)",
+          '<input name="impactLimit" type="number" min="0" max="10" step="1" required value="'+h(config.impactLimit)+'">')+'</div>'+
+        '<p class="muted">Flow đi tiếp khi hết lỗi và mọi góp ý còn lại có điểm thấp hơn ngưỡng.</p>'+
+        '<div class="actions"><button type="submit" class="button primary">Chạy chương</button></div></form>');
+      break;
+    }
     case "resume-flow": await startFlow("",{resume:true}); break;
     case "run-next": await startFlow("",{next:true}); break;
     case "run-step": await startFlow(choice); break;
@@ -1602,6 +1617,14 @@ async function click(actionName, choice) {
 async function submit(form, submitter) {
   const values=Object.fromEntries(new FormData(form));
   switch(form.dataset.form) {
+    case "run-ai-flow": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã thay đổi. Mở lại Run all with AI.");
+      const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit)};
+      await startFlow("",{automation});
+      if (form.dataset.chapterKey===chapterKey()) app.data.automation=automation;
+      modal.close();
+      break;
+    }
     case "scene-group":
     case "scene-split": {
       const origin=chapterKey();

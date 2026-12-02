@@ -4,7 +4,7 @@ import json
 import re
 from copy import deepcopy
 
-from .contracts import CAST, LINE, NUMBER, SCENE, TEXT, array, obj, validate
+from .contracts import CAST, LINE, NUMBER, SCENE, TEXT, array, needs_script_repair, obj, validate
 from .store import StoryError, json_text
 
 REPAIR_SCHEMA = obj(fixes=array(obj(
@@ -30,13 +30,14 @@ REPAIR_PROMPT = (
 )
 
 
-def repair_targets(script, report, *, errors_only=False) -> list[dict]:
+def repair_targets(script, report, *, errors_only=False, impact_limit=None) -> list[dict]:
     issues = {part["segment_id"]: part["issues"] for part in report.get("sections", [])}
     targets = []
     for part in script["sections"]:
         segment = part["segment_id"]
         findings = [{**issue, "number": number} for number, issue in enumerate(issues.get(segment, []), 1)
-                    if not errors_only or issue["severity"] == "error"]
+                    if (not errors_only or issue["severity"] == "error")
+                    and (impact_limit is None or needs_script_repair(issue, impact_limit))]
         for scene in range(1, len(part["scenes"]) + 1):
             relevant = [issue for issue in findings if issue["scene"] in (0, scene)]
             if relevant:

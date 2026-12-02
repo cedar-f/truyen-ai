@@ -94,6 +94,14 @@ export function sceneLabel(section, scene) {
   return "Đoạn "+section+" · "+(scene>0?"Cảnh "+String(scene).padStart(2,"0"):"Toàn đoạn");
 }
 
+const impactScore = issue => issue.severity==="error"?10:
+  Number.isInteger(issue.impact) && issue.impact>=0 && issue.impact<=10?Math.min(issue.impact,9):null;
+
+export function impactLabel(issue) {
+  const score=impactScore(issue);
+  return score===null?"Chưa chấm":score+"/10";
+}
+
 export function reviewIssues(data) {
   const sectionIndexes = new Map((data.script?.sections || []).map((part, index) => [part.segment_id, index]));
   const issues = (data.review.sections || []).flatMap(part => part.issues.map((issue,index) => ({
@@ -101,12 +109,13 @@ export function reviewIssues(data) {
     sceneKey: issue.scene>0 && sectionIndexes.has(part.segment_id)?
       sectionIndexes.get(part.segment_id)+"-"+(issue.scene-1):"",
   })));
-  return issues.sort((a,b)=>Number(b.severity==="error")-Number(a.severity==="error"));
+  return issues.sort((a,b)=>Number(b.severity==="error")-Number(a.severity==="error") ||
+    (impactScore(b)??10)-(impactScore(a)??10));
 }
 
 export function reviewIssueList(issues, {repair=false, linkScenes=false, selected=""}={}) {
   return '<ul class="review-list">'+issues.map(item=>{
-    const title=(item.severity==="error"?"Lỗi":"Góp ý")+" · "+sceneLabel(item.section,item.scene);
+    const title=(item.severity==="error"?"Lỗi":"Góp ý")+" · "+impactLabel(item)+" · "+sceneLabel(item.section,item.scene);
     const message='<b>'+h(title)+'</b><span>'+h(item.message)+'</span>';
     const content=repair?
       '<button type="button" class="review-item" data-action="open-repair-issue" data-value="'+h(item.id)+
@@ -167,7 +176,10 @@ function scriptStudio(data, node, repairs, selectedIssue) {
   let repairActions = "";
   if (node.action==="approve-script") {
     if (data.approved) {
-      body += callout(data.automaticApproval?"Studio đã tự duyệt sau khi kiểm định sạch.":
+      const reason=Number.isInteger(data.approvalImpactLimit)?
+        "Studio đã tự duyệt khi hết lỗi và góp ý còn lại đều dưới "+data.approvalImpactLimit+"/10.":
+        "Studio đã tự duyệt sau khi kiểm định sạch.";
+      body += callout(data.automaticApproval?reason:
         data.manualApproval?"Bản kịch bản này đã được duyệt thủ công.":"Bản kịch bản này đã được duyệt.","info");
     } else if (node.status==="blocked" && !currentReport && data.steps["2"].some(row=>row.action==="review"&&row.status==="ready")) {
       approval = button("Chạy Kiểm định lại","run-repair-review","primary");
@@ -447,7 +459,9 @@ export function stepForm(data, models, node, scope, editing) {
     (canUseAI ? modelFields(models,settings,"step",data.defaults) : "")+
     (node.action==="voice" ? field("Cách lấy giọng",'<select name="voiceMode">'+option("local","Tạo trên máy",settings.voiceMode||"local")+
       option("manual","Chờ nhập tệp (Vbee hoặc nguồn khác)",settings.voiceMode)+'</select>') : "")+
-    (node.action==="render" ? field("Nhãn thời điểm",'<select name="sceneLabels">'+option("hide","Ẩn nhãn trên hình",settings.sceneLabels||"hide")+
+    (node.action==="render" ? field("Bố cục video",'<select name="comicLayout">'+option("comic","Trang truyện ghép khung",settings.comicLayout||"comic")+
+      option("plain","Một khung mỗi cảnh",settings.comicLayout)+'</select>')+
+      field("Nhãn thời điểm",'<select name="sceneLabels">'+option("hide","Ẩn nhãn trên hình",settings.sceneLabels||"hide")+
       option("show","Hiện nhãn trên hình",settings.sceneLabels)+'</select>')+
       field("Khổ video",'<select name="resolution">'+option("720p","HD · 1280 × 720",settings.resolution||"720p")+
       option("1080p","Full HD · 1920 × 1080",settings.resolution)+'</select>') : "")+

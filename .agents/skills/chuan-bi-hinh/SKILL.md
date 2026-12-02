@@ -13,5 +13,7 @@ description: Tách cụm cảnh, đề xuất bố cục và soạn prompt vẽ 
 ## Khi schema yêu cầu `shots` và `references`
 
 - Mỗi cảnh có một prompt cùng mã `scene_id` gốc. Mô tả cỡ cảnh, hành động nhìn thấy, ánh mắt, biểu cảm, ngoại trang và đạo cụ tại đúng nhịp đó. Giữ nét nhận diện theo ảnh mẫu. Dùng `staging` để giữ trục cảnh, dùng `acting` để tham khảo sắc thái thoại cho vai trong `cast`.
+- Dùng `camera_cue` khi có. Với nhiều nhịp kể của cùng một vai, thay cỡ cảnh, góc nhìn và cử chỉ nhỏ theo nội dung câu nói. Giữ mặt bằng, vật mốc, hướng nhìn, ánh sáng và ngoại trang theo bối cảnh đã duyệt. Ghi rõ phần cần thấy trên hình nếu cảnh đòi chi tiết bắt buộc.
 - Với từng mục `new_characters`, soạn prompt tờ mẫu chính diện, ba phần tư, nghiêng và toàn thân. Các góc giữ cùng khuôn mặt và tỷ lệ.
 - Với `narrative_mode`, dùng ánh sáng, màu và chất liệu để thể hiện hiện tại, hồi tưởng hoặc suy nghĩ. Giữ thiết kế của cảnh khi quay lại. Mọi ảnh bỏ chữ, nhãn, logo và bong bóng thoại. Ưu tiên đường nét và chi tiết quan trọng rõ ở khổ video ngang.
+- Vẽ từng khung như một ảnh riêng để Studio có thể ghép trang. Đặt gương mặt, cử chỉ và manh mối quan trọng đủ xa mép.

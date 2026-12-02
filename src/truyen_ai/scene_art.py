@@ -1,8 +1,48 @@
 """Scene groups and approved background versions shared by chapters of a story."""
+import re
+from collections import defaultdict
 from itertools import groupby
 
 from .contracts import NARRATIVE_MODES
 from .store import StoryError, character_key, digest, json_text, read_json, write_json
+
+
+PANEL_COMPOSITION = (
+    "Giữ nét rõ ở mặt, tay và hành động chính khi khung được thu nhỏ hoặc cắt để ghép trang. "
+    "Giữ khuôn mặt và cử chỉ quan trọng đủ xa mép. "
+    "Vẽ một khung ảnh riêng, không chia ô và không vẽ chữ, nhãn hay bong bóng vào ảnh gốc."
+)
+NARRATION_CAMERAS = (
+    "Mở bằng trung rộng để thấy tư thế, tay và dấu mốc bối cảnh.",
+    "Chuyển sang góc ba phần tư, thấy khuôn mặt và cử chỉ tay theo nhịp nói.",
+    "Dùng trung cảnh từ bên cạnh hoặc qua vai, vẫn nhận ra bối cảnh và hướng nhìn.",
+    "Đổi về trung rộng từ phía chuyển động, nhấn vào dáng người hoặc cử chỉ ở nhịp chốt.",
+)
+
+
+def vary_narration_camera(scenes, background_by_shot):
+    """Give recurring solo dialogue a camera rhythm within the approved set."""
+    groups = defaultdict(list)
+    for scene in scenes:
+        if scene.get("narrative_mode", "hien-tai") != "hien-tai" or len(scene["cast"]) != 1:
+            continue
+        subject = scene["cast"][0]["character_id"]
+        if any(line.get("kind") == "thoai" and character_key(line["speaker"]) == subject for line in scene["lines"]):
+            groups[(background_by_shot[scene["scene_id"]], subject)].append(scene)
+
+    for moments in groups.values():
+        if len(moments) < 2:
+            continue
+        for index, scene in enumerate(moments):
+            if scene.get("shot_override") or re.search(
+                r"đặc tả|cực cận|chỉ thấy (?:tay|mắt|vật|đạo cụ)|giữ nguyên (?:góc|khung|bố cục)", scene["shot"].lower()
+            ):
+                continue
+            scene["camera_cue"] = (
+                NARRATION_CAMERAS[index % len(NARRATION_CAMERAS)] +
+                " Áp dụng cho góc máy của nhịp kể. Giữ hành động, tư thế và chi tiết bắt buộc trong mô tả cảnh. "
+                "Có thể đổi cử chỉ nhỏ theo nhịp thoại. Giữ trục nhìn, vị trí vật mốc, ánh sáng và ngoại trang."
+            )
 
 
 def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""):

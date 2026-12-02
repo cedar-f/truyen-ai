@@ -10,7 +10,7 @@ from PIL import Image, UnidentifiedImageError
 
 from . import scene_art
 from .agents import Codex
-from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, validate
+from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
 
 
@@ -80,10 +80,11 @@ def prompts_from_script(request: dict) -> dict:
             style,
             f"Lớp kể {mode}." if mode else "",
             f"Bối cảnh {scene['location']}. {scene['shot']}",
+            f"Nhịp góc máy gợi ý. {scene['camera_cue']}" if scene.get("camera_cue") else "",
             f"Biểu cảm theo diễn xuất trong thoại: {scene['acting']}." if scene.get("acting") else "",
             "Giữ nhận diện từ ảnh mẫu được đính kèm của từng nhân vật." if details else "",
             *details,
-            "Thể hiện biểu cảm và ánh sáng theo bố cục. Khung hình hoàn chỉnh, bỏ chữ và bong bóng thoại.",
+            scene_art.PANEL_COMPOSITION,
         ]))
         shots.append({"scene_id": scene["scene_id"], "prompt": prompt})
     references = [
@@ -341,6 +342,7 @@ class ChapterRun:
             result = self.runner.run("review", section["segment_id"], {**base, "scenes": section["scenes"]})
             if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
                 raise StoryError(f"Kiểm định trả sai số cảnh tại {section['segment_id']}.")
+            result = {**result, "issues": [{**issue, "impact": issue_impact(issue)} for issue in result["issues"]]}
             part = {"segment_id": section["segment_id"], **result}
             sections.append(part)
             if on_section:
@@ -349,7 +351,8 @@ class ChapterRun:
         write_json(self.path / "review.json", report)
         return report
 
-    def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "", require_clean=False) -> dict:
+    def approve(self, accept_errors: bool = False, *, expected_review_revision: str = "", require_clean=False,
+                impact_limit: int | None = None) -> dict:
         with self.store.lock(self.story_id):
             script = self.script()
             report_path = self.path / "review.json"
@@ -363,12 +366,16 @@ class ChapterRun:
             issues = [issue for part in report["sections"] for issue in part["issues"]]
             if require_clean and issues:
                 raise StoryError("Cần xem các nhận xét kiểm định trước khi duyệt kịch bản.")
+            if impact_limit is not None and any(needs_script_repair(issue, impact_limit) for issue in issues):
+                raise StoryError(f"Cần xử lý nhận xét chưa có điểm hoặc có ảnh hưởng từ {impact_limit}/10.")
             errors = [issue for issue in issues if issue["severity"] == "error"]
             if errors and not accept_errors:
                 raise StoryError(f"Còn {len(errors)} lỗi trong review.json. Sửa và kiểm định lại hoặc xác nhận đã đọc lỗi.")
             approved = {"script_hash": report["script_hash"], "script": script, "review": report["sections"]}
-            if require_clean:
+            if require_clean or impact_limit is not None:
                 approved.update(approval_method="automatic", approved_at=time.time())
+            if impact_limit is not None:
+                approved["approval_impact_limit"] = impact_limit
             write_json(self.path / "approved.json", approved)
             return approved
 
@@ -438,6 +445,12 @@ class ChapterRun:
             extra_jobs = (previous_plan or {}).get("extra_reference_jobs", {})
             scenes = self.scenes(approved)
             same_style = previous_plan and self.plan_style(previous_plan) == self.story["style"]
+            if same_script and same_style:
+                overrides = {scene["scene_id"]: scene["shot_override"] for scene in previous_plan["scenes"]
+                             if scene.get("shot_override")}
+                for scene in scenes:
+                    if override := overrides.get(scene["scene_id"]):
+                        scene.update(shot=override, shot_override=override)
             previous = self.store.continuity(self.story_id, self.number)
             states = {(row["character_id"], row["timeline"]): row for row in previous["all_states"]}
             known = self.store.references(self.story_id)
@@ -481,6 +494,7 @@ class ChapterRun:
                 scene_art.bind_background(self, plan, group, library)
                 for tag in group["shots"]:
                     by_shot[tag] = group["id"]
+            scene_art.vary_narration_camera(scenes, {tag: groups[key]["background"] for tag, key in by_shot.items()})
             # One small turn at a time even when the chapter has many frames.
             prepared_refs = set()
             for start in range(0, len(scenes), 2):
@@ -494,7 +508,7 @@ class ChapterRun:
                 request = {
                     "style": "\n".join(filter(None, (self.story["style"], instructions))),
                     "scenes": [
-                        {**{key: scene[key] for key in ("scene_id", "timeline", "location", "shot", "cast", "narrative_mode")
+                        {**{key: scene[key] for key in ("scene_id", "timeline", "location", "shot", "cast", "narrative_mode", "camera_cue")
                             if key in scene},
                          "acting": self.acting(scene),
                          "staging": groups[by_shot[scene["scene_id"]]]["staging"][:1000]}
@@ -768,7 +782,8 @@ class ChapterRun:
             if base := self.background_base(plan, job):
                 references.append(self.background_ref(base, "base"))
         else:
-            details.append("Tạo một khung tranh ngang 16:9 với bố cục hoàn chỉnh, dùng được làm một cảnh trong video.")
+            details.append("Tạo một khung tranh ngang 16:9 với bố cục hoàn chỉnh, dùng được làm một cảnh trong video. "
+                           + scene_art.PANEL_COMPOSITION)
         if style and style not in job["prompt"]:
             details.append("Phong cách hình ảnh của bộ\n" + style)
         details.append("Chỉ dẫn hình ảnh\n" + job["prompt"])
@@ -790,6 +805,8 @@ class ChapterRun:
                 if mode in NARRATIVE_MODES:
                     details.append("Lớp kể của hình " + NARRATIVE_MODES[mode].lower() +
                                    ". Thể hiện bằng bố cục và ánh sáng theo phong cách của bộ.")
+                if scene.get("camera_cue"):
+                    details.append("Nhịp góc máy gợi ý\n" + scene["camera_cue"])
                 narration = " ".join(line["text"] for line in scene.get("lines", [])[:3])
                 if narration:
                     details.append("Lời đọc quanh khung để đối chiếu ngữ cảnh\n" + narration[:520])
@@ -904,10 +921,10 @@ class ChapterRun:
                 write_bytes(target, data)
             if job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
                 self._keep_approved_sample(plan, job)
-                job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False)
+                job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False, size=list(size))
                 job.pop("needs_regeneration", None)
                 if job.get("group"):
-                    job.update(image_basis=self.shot_basis(plan, job), size=list(size))
+                    job["image_basis"] = self.shot_basis(plan, job)
                 elif job.get("base_id") and (base := self.background_base(plan, job)):
                     job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}
             write_json(self.path / "image-jobs.json", plan)

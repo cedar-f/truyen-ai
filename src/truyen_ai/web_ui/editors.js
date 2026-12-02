@@ -1,4 +1,4 @@
-import {h, option, button, field, empty, callout, statusIcon, manualApprovalButton, sceneLabel} from "/panels.js";
+import {h, option, button, field, empty, callout, statusIcon, manualApprovalButton, sceneLabel, impactLabel} from "/panels.js";
 
 function editorHeader(title, actions="") {
   return '<header class="panel-head editor-head"><h2>'+h(title)+'</h2>'+
@@ -246,7 +246,7 @@ export function repairEditor(boot,data,draft,busy) {
   const choices=(acrossScenes?option("","Chọn cảnh để sửa",draft.scene):"")+candidates.map(row=>
     option(row.id,sceneLabel(row.section,row.scene)+" · "+row.original.title,draft.scene)).join("");
   const findings=(issue?[issue]:pick.issues).map(item=>
-    '<li><b>'+h((item.severity==="error"?"Lỗi":"Góp ý")+(item.scene===0?" · Toàn đoạn":""))+'</b> '+h(item.message)+'</li>');
+    '<li><b>'+h((item.severity==="error"?"Lỗi":"Góp ý")+" · "+impactLabel(item)+(item.scene===0?" · Toàn đoạn":""))+'</b> '+h(item.message)+'</li>');
   const reviewNotes='<ul class="repair-issues'+(issue?" selected":"")+'">'+findings.join("")+'</ul>';
   const heading=pick?sceneLabel(pick.section,pick.scene)+" · "+pick.original.title:sceneLabel(issue.section,0);
   const header='<section class="repair-workbench" aria-labelledby="repair-heading"><div class="editor-controls">'+
