@@ -1,6 +1,6 @@
 # Flow 2 — Dựng chi tiết một chương
 
-Trong [Studio v3](docs/v3.md), bước Đọc hiểu có thể dùng Gemini qua Antigravity. Các bước mẫu nhân vật, bối cảnh và khung có thể thuê Vast.ai để chạy ComfyUI, thu hồi máy rồi sang kiểm duyệt. Prompt chung và prompt theo chương có thư mục riêng.
+Trong [Studio v3](docs/v3.md), bước Đọc hiểu có thể dùng Gemini qua Antigravity và chọn model từ danh sách tài khoản. Ba bước mẫu nhân vật, bối cảnh và khung có thể thuê Vast.ai để chạy ComfyUI. ChatGPT kiểm ảnh đã lưu trong lượt thuê, đề xuất và kiểm lại một lượt sửa trước khi thu hồi máy. Prompt chung và prompt theo chương có thư mục riêng.
 
 Flow 2 nhận một chương và hồ sơ liên quan từ [Flow 1 — Điều phối các bộ truyện](flow-01-ca-bo.md). Kết quả được lưu theo mã bộ, mã chương và mã cảnh.
 
@@ -29,9 +29,9 @@ flowchart TD
     I --> Y
     Y -->|Chiếu lại sự kiện| L
     Y -->|Tạo khung từ mẫu và nguồn đã chọn| K["Sinh ảnh với góc máy, vật mốc và đạo cụ của khung"]
-    K --> P{"Kiểm tra độ nét và liên kết"}
+    K --> P{"ChatGPT kiểm nhận diện, động tác và nền"}
     P -->|Cần xem lại| Q["Hiện vấn đề và prompt sửa trong Studio"]
-    Q -->|Áp dụng prompt sửa| K
+    Q -->|Một lượt sửa trên máy đang thuê| K
     P -->|Duyệt ảnh| L["Ghép trang truyện theo lượt giọng và xuất phụ đề"]
     Q -->|Duyệt sau khi tự xem| L
     E --> L
@@ -50,6 +50,7 @@ flowchart TD
 - Tách lời kể, thoại nhân vật và lời bình. Lời bình bám sự kiện của cảnh, làm rõ động cơ hoặc hệ quả trong phạm vi người xem đã biết. Ghi nhịp đọc và khoảng nghỉ theo lượt.
 - Trong Web Studio, **Chạy toàn flow** áp dụng bản sửa AI rồi kiểm định lại. Studio lặp khi còn lỗi, dừng để bạn xem nếu còn góp ý, hoặc tự duyệt khi báo cáo sạch. Bạn có thể chọn **AI sửa tất cả lỗi** hay **AI sửa tất cả lỗi và góp ý** để sửa và kiểm định một lượt ở bước duyệt.
 - **Run all with AI** chấm lỗi 10/10, chấm góp ý theo mức ảnh hưởng và lặp sửa các mục ở ngưỡng trở lên. Mặc định, khi không còn lỗi và mọi góp ý còn lại dưới 4/10, Studio tự duyệt và đi tiếp qua tạo hình, giọng, dựng và bàn giao. Ngưỡng và timeout mỗi lượt chỉnh được khi khởi chạy.
+- Sơ đồ đặt **Giọng đọc** ngang hàng với **Chuẩn bị tạo hình**. **Duyệt mẫu nhân vật** và **Dựng bối cảnh** kế thừa độc lập từ storyboard. **Duyệt khung truyện** đợi cả hai đầu vào và **Dựng video** đợi cả khung lẫn giọng. Trong lượt chạy tự động, nhánh giọng cục bộ có thể chạy song song với nhánh hình. Vast.ai dùng một máy tại một thời điểm.
 - Tạo âm thanh theo từng lượt lời bằng giọng đã chốt cho vai. Dùng lời đã duyệt và thời lượng âm thanh thực để căn hình và phụ đề.
 
 ## Đầu ra tại mỗi cổng
@@ -72,8 +73,8 @@ Trong Studio v2, chọn hồ sơ tạo hình và vật mốc ở storyboard trư
 1. **Chuẩn bị tạo hình.** Studio gom các khung liền nhau theo địa điểm, mạch thời gian và lớp kể. Khi dùng Codex, AI đọc theo nhóm tối đa sáu khung để đề xuất thêm mốc tách, bố cục, ánh sáng và biến thể. Prompt nền, mẫu nhân vật và từng khung được điền sẵn. Chọn **Từ kịch bản trên máy** tại **Cấu hình bước** nếu muốn chuẩn bị prompt cục bộ.
 2. **Duyệt mẫu nhân vật.** Chương kế thừa ảnh nhận diện đã duyệt. Mẫu mới chốt khuôn mặt, tỷ lệ và góc nhìn. Ngoại trang và đạo cụ lấy từ đúng thời điểm trong kịch bản.
 3. **Dựng bối cảnh.** Mở từng cụm để xem bố trí đầu cảnh, hướng nhìn, ánh sáng và biến thể. Studio dùng lại ảnh chuẩn đã duyệt. Với địa điểm mới, tạo hoặc nhập ảnh rồi duyệt để lưu vào **Hồ sơ bộ truyện**. Bạn có thể đổi biến thể hoặc tách cụm từ khung được chọn.
-4. **Duyệt khung truyện.** Mỗi khung gửi ảnh bối cảnh và mẫu của các vai lên hình. Studio dùng thêm khung liền trước cùng cụm nếu ảnh còn phù hợp. Mở **Chi tiết cần giữ và thay đổi** để xem phần bố cục kế thừa và biểu cảm, hành động, góc máy riêng. **Chạy tất cả** xử lý các khung sẵn sàng theo thứ tự.
-5. **Xem cảnh báo.** Studio so các khung liền nhau, kiểm tra kích thước theo khổ video và dùng Codex xem nền, nhận diện, biểu cảm và độ rõ. Mở khung bị đánh dấu để sửa prompt đề xuất rồi bấm **Áp dụng và tạo lại**. **Duyệt tất cả** dành cho các ảnh chờ duyệt chưa có cảnh báo. Bạn có thể duyệt riêng sau khi tự xem một khung được đánh dấu.
+4. **Duyệt khung truyện.** Mỗi khung dùng nền và nhận diện các vai lên hình. Mở **Chi tiết cần giữ và thay đổi** để xem bố cục kế thừa, biểu cảm, hành động và góc máy riêng. Với Qwen, Studio ưu tiên ảnh cần sửa, nền hoặc khung hồi tưởng và các mẫu nhận diện trong giới hạn ba ảnh tham chiếu. **Chạy tất cả** xử lý các khung sẵn sàng.
+5. **Xem cảnh báo.** Studio kiểm kích thước, nền, nhận diện, cử chỉ và độ rõ bằng ChatGPT. Với Vast.ai, ảnh có vấn đề được sửa một lượt trong cùng phiên thuê nếu còn thời gian. Chế độ thường đưa kết quả về cổng duyệt. **Run all with AI** tự duyệt ảnh đạt. Ảnh còn vấn đề được giữ lại cùng báo cáo để xem hoặc sửa đúng khung.
 
 Trong các nhịp kể của cùng một vai, prompt luân phiên cỡ cảnh và góc máy, giữ địa hình, ánh sáng và ngoại trang. Khi ráp video, Studio ghép tối đa ba khung liền nhau có cùng bối cảnh và lớp kể. Bản xuất hiện tại tắt bong bóng thoại, dùng giọng đọc và phụ đề để truyền tải lời. Thay đổi bố cục chỉ cần dựng lại từ ảnh và giọng đã có.
 

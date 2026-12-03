@@ -16,10 +16,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from PIL import Image, ImageOps
 
+from .gpu_profiles import KLEIN, QWEN
 from .vast import VastError
 
-WORKFLOWS = Path(__file__).with_name("workflows")
-FLUX = json.loads((WORKFLOWS / "flux2-klein.json").read_text(encoding="utf-8"))
+FLUX = KLEIN.manifest
 RETRYABLE_BATCH = ("out of memory", "allocation on device", "cuda error: out of memory", "studio_batch_shape")
 MB = 1024 * 1024
 
@@ -31,6 +31,7 @@ class Frame:
     references: list[Path]
     width: int
     height: int
+    edit: bool = False
 
     @property
     def group(self):
@@ -113,9 +114,52 @@ def graph_for(frames, uploads, seed, prefix):
     return graph
 
 
+def qwen_graph(frame, uploads, seed, prefix):
+    graph = {}
+
+    def node(name, **inputs):
+        key = str(len(graph) + 1)
+        graph[key] = {"class_type": name, "inputs": inputs}
+        return [key, 0]
+
+    config = QWEN.manifest
+    unet = node("UNETLoader", unet_name=config["unet_name"], weight_dtype="default")
+    flow = node("ModelSamplingAuraFlow", model=unet, shift=3.1)
+    model = node("CFGNorm", model=flow, strength=1.0)
+    clip = node("CLIPLoader", clip_name=config["clip_name"], type="qwen_image", device="default")
+    vae = node("VAELoader", vae_name=config["vae_name"])
+    editing = bool(frame.edit and uploads)
+    references = {}
+    for index, name in enumerate(uploads, 1):
+        image = node("LoadImage", image=name)
+        if editing and index == 1:
+            image = node("ImageScale", image=image, upscale_method="lanczos", width=frame.width,
+                         height=frame.height, crop="center")
+        references[f"image{index}"] = image
+
+    def condition(prompt):
+        encoded = node("TextEncodeQwenImageEditPlus", clip=clip, vae=vae, prompt=prompt, **references)
+        return node("FluxKontextMultiReferenceLatentMethod", conditioning=encoded,
+                    reference_latents_method="index_timestep_zero")
+
+    positive = condition(frame.prompt)
+    negative = condition(config["negative_prompt"])
+    if editing:
+        latent = node("VAEEncode", pixels=references["image1"], vae=vae)
+    else:
+        latent = node("EmptySD3LatentImage", width=frame.width, height=frame.height, batch_size=1)
+    samples = node("KSampler", model=model, positive=positive, negative=negative, latent_image=latent, seed=seed,
+                   steps=config["steps"], cfg=4.0, sampler_name="euler", scheduler="simple",
+                   denoise=.70 if editing else 1.0)
+    image = node("VAEDecode", samples=samples, vae=vae)
+    node("SaveImage", images=image, filename_prefix=prefix)
+    return graph
+
+
 class Comfy:
-    def __init__(self, origin, rental):
+    def __init__(self, origin, rental, profile=KLEIN):
         self.origin, self.rental = origin, rental
+        self.profile = profile
         self.http = build_opener(ProxyHandler({}))
         self.uploads = {}
 
@@ -134,13 +178,15 @@ class Comfy:
         except (URLError, OSError, ValueError) as exc:
             raise VastError("Chưa kết nối được với ComfyUI qua SSH.") from exc
 
-    def upload(self, path, reference_size):
+    def upload(self, path, reference_size, *, square=True):
         with Image.open(path) as image:
             image = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGB"), (reference_size, reference_size))
-            canvas = Image.new("RGB", (reference_size, reference_size), "#808080")
-            canvas.paste(image, ((reference_size - image.width) // 2, (reference_size - image.height) // 2))
+            if square:
+                canvas = Image.new("RGB", (reference_size, reference_size), "#808080")
+                canvas.paste(image, ((reference_size - image.width) // 2, (reference_size - image.height) // 2))
+                image = canvas
             payload = io.BytesIO()
-            canvas.save(payload, format="PNG")
+            image.save(payload, format="PNG")
         data = payload.getvalue()
         fingerprint = hashlib.sha256(data).hexdigest()[:28]
         if fingerprint not in self.uploads:
@@ -168,12 +214,18 @@ class Comfy:
         return stats
 
     def render(self, frames):
-        reference_size = 384 if len(frames[0].references) > 6 else 512
-        uploads = [[self.upload(path, reference_size) for path in frame.references] for frame in frames]
         seed = secrets.randbits(52)
         prefix = "studio/" + uuid.uuid4().hex[:16]
+        if self.profile == QWEN:
+            frame, = frames
+            uploads = [self.upload(path, 1792, square=False) for path in frame.references]
+            graph = qwen_graph(frame, uploads, seed, prefix)
+        else:
+            reference_size = 384 if len(frames[0].references) > 6 else 512
+            uploads = [[self.upload(path, reference_size) for path in frame.references] for frame in frames]
+            graph = graph_for(frames, uploads, seed, prefix)
         began = time.monotonic()
-        result = self.request("/prompt", method="POST", body={"prompt": graph_for(frames, uploads, seed, prefix)})
+        result = self.request("/prompt", method="POST", body={"prompt": graph})
         prompt_id = result["prompt_id"]
         while True:
             self.rental.pause(0.7)

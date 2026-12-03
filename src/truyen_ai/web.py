@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
 from .design_library import save_profile, upload_board
+from .providers.vast import quote_vast
 from .studio import Studio
 from .studio_flow import FLOW_ACTIONS, text
 
@@ -272,6 +273,8 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route == "/api/vast/offers":
+            return quote_vast(body)
         if route == "/api/vast/recover":
             studio.gpu_journal.recover()
             return {"ok": True}

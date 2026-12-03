@@ -18,10 +18,10 @@ from filelock import FileLock, Timeout
 
 from ..store import StoryError, write_json
 from .credentials import vast_key
+from .gpu_profiles import KLEIN, PROFILES
 
 BASE_URL = "https://console.vast.ai/api"
 PREFIX = "truyen-ai-v3-"
-DISK_GB = 65
 TRAFFIC_LIMIT = 0.04
 
 
@@ -40,22 +40,40 @@ class VastError(StoryError):
         self.status = status
 
 
+class VastDeadline(VastError):
+    """The cap was reached. Already downloaded images can still be reviewed or resumed."""
+
+
+class VastUnavailable(VastError):
+    """The market has no eligible offer for the selected machine and limits."""
+
+
 @dataclass(frozen=True)
 class VastLimits:
-    rate: float = 0.35
-    minutes: int = 25
+    rate: float = 0.60
+    minutes: int = 45
     batch: int = 4
-    gpu: str = "RTX 3090"
+    min_rate: float = 0
+    model: str = ""
+    offer_id: int | None = None
 
     @classmethod
     def from_settings(cls, settings):
         try:
-            limits = cls(float(settings.get("vastRate", 0.35)), int(settings.get("vastMinutes", 25)),
-                         int(settings.get("vastBatch", 4)), os.getenv("TRUYEN_AI_VAST_GPU", "RTX 3090"))
+            offer = settings.get("vastOffer", "")
+            limits = cls(float(settings.get("vastRate", cls.rate)), int(settings.get("vastMinutes", cls.minutes)),
+                         int(settings.get("vastBatch", cls.batch)), float(settings.get("vastMinRate", cls.min_rate)),
+                         settings.get("vastModel", ""), int(offer) if offer else None)
         except (ValueError, TypeError) as exc:
             raise StoryError("Giới hạn thuê GPU phải là số hợp lệ.") from exc
-        if not 0.01 <= limits.rate <= 2 or not 5 <= limits.minutes <= 60 or not 1 <= limits.batch <= 8:
-            raise StoryError("Vast.ai cần mức 0.01–2 USD/giờ, 5–60 phút và batch 1–8 ảnh.")
+        if not 0.01 <= limits.rate <= 2 or not 0 <= limits.min_rate <= limits.rate:
+            raise StoryError("Vast.ai cần giá tối đa từ 0,01 đến 2 USD/giờ và giá tối thiểu nằm trong giới hạn đó.")
+        if not 5 <= limits.minutes <= 60 or not 1 <= limits.batch <= 8:
+            raise StoryError("Vast.ai cần 5–60 phút mỗi lượt và batch 1–8 ảnh.")
+        if limits.model not in ("", *PROFILES) or limits.offer_id is not None and (
+            limits.offer_id <= 0 or not limits.model or str(limits.offer_id) != str(offer)
+        ):
+            raise StoryError("Chọn một cặp máy và model có trong danh sách Vast.ai.")
         return limits
 
 
@@ -112,28 +130,48 @@ class VastAPI:
                 return row["hash_id"]
         raise VastError("Không tìm thấy template ComfyUI chính thức trên Vast.ai.")
 
-    def offers(self, limits):
+    def offers(self, limits, profile, *, exact=False):
+        gpu = os.getenv("TRUYEN_AI_VAST_GPU")
+        if gpu and gpu not in profile.gpus:
+            return []
+        families = (gpu,) if gpu else profile.gpus
+        if not families:
+            return []
         filters = {
-            "type": "on-demand", "gpu_name": {"eq": limits.gpu}, "num_gpus": {"eq": 1},
+            "type": "on-demand", "gpu_name": {"in": list(families)}, "num_gpus": {"eq": 1},
             "rentable": {"eq": True}, "rented": {"eq": False}, "verified": {"eq": True},
-            "cpu_ram": {"gte": 32000}, "disk_space": {"gte": DISK_GB}, "allocated_storage": DISK_GB,
+            "gpu_ram": {"gte": profile.vram_mib}, "cpu_ram": {"gte": profile.ram_mib},
+            "disk_space": {"gte": profile.disk_gb}, "allocated_storage": profile.disk_gb,
             "direct_port_count": {"gte": 1}, "reliability": {"gte": 0.97}, "inet_down": {"gte": 350},
             "inet_down_cost": {"lte": TRAFFIC_LIMIT}, "inet_up_cost": {"lte": TRAFFIC_LIMIT},
-            "dph_total": {"lte": limits.rate}, "duration": {"gte": limits.minutes * 60},
-            "cuda_max_good": {"gte": 12.8},
-            "order": [["dph_total", "asc"]], "limit": 12,
+            "dph_total": {"gte": limits.min_rate, "lte": limits.rate}, "duration": {"gte": limits.minutes * 60},
+            "cuda_max_good": {"gte": 12.8}, "order": [["dph_total", "asc"]], "limit": 100 if exact else 40,
         }
         result = self.request("POST", "/v0/bundles", filters)
-        offers = result.get("offers", [])
-        return [item for item in offers if 0 < (metric(item.get("dph_total")) or 0) <= limits.rate
-                and all((cost := metric(item.get(key))) is not None and 0 <= cost <= TRAFFIC_LIMIT
-                        for key in ("inet_down_cost", "inet_up_cost"))]
+        offers = []
+        for item in result.get("offers", []):
+            values = {key: metric(item.get(key)) for key in (
+                "id", "dph_total", "gpu_ram", "cpu_ram", "inet_down", "inet_down_cost", "inet_up_cost",
+            )}
+            if None in values.values() or item.get("gpu_name") not in families:
+                continue
+            price = values["dph_total"]
+            if not 0 < price <= limits.rate or price < limits.min_rate or (exact and values["id"] != limits.offer_id):
+                continue
+            if (values["gpu_ram"] < profile.vram_mib or values["cpu_ram"] < profile.ram_mib or values["inet_down"] < 350
+                    or not all(0 <= values[key] <= TRAFFIC_LIMIT for key in ("inet_down_cost", "inet_up_cost"))):
+                continue
+            offers.append({**item, **values, "id": int(values["id"])})
+        return offers
 
-    def create(self, offer, template, label):
+    def create(self, offer, template, label, profile=KLEIN):
+        env = {"PROVISIONING_SCRIPT": "", "OPEN_BUTTON_PORT": "8188"}
+        if profile != KLEIN:
+            env["COMFYUI_ARGS"] = ("--disable-auto-launch --port 18188 --bf16-unet --bf16-text-enc "
+                                   "--disable-all-custom-nodes")
         result = self.request("PUT", f"/v0/asks/{int(offer['id'])}/", {
-            "label": label, "template_hash_id": template, "disk": DISK_GB, "runtype": "ssh_direct",
-            "cancel_unavail": True,
-            "env": {"PROVISIONING_SCRIPT": "", "OPEN_BUTTON_PORT": "8188"},
+            "label": label, "template_hash_id": template, "disk": profile.disk_gb, "runtype": "ssh_direct",
+            "cancel_unavail": True, "env": env,
         }, timeout=20)
         if not result.get("success") or not result.get("new_contract"):
             raise VastError("Vast.ai chưa xác nhận hợp đồng thuê máy.")
@@ -158,9 +196,37 @@ def metric(value):
     return number if math.isfinite(number) else None
 
 
+def offer_cost(offer, limits, profile):
+    return offer["dph_total"] * limits.minutes / 60 + profile.download_gb * offer["inet_down_cost"]
+
+
+def ranked_offers(api, limits, *, searching=False):
+    profiles = (PROFILES[limits.model],) if limits.model and not searching else PROFILES.values()
+    exact = bool(limits.offer_id) and not searching
+    for profile in profiles:
+        rows = api.offers(limits, profile, exact=exact)
+        for offer in sorted(rows, key=lambda row: (offer_cost(row, limits, profile), -row["inet_down"]))[:6]:
+            yield profile, offer
+
+
+def quote_vast(settings):
+    limits = VastLimits.from_settings(settings)
+    rows = []
+    for profile, offer in ranked_offers(VastAPI(), limits, searching=True):
+        rows.append({
+            "id": offer["id"], "gpu": offer["gpu_name"], "model": profile.id, "label": profile.label,
+            "vramGiB": round(offer["gpu_ram"] / 1024, 1), "ramGiB": round(offer["cpu_ram"] / 1024, 1),
+            "diskGB": profile.disk_gb, "hourlyUsd": offer["dph_total"], "batchMax": profile.max_batch,
+            "downloadGB": profile.download_gb, "downloadUsd": round(profile.download_gb * offer["inet_down_cost"], 4),
+            "estimatedUsd": round(offer_cost(offer, limits, profile), 4),
+        })
+    return {"offers": rows, "checkedAt": utc_now()}
+
+
 class Rental:
-    def __init__(self, folder, job, limits, callback):
+    def __init__(self, folder, job, limits, profile, offer, callback):
         self.job, self.limits, self.callback = job, limits, callback
+        self.profile = profile
         self.lock = RLock()
         label = PREFIX + uuid.uuid4().hex[:18]
         self.path = folder / f"{label}.json"
@@ -169,7 +235,7 @@ class Rental:
         self.row = {
             "label": label, "jobId": job.data["id"], "story": job.data["story"], "chapter": job.data["chapter"],
             "state": "requesting", "requestedAt": utc_now(), "expiresAt": time.time() + limits.minutes * 60,
-            "gpu": limits.gpu, "model": "FLUX.2 Klein 4B FP8", "limitMinutes": limits.minutes,
+            "gpu": offer["gpu_name"], "model": profile.label, "modelId": profile.id, "limitMinutes": limits.minutes,
             "batches": [], "samples": [], "renderSeconds": 0, "images": 0,
         }
 
@@ -182,7 +248,7 @@ class Rental:
     def checkpoint(self):
         self.job.checkpoint()
         if time.monotonic() >= self.deadline:
-            raise VastError(f"Đã đến giới hạn thuê máy {self.limits.minutes} phút.")
+            raise VastDeadline(f"Đã đến giới hạn thuê máy {self.limits.minutes} phút.")
 
     def pause(self, seconds):
         stop_at = min(self.deadline, time.monotonic() + seconds)
@@ -190,6 +256,9 @@ class Rental:
             self.checkpoint()
             time.sleep(min(0.25, max(0, stop_at - time.monotonic())))
         self.checkpoint()
+
+    def remaining(self):
+        return max(0, int(self.deadline - time.monotonic()))
 
 
 def matching_instance(api, row):

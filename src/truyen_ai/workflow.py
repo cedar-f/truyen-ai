@@ -1009,6 +1009,7 @@ class ChapterRun:
                     if earlier and (with_previous != "approved" or earlier["approved"]):
                         references.append({"name": earlier["id"] + " · " + earlier["title"],
                                            "file": earlier["file"], "version": 0, "role": "previous"})
+        visual_direction = "\n\n".join(details)
         if references:
             roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
                      **design_library.BOARDS,
@@ -1031,7 +1032,7 @@ class ChapterRun:
                                      job.get("image_basis"), job.get("needs_regeneration")]))
         return {
             "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
-            "visualDirection": authored, "visualStyle": style if style not in authored else "",
+            "visualDirection": visual_direction, "visualStyle": "",
             "visualExtra": extra,
         }
 

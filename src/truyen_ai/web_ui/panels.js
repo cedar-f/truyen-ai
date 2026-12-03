@@ -28,6 +28,8 @@ const artStatus = {"Đã duyệt":"done","Chờ duyệt":"waiting","Cần tạo 
   "Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
 export const imageStatus = item => statusIcon(artStatus[item.status], item.status);
 export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc"].includes(item.status);
+export const imageBatchApprovable = item => item.status==="Chờ duyệt" && !item.quality?.issues.length &&
+  (item.origin!=="vast-comfy" || item.quality?.checked);
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
 export const button = (label, action, extra = "", value = "", disabled = false) =>
   '<button type="button" class="button '+h(extra)+'" data-action="'+h(action)+'" data-value="'+h(value)+'"'+(disabled?" disabled":"")+'>'+h(label)+'</button>';
@@ -465,7 +467,47 @@ export function stepStudio(boot,data,ui,node,repairs="",selectedIssue="") {
   }
 }
 
-export function stepForm(data, models, geminiModels, node, scope, editing, suggestion) {
+export function vastPricing(settings, defaults) {
+  return Object.fromEntries(Object.entries(defaults).map(([key,value])=>[key,settings[key]??value]));
+}
+
+export function vastPriceKey(settings, defaults) {
+  const values=vastPricing(settings,defaults);
+  return [values.vastMinRate,values.vastRate,values.vastMinutes].map(Number).join("|");
+}
+
+function vastFields(settings, gpu) {
+  const {models,defaults,quote}=gpu;
+  const values=vastPricing(settings,defaults);
+  const rows=quote?.offers||[];
+  const saved=settings.vastModel+(settings.vastOffer?"|"+settings.vastOffer:"");
+  const chosen=settings.vastModel?saved:"";
+  const offered=rows.some(row=>row.model+"|"+row.id===chosen);
+  const match=rows.find(row=>row.model+"|"+row.id===chosen)||(!chosen?rows[0]:null);
+  const auto=rows[0]?"Đề xuất · "+rows[0].gpu+" · "+rows[0].label:"Đề xuất tự động khi chạy";
+  const money=value=>Number(value).toLocaleString("vi-VN",{minimumFractionDigits:2,maximumFractionDigits:4});
+  const batch=match?.batchMax||models.find(row=>row.id===settings.vastModel)?.batchMax||8;
+  return '<fieldset class="gpu-options stack"><legend>Máy Vast.ai và model tạo ảnh</legend><div class="field-row">'+
+    field("Giá tối thiểu (USD/giờ)",'<input type="number" name="vastMinRate" min="0" max="2" step="0.001" required value="'+h(values.vastMinRate)+'">')+
+    field("Giá tối đa (USD/giờ)",'<input type="number" name="vastRate" min="0.01" max="2" step="0.001" required value="'+h(values.vastRate)+'">')+
+    field("Phút tối đa mỗi lượt",'<input type="number" name="vastMinutes" min="5" max="60" required value="'+h(values.vastMinutes)+'">')+'</div>'+
+    '<div class="actions">'+button("Tải máy và model","vast-load-offers","small", "",quote?.loading)+'</div>'+
+    (quote?.error?callout(quote.error,"info"):quote?.loading?'<p role="status" class="muted">Đang lấy báo giá Vast.ai…</p>':
+      quote?.offers?.length===0?callout("Chưa có máy phù hợp với tầm giá này.","info"):"")+
+    field("Chọn máy và model",'<select name="vastChoice" aria-label="Chọn máy và model">'+option("",auto,chosen)+
+      models.map(row=>option(row.id,"Máy tự chọn · "+row.label,chosen)).join("")+
+      (settings.vastOffer&&!offered?option(chosen,"Máy đã lưu #"+settings.vastOffer+" · Tải để đối chiếu giá",chosen):"")+
+      rows.map((row,index)=>option(row.model+"|"+row.id,
+        (index===0?"Đề xuất · ":"")+row.gpu+" · "+row.vramGiB+" GiB · "+money(row.hourlyUsd)+" USD/giờ · "+row.label,
+        chosen)).join("")+'</select>')+
+    (match?'<p class="gpu-quote" role="status">'+h(match.gpu)+" · "+h(match.ramGiB)+" GiB RAM · "+h(match.diskGB)+
+      " GB đĩa. Ước tính theo thời lượng đã nhập và một lượt tải model <strong>"+
+      h(money(match.estimatedUsd))+" USD</strong>, trong đó tải model khoảng "+h(money(match.downloadUsd))+" USD.</p>":"")+
+    field("Batch tối đa",'<input type="number" name="vastBatch" min="1" max="'+batch+'" required value="'+h(Math.min(Number(values.vastBatch),batch))+'">')+
+    '<p class="muted">Studio kiểm tra lại giá khi bắt đầu. ChatGPT kiểm ảnh và sửa tối đa một lượt trên cùng máy trong thời gian thuê.</p></fieldset>';
+}
+
+export function stepForm(data, models, geminiModels, node, scope, editing, suggestion, gpu, geminiAccount) {
   const art = node.action === "art";
   const imageAI=["approve-characters","approve-sets","gemini"].includes(node.action);
   const canUseAI = ["read","write","review","ai","approve-script"].includes(node.action) || imageAI || art;
@@ -474,11 +516,13 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const read = node.action === "read";
   const gemini = read && settings.provider === "gemini";
   const vast = imageAI && settings.imageProvider === "vast";
-  return '<form class="stack" data-form="step-config" data-provider="'+(gemini?"gemini":"codex")+'">'+
-    field("Tên bước",'<input id="config-title" type="text" name="title" maxlength="120" required value="'+h(node.title)+'">')+
+  const description=field("Tên bước",'<input id="config-title" type="text" name="title" maxlength="120" required value="'+h(node.title)+'">')+
     field("Ghi chú hiển thị",'<input id="config-note" type="text" name="note" maxlength="1000" value="'+h(node.note)+'">')+
     field(canUseAI?"Mô tả công việc (dùng khi chạy)":"Mô tả công việc",'<textarea id="config-description" name="description" rows="2" maxlength="3000">'+h(node.description)+'</textarea>')+
-    field(art?"Chỉ dẫn tạo hình":"Prompt của bước",'<textarea id="config-prompt" name="prompt" rows="4" maxlength="18000">'+h(node.prompt)+'</textarea>')+
+    field(art?"Chỉ dẫn tạo hình":"Prompt của bước",'<textarea id="config-prompt" name="prompt" rows="4" maxlength="18000">'+h(node.prompt)+'</textarea>');
+  const executionFirst=!editing && (read || imageAI);
+  return '<form class="stack" data-form="step-config" data-vast-range="'+h(vastPriceKey(settings,gpu.defaults))+'">'+
+    (executionFirst?"":description)+
     (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("","Tự động dùng Codex khi đã kết nối",settings.artMode||"")+
       option("local","Từ kịch bản trên máy",settings.artMode)+
       option("codex","Codex soạn prompt",settings.artMode)+'</select>')+
@@ -491,17 +535,16 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
     (imageAI ? field("Nhà cung cấp tạo ảnh",'<select name="imageProvider">'+
       option("codex","ChatGPT · ImageGen",settings.imageProvider||"codex")+
       option("vast","Vast.ai · ComfyUI",settings.imageProvider)+'</select>'):"")+
-    (gemini ? field("Model Gemini",'<select id="step-model">'+
-      option("","Đề xuất theo tài khoản",settings.model||"")+
-      (settings.model&&!geminiModels.some(model=>model.id===settings.model)?option(settings.model,settings.model,settings.model):"")+
-      geminiModels.map(model=>option(model.id,model.name,settings.model)).join("")+'</select>') :
+    (gemini ? field("Model Gemini",'<select id="step-gemini-model" name="geminiModel">'+
+      option("","Đề xuất theo tài khoản",settings.geminiModel||"")+
+      (settings.geminiModel&&!geminiModels.some(model=>model.id===settings.geminiModel)?
+        option(settings.geminiModel,settings.geminiModel+" · Chưa có trong danh sách",settings.geminiModel):"")+
+      geminiModels.map(model=>option(model.id,model.name,settings.geminiModel)).join("")+'</select>')+
+      (geminiAccount.state!=="connected"?button("Kết nối Gemini","gemini-account","small"):"") :
       canUseAI && !vast ? modelFields(models,settings,"step",data.defaults) : "")+
-    (vast ? '<p class="muted">FLUX.2 Klein 4B FP8 · RTX 3090 mặc định</p><div class="field-row">'+
-      field("Giá tối đa (USD/giờ)",'<input type="number" name="vastRate" min="0.01" max="2" step="0.001" value="'+h(settings.vastRate||"0.35")+'">')+
-      field("Phút tối đa/lượt",'<input type="number" name="vastMinutes" min="5" max="60" value="'+h(settings.vastMinutes||"25")+'">')+
-      field("Batch tối đa",'<input type="number" name="vastBatch" min="1" max="8" value="'+h(settings.vastBatch||"4")+'">')+'</div>' : "")+
-    (imageAI?collapsible("Model Codex kiểm duyệt ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
-      "audit",{...data.defaults,...settings})):"")+
+    (vast?vastFields(settings,gpu):"")+
+    (imageAI?collapsible("Model ChatGPT kiểm định ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
+      "audit",vast?data.defaults:{...data.defaults,...settings})):"")+
     (read&&!gemini?field("Số đoạn đọc cùng lúc",'<select name="readWorkers">'+
       option("","Mặc định theo kết nối",settings.readWorkers||"")+option("1","1 · Tuần tự",settings.readWorkers)+
       option("2","2 · Song song",settings.readWorkers)+'</select>'):"")+
@@ -516,6 +559,7 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
       option("show","Hiện nhãn trên hình",settings.sceneLabels)+'</select>')+
       field("Khổ video",'<select name="resolution">'+option("720p","HD · 1280 × 720",settings.resolution||"720p")+
       option("1080p","Full HD · 1920 × 1080",settings.resolution)+'</select>') : "")+
+    (executionFirst?description:"")+
     (editing ? '<div class="stack"><p class="label">Chạy sau các bước</p>'+
       (list.filter(row=>row.id!==node.id).map(row=>'<label class="inline-check"><input type="checkbox" name="after" value="'+h(row.id)+'"'+
         (node.after.includes(row.id)?" checked":"")+'> '+h(row.title)+'</label>').join("")||'<p class="muted">Bước đầu tiên của flow.</p>')+'</div>' : "")+
@@ -544,6 +588,7 @@ export function gpuStats(row) {
     h(Math.round(metrics[key]))+(metrics[totalKey]?' / '+h(Math.round(metrics[totalKey])):"")+suffix+'</span>';
   return '<div class="meter-line gpu-metrics">'+
     '<strong>'+h(row.gpu)+'</strong>'+
+    (row.state==="reviewing"?'<span>ChatGPT đang kiểm ảnh</span>':'')+
     (row.instanceId?'<span>#'+h(row.instanceId)+'</span>':'')+
     (row.lastBatch?'<span>Batch '+h(row.lastBatch.batchSize)+'</span>':'')+
     metric("cpuPct","CPU","%")+metric("gpuPct","GPU","%")+

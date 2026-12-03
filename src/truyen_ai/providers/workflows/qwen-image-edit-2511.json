@@ -1,0 +1,12 @@
+{
+  "unet_name": "qwen_image_edit_2511_bf16.safetensors",
+  "clip_name": "qwen_2.5_vl_7b.safetensors",
+  "vae_name": "qwen_image_vae.safetensors",
+  "steps": 40,
+  "negative_prompt": "duplicated characters, copied character sheet, misplaced faces, broken anatomy, floating props, unwanted text, watermark, muddy details",
+  "models": {
+    "diffusion_models/qwen_image_edit_2511_bf16.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors",
+    "text_encoders/qwen_2.5_vl_7b.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b.safetensors",
+    "vae/qwen_image_vae.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors"
+  }
+}

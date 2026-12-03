@@ -91,10 +91,11 @@ Lấy revision mới từ `GET /api/view` ngay trước thao tác ghi. `sourceRe
 | GET /api/gemini/account | Trạng thái Antigravity và các nhóm hạn mức tài khoản |
 | GET /api/gemini/models | Model thực sự hiện trong tài khoản, gồm model đề xuất |
 | POST /api/gemini/login | Mở cửa sổ Antigravity để hoàn tất đăng nhập Google |
+| POST /api/vast/offers | Tra các cặp máy và model theo `vastMinRate`, `vastRate`, `vastMinutes`. Trả báo giá gồm đĩa, VRAM, RAM và phí ước tính. Không tạo hợp đồng. |
 | GET /api/vast/runs?story=... | Tối đa 30 lượt gần đây của bộ, gồm các mẫu tài nguyên và từng batch |
 | POST /api/vast/recover | Đối soát và hủy các máy còn ghi trong nhật ký riêng của kho dữ liệu |
 
-Việc lưu flow dùng các điểm vào cũ. Cấu hình bước Đọc hiểu nhận **provider** là **gemini** và model từ danh sách Antigravity. Cấu hình bước ảnh nhận **imageProvider** là **vast**, cùng **vastRate**, **vastMinutes**, **vastBatch** và model Codex dùng kiểm duyệt. Tên action lịch sử **gemini** của bước Khung truyện được giữ để mở cấu hình và trạng thái của dự án v2.
+Việc lưu flow dùng các điểm vào cũ. Với Đọc hiểu, `provider=gemini` dùng `geminiModel` từ Antigravity. Model Codex vẫn lưu ở `model`. Studio chuyển giá trị Gemini cũ sang trường mới khi đọc flow. Cấu hình ảnh Vast.ai nhận `imageProvider=vast`, dải `vastMinRate` và `vastRate`, `vastMinutes`, `vastBatch`, tùy chọn `vastModel` và `vastOffer`, cùng `auditModel` và `auditEffort` của ChatGPT. `vastOffer` luôn đi cùng `vastModel`. Bỏ mã offer để tự tìm máy cho model. Tên action lịch sử `gemini` của bước Khung truyện vẫn dùng cho dữ liệu flow cũ.
 
 Các API ghi yêu cầu **X-Studio-Token** từ **/api/bootstrap** và chỉ phục vụ qua giao diện loopback. Job GPU tiếp tục dùng đường chạy, hủy, theo dõi tiến độ và nhập ảnh của Studio. Dữ liệu GPU hoạt động có mặt trong job và báo cáo bước. Việc kiểm duyệt tiếp tục ghi số token theo từng lần gọi provider.
 
@@ -102,6 +103,6 @@ Các API ghi yêu cầu **X-Studio-Token** từ **/api/bootstrap** và chỉ ph�
 
 - **providers/gemini.py** quản lý Antigravity CLI, ba điểm vào model, usage, login và lượt đọc JSON theo schema. Mỗi lượt chạy trong thư mục tạm với policy của Studio. Lượt đọc không cần công cụ của agent vì Studio gửi văn bản đã tách.
 - **providers/vast.py** tìm offer, kiểm tra giá và vòng đời máy, lưu journal để đối soát khi khởi tạo, lỗi hoặc hủy.
-- **providers/worker.py** lấy khóa từ Credential Manager, mở SSH riêng cho mỗi máy, khởi tạo ComfyUI, lấy mẫu tài nguyên và thu hồi. **providers/comfy.py** xây graph và chọn batch theo dữ liệu đo được.
-- **providers/workflows/** chứa danh mục trọng số công khai và node ghép điều kiện FLUX.2 trên worker. App gọi các route ComfyUI qua SSH tunnel trên loopback. [Tài liệu ComfyUI Server](https://docs.comfy.org/development/comfyui-server/comms_routes).
+- **providers/worker.py** mở SSH riêng cho máy, cài trọng số, lấy mẫu tài nguyên và thu hồi. **providers/comfy.py** xây đồ thị và chọn batch. Studio giữ session GPU trong lúc ChatGPT kiểm ảnh và gom lượt sửa.
+- **providers/gpu_profiles.py** định nghĩa GPU, bộ nhớ, đĩa và batch cho từng model. **providers/workflows/** chứa danh mục trọng số và node FLUX.2. App gọi ComfyUI qua SSH tunnel trên loopback. [Tài liệu ComfyUI Server](https://docs.comfy.org/development/comfyui-server/comms_routes).
 - **prompt_library.py** đọc prompt theo vai, từ gói Studio và từ bản kịch bản của từng chương. Ảnh trả về vẫn phải khớp revision ở lớp **workflow.py**.

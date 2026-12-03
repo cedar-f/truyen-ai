@@ -20,7 +20,7 @@ Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa 
 
 - Cột trái mở các bộ và chương đã có. Dùng dấu cộng để tạo bộ hoặc đưa văn bản UTF-8 vào chương. Mỗi bộ có hồ sơ nhân vật, flow và giọng riêng.
 - **Flow 1 · Cả bộ** mở hồ sơ nhân vật và thư viện bối cảnh, gọi Flow 2 cho chương đã chọn rồi xem kết quả bàn giao. **Chương kế tiếp** tìm chương đầu tiên còn việc theo mục lục.
-- **Flow 2 · Từng chương** đọc hiểu, biên kịch, kiểm định, duyệt kịch bản, chuẩn bị tạo hình, duyệt mẫu nhân vật, dựng bối cảnh, duyệt khung, làm giọng, dựng video và duyệt bản dựng.
+- **Flow 2 · Từng chương** đặt nhánh giọng ngang hàng với bước chuẩn bị hình. Mẫu nhân vật và nền đứng cùng tầng, hội tụ tại khung truyện. Bước dựng video nhận cả ảnh lẫn giọng.
 - Dùng **Chỉnh flow** để thêm, xóa, đổi thứ tự hoặc đổi phụ thuộc. Trong panel bên phải, mở **Bước** rồi chọn **Cấu hình bước** để đổi tên, mô tả, prompt và model. Với các bước có phụ thuộc, đổi các ô **Chạy sau các bước** để dời thứ tự thực thi. **Sao chép flow** lấy một flow từ dự án khác đã có chương. Bấm **Lưu flow** để áp dụng phiên bản mới cho dự án hiện tại.
 
 ## Chỉnh flow và điều kiện chạy lại
@@ -49,19 +49,25 @@ Mở dự án và chọn chương ở cột trái. Sơ đồ flow và panel làm
 
 | Nút | Dùng khi nào | Cách đi qua các bước |
 | --- | --- | --- |
-| **Chạy bước** | Chạy riêng một việc, chẳng hạn kiểm định lại hoặc dựng lại video | Chạy node đã chọn nếu đủ đầu vào. |
-| **Chạy toàn flow** | Muốn duyệt từng cổng quan trọng | Dùng AI sửa ở cổng kịch bản. Sau khi sửa, Studio dừng cho người dùng xem nếu chỉ còn góp ý. Báo cáo sạch được tự duyệt. Các cổng ảnh và video vẫn chờ người vận hành. |
-| **Run all with AI** | Muốn tự động từ kịch bản đến bàn giao một chương | Dùng ngưỡng ảnh hưởng để xét kịch bản. Chạy tiếp qua các cổng hình và bản dựng khi kiểm tra đạt. Có ở **Flow 2**. |
+| **Chạy bước** | Chạy riêng bước đang chọn | Dùng cấu hình đã lưu. Bước ảnh Vast.ai tạo và kiểm các ảnh đủ đầu vào, rồi chờ duyệt. |
+| **Chạy toàn flow** | Muốn duyệt các sản phẩm trước khi đi tiếp | Dùng AI sửa ở cổng kịch bản và dừng nếu còn góp ý. Bước Vast.ai tạo, kiểm và sửa ảnh theo cấu hình. Các ảnh và bản dựng chờ duyệt. Các nhánh media đủ điều kiện vẫn có thể tiến hành. |
+| **Run all with AI** | Muốn tự động từ kịch bản đến bàn giao một chương | Dùng ngưỡng ảnh hưởng để xét kịch bản. Tự duyệt ảnh và bản dựng đạt. Có ở cả **Flow 1** và **Flow 2**. |
 
 Dùng **Tiếp tục Flow 1** hoặc **Tiếp tục Flow 2** sau khi xử lý cổng chờ. Studio dùng lại kết quả hợp lệ của chương. Với lượt đang chạy, xem tiến độ ở **Công việc** hoặc chọn node trên sơ đồ.
 
 ### Cấu hình Run all with AI
 
-1. Mở chương cần chạy và chọn **Flow 2 → Run all with AI**.
+1. Mở chương cần chạy và chọn **Run all with AI**. Hộp thoại liệt kê nhà cung cấp đọc, model và các giới hạn GPU đã lưu. Flow 1 gọi Flow 2 cho chương đang chọn.
 2. Nhập **Timeout mỗi lượt AI** tính theo phút và **Ngưỡng ảnh hưởng** từ 0 đến 10. Dự án mới mặc định 60 phút và ngưỡng 4. Với ngưỡng 4, góp ý 3 điểm cho phép đi tiếp, góp ý đúng 4 điểm còn phải sửa.
 3. Bấm **Chạy chương**. Studio lưu hai số theo dự án và giữ cấu hình cho lượt chạy. Xem **Nhật ký** của bước để đối chiếu vòng kiểm định, bản sửa và lý do đi tiếp hoặc dừng.
 
 Chế độ này tự áp dụng bản sửa cho nhận xét ở ngưỡng trở lên và kiểm định lại. Khi hết lỗi và chỉ còn góp ý dưới ngưỡng, Studio tự tạo ảnh qua nhà cung cấp đã chọn, dùng Codex kiểm tra và duyệt ảnh đủ điều kiện, rồi chạy giọng và dựng video. Studio kiểm tra kỹ thuật MP4 rồi lưu bản bàn giao của chương. Ảnh còn vấn đề sau lần sửa, lượt giọng cần nhập tay và bước xác nhận thủ công sẽ được đánh dấu để xử lý. Tiếp tục từ các kết quả đã lưu khi đầu vào sẵn sàng.
+
+### Đặt model và ngân sách theo bước
+
+- Với **Đọc hiểu**, chọn Gemini để hiện danh sách model Antigravity của tài khoản Google. Lựa chọn ChatGPT dùng danh sách Codex. Chạy từ panel chat kế thừa model của flow, còn model trong panel chỉ dùng cho cuộc trò chuyện.
+- Với **Mẫu nhân vật**, **Dựng bối cảnh** hoặc **Duyệt khung truyện**, chọn Vast.ai, nhập tầm giá và bấm **Tải máy và model**. Đề xuất ưu tiên Qwen BF16 khi tìm được máy đủ cấu hình. Có thể ghim một báo giá hoặc chỉ giữ model và để Studio chọn máy theo giá khi chạy.
+- Đặt riêng model ChatGPT kiểm định ảnh. Studio giữ một máy qua lượt tạo và một lượt sửa ảnh nếu còn thời gian, rồi xác nhận thu hồi. Xem ảnh được đánh dấu khi hết giờ hoặc còn lỗi. [Cấu hình và cách tính giá GPU](v3.md#thuê-và-dùng-gpu).
 
 Rê chuột vào biểu tượng hoặc dùng Tab để hiện tên trạng thái. Dấu ✓ xanh lá là hoàn tất, dấu × đỏ là lỗi, vòng xoay tím là đang chạy và dấu ! màu hổ phách là cần xử lý. Đồng hồ xám báo thiếu đầu vào, chấm xám báo sẵn sàng. Studio giảm chuyển động theo thiết lập hệ điều hành.
 

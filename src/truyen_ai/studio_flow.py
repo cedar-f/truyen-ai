@@ -16,9 +16,9 @@ ACTIONS = {
     "review": ("Kiểm định", "So kịch bản với nguồn và hồ sơ nối mạch.", "ai"),
     "approve-script": ("Duyệt kịch bản", "Bạn xem ghi chú và chốt lời trước khi dựng hình.", "gate"),
     "art": ("Chuẩn bị tạo hình", "Lấy ảnh mẫu theo vai và chuẩn bị prompt cho từng cảnh.", "image"),
-    "approve-characters": ("Duyệt mẫu nhân vật", "Chốt khuôn mặt và tạo hình nhân vật để các khung dùng lại.", "gate"),
-    "approve-sets": ("Dựng bối cảnh", "Chốt ảnh chuẩn, bố trí và biến thể cho từng cụm cảnh.", "gate"),
-    "gemini": ("Duyệt khung truyện", "Tạo hoặc nhập ảnh cho từng cảnh rồi duyệt khung hình.", "gate"),
+    "approve-characters": ("Duyệt mẫu nhân vật", "Tạo, kiểm ảnh và chốt nhận diện cho các khung truyện.", "gate"),
+    "approve-sets": ("Dựng bối cảnh", "Tạo, kiểm ảnh và chốt nền cùng biến thể của cụm cảnh.", "gate"),
+    "gemini": ("Duyệt khung truyện", "Tạo hoặc nhập từng khung, kiểm tra nối cảnh và duyệt ảnh.", "gate"),
     "voice": ("Giọng đọc", "Chọn giọng, nghe thử và tạo hoặc nhập âm thanh cho từng lượt lời.", "audio"),
     "render": ("Dựng video", "Ráp ảnh, giọng và phụ đề để xem thử.", "video"),
     "approve-video": ("Duyệt bản dựng", "Xem MP4 và chốt bản bàn giao cho chương sau.", "gate"),
@@ -65,19 +65,25 @@ def text(value, limit: int, label: str) -> str:
 def settings(value: dict) -> dict:
     if not isinstance(value, dict):
         raise StoryError("Cấu hình bước cần là một đối tượng.")
-    result = {field: text(value.get(field, ""), 100, field) for field in ("model", "effort", "auditModel", "auditEffort")}
+    result = {field: text(value.get(field, ""), 100, field) for field in (
+        "model", "effort", "geminiModel", "auditModel", "auditEffort",
+    )}
+    if result["geminiModel"] and not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", result["geminiModel"]):
+        raise StoryError("Chọn model Gemini trong danh sách Antigravity.")
     for field, choices in CHOICES.items():
         selected = value.get(field, "")
         if selected and selected not in choices:
             raise StoryError(f"Giá trị {field} chưa được hỗ trợ.")
         result[field] = selected or ""
-    gpu = {key: value[key] for key in ("vastRate", "vastMinutes", "vastBatch") if value.get(key)}
+    fields = {"vastMinRate": "min_rate", "vastRate": "rate", "vastMinutes": "minutes", "vastBatch": "batch",
+              "vastModel": "model", "vastOffer": "offer_id"}
+    gpu = {key: value[key] for key in fields if key in value and value[key] not in ("", None)}
     if gpu:
         from .providers.vast import VastLimits
         limits = VastLimits.from_settings(gpu)
-        for key, val in (("vastRate", limits.rate), ("vastMinutes", limits.minutes), ("vastBatch", limits.batch)):
+        for key, attr in fields.items():
             if key in gpu:
-                result[key] = str(val)
+                result[key] = str(getattr(limits, attr))
     return {key: entry for key, entry in result.items() if entry}
 
 
@@ -156,6 +162,11 @@ def checked(scope: str, document: dict) -> dict:
             "after": list(dict.fromkeys(deps)),
             "settings": settings(node.get("settings", {})),
         })
+        config = clean[-1]["settings"]
+        if action == "read" and config.get("model", "").startswith("gemini-"):
+            config.setdefault("geminiModel", config.pop("model"))
+            config.setdefault("provider", "gemini")
+            config.pop("effort", None)
         note = text(node.get("note", ""), 1000, "Ghi chú hiển thị")
         if note:
             clean[-1]["note"] = note

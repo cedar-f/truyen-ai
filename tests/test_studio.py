@@ -1,5 +1,6 @@
 """Studio regressions for resumable flows and draft handoff."""
 from base64 import b64encode
+from contextlib import contextmanager
 from io import BytesIO
 import json
 import tempfile
@@ -20,6 +21,7 @@ from truyen_ai.agents import CodexTimeout
 from truyen_ai.contracts import CONTRACTS
 from truyen_ai.image_review import REFERENCE_REVIEW_SCHEMA, REVIEW_SCHEMA
 from truyen_ai.media import RATE, ffmpeg, import_audio
+from truyen_ai.providers.gpu_profiles import QWEN
 from truyen_ai.store import Store, StoryError, digest, json_text, read_json, write_json
 from truyen_ai.studio import Studio
 from truyen_ai.studio_repairs import REPAIR_SCHEMA
@@ -117,6 +119,111 @@ class StudioTests(unittest.TestCase):
         node = next(node for node in flow["nodes"] if node["id"] == step)
         node.update(values)
         self.studio.set_flow(self.story, "2", flow)
+
+    def test_gemini_read_uses_its_saved_model_independently_of_codex_choices(self):
+        chosen = "gemini-test-reading"
+
+        class Reader:
+            name, label = "gemini", "Gemini fixture"
+
+            def options(reader, model):
+                self.assertEqual(chosen, model)
+                return {"model": model, "provider": "gemini"}
+
+            def turn(reader, prompt, options, **kwargs):
+                self.assertEqual(CONTRACTS["read-batch"], kwargs["schema"])
+                payload = json.loads(prompt.rsplit("\nDữ liệu\n", 1)[1])
+                return {"model": options["model"], "text": json.dumps({"sections": [
+                    {"segment_id": part["segment_id"], "facts": {"events": [], "speakers": [], "uncertainties": []}}
+                    for part in payload["segments"]
+                ]})}
+
+        self.studio.gemini = Reader()
+        self.configure("read", settings={"provider": "gemini", "model": chosen, "effort": "high"})
+        options = self.view()["steps"]["2"][0]["settings"]
+        self.assertEqual({"provider": "gemini", "geminiModel": chosen}, options)
+        job = self.wait_job(self.studio.start_flow(self.story, 1, {
+            "step": "read", "settings": {"model": "codex-chat", "effort": "high"},
+        }))
+        self.assertEqual("done", job["state"], job["message"])
+        self.assertEqual([chosen], job["stepRuns"]["2:read"]["models"])
+        self.assertFalse(self.provider.requests)
+
+    def test_vast_flow_checks_and_repairs_on_same_lease_then_reuses_checked_image(self):
+        self.background(step="read")
+        self.background(step="write")
+        self.background(step="review")
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        self.configure("voice", settings={"voiceMode": "manual"})
+        self.configure("approve-sets", settings={"imageProvider": "vast", "vastRate": ".60", "vastModel": QWEN.id,
+                                                 "auditModel": "chatgpt-vision"})
+        events = []
+        self.provider.status = lambda **_: {"state": "connected"}
+        original_turn = self.provider.turn
+        worker = self.studio.gpu_worker
+
+        def inspect(prompt, options, *, schema, **kwargs):
+            if schema != REVIEW_SCHEMA or options["model"] != "chatgpt-vision":
+                return original_turn(prompt, options, schema=schema, **kwargs)
+            self.assertEqual("chatgpt-vision", options["model"])
+            self.assertNotIn("release", events)
+            events.append("review")
+            return {"text": json.dumps({
+                "issues": [{"code": "background", "message": "Sai mặt bằng"}] if events.count("review") == 1 else [],
+                "prompt": "Giữ đúng hình sân",
+            })}
+
+        self.provider.turn = inspect
+
+        @contextmanager
+        def session(job, settings):
+            events.append("rent")
+            self.assertEqual(QWEN.id, settings["vastModel"])
+            row = {}
+
+            def render(frames, accept):
+                for frame in frames:
+                    events.append("repair" if frame.edit else "render")
+                    if frame.edit:
+                        self.assertIn("Giữ đúng hình sân", frame.prompt)
+                    raw = BytesIO()
+                    Image.new("RGB", (1280, 720), "#113b53" if frame.edit else "#778891").save(raw, "PNG")
+                    accept(frame.tag, raw.getvalue())
+
+            yield SimpleNamespace(profile=QWEN, row=row, remaining=lambda: 300, save=lambda **fields: row.update(fields)), render
+            events.append("release")
+
+        worker.session = session
+        job = self.background()
+        self.assertEqual("waiting", job["state"], job["message"])
+        self.assertEqual("approve-sets", job["step"])
+        self.assertEqual(["rent", "render", "review", "repair", "review", "release"], events)
+        background = next(item for item in self.view()["images"] if item["kind"] == "background")
+        self.assertTrue(background["quality"]["checked"])
+        self.assertEqual("Chờ duyệt", background["status"])
+        self.assertEqual("waiting", self.background(step="approve-sets")["state"])
+        self.assertEqual(["rent", "render", "review", "repair", "review", "release"], events)
+        raw = BytesIO()
+        Image.new("RGB", (1280, 720), "#237752").save(raw, "PNG")
+        self.provider.generate_image = lambda *_, **__: {"image": raw.getvalue(), "model": "fixture-model"}
+        auto = self.wait_job(self.studio.start_flow(self.story, 1, {"scope": "1", "autoAll": True}))
+        self.assertEqual("waiting", auto["state"], auto["message"])
+        self.assertEqual("voice", auto["step"])
+        self.assertEqual(1, events.count("rent"))
+        self.assertEqual("Đã duyệt", self.image(background["id"])["status"])
+
+    def test_vast_requires_chatgpt_before_allocating_a_machine(self):
+        self.background()
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        self.configure("approve-sets", settings={"imageProvider": "vast"})
+        image = next(item for item in self.view()["images"] if item["kind"] == "background")
+        with patch.object(self.studio.gpu_worker, "session") as rent:
+            job = self.wait_job(self.studio.start_image(self.chapter, image["id"], image["imageRevision"]))
+        self.assertEqual("error", job["state"])
+        self.assertIn("Kết nối ChatGPT", job["message"])
+        rent.assert_not_called()
 
     def finalize_artifacts(self):
         self.studio.confirm(self.chapter, "2", "approve-script")

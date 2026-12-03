@@ -63,9 +63,15 @@ code,.mono{font-family:Consolas,"Cascadia Mono",monospace}
 .panel-head{padding:14px 16px;border-bottom:1px solid var(--soft);display:flex;align-items:center;gap:8px;justify-content:space-between;min-height:54px}
 .panel-head p{font-size:12px;color:var(--muted);margin-top:4px}
 .flow-board{background-color:#fbfbfe;background-image:radial-gradient(#e0e1f0 1px,transparent 1px);background-size:13px 13px;padding:12px clamp(10px,1.7vw,24px)}
-.flow-nodes{display:grid;gap:8px;max-width:610px;margin:0 auto;padding:0;list-style:none}
-.flow-entry{position:relative}
-.flow-entry:not(:first-child)::before{content:"";position:absolute;width:1px;height:8px;top:-8px;left:30px;background:#b5aecb}
+.flow-nodes{display:grid;gap:12px;max-width:680px;margin:0 auto;padding:0;list-style:none}
+.flow-band{position:relative;min-width:0}
+.flow-band+.flow-band::before{content:"";position:absolute;width:1px;height:12px;top:-12px;left:50%;background:#b5aecb}
+.flow-lane{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0;padding:0;list-style:none}
+.flow-lane.parallel{grid-template-columns:repeat(auto-fit,minmax(min(145px,45%),1fr))}
+.flow-entry{min-width:0}
+.flow-lane.parallel .node{height:100%;gap:6px;padding-inline:7px;grid-template-columns:26px minmax(0,1fr) auto}
+.flow-lane.parallel .node-icon{width:24px;height:26px}
+.flow-lane.parallel .status-icon{width:22px;height:22px}
 .node{position:relative;width:100%;display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:9px;text-align:left;background:var(--white);border:1px solid #e1e4f0;border-radius:10px;padding:6px 9px 6px 11px;min-height:48px;color:inherit;box-shadow:0 1px 3px #1e28540a}
 .node:hover{border-color:#baafe8}
 .node.selected{background:#f7f5ff;border-color:#8c70e8;box-shadow:0 0 0 1px #a999ec6b}
@@ -78,7 +84,12 @@ code,.mono{font-family:Consolas,"Cascadia Mono",monospace}
 .node-icon.gate{color:#89540f;background:#faedda}
 .node-icon.video{color:#2d5d9b;background:#e6effd}
 .node-title{display:block;font-weight:660;font-size:13px;line-height:1.25}
+.node-provider{display:block;margin-top:3px;color:var(--accent-deep);font-size:11px;line-height:1.25}
 .node-detail{display:block;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+.gpu-options{min-width:0;border:1px solid var(--soft);border-radius:10px;padding:10px 12px 12px}
+.gpu-options legend{padding:0 5px;color:var(--text);font-size:12px;font-weight:650}
+.gpu-quote{padding:8px 10px;background:var(--accent-bg);border-radius:7px;font-size:12px;line-height:1.5}
+.run-config-list{margin:0;padding-inline-start:18px;font-size:12px;color:var(--muted);line-height:1.5}
 .status-icon{width:25px;height:25px;display:inline-grid;place-items:center;flex:none;position:relative;
   border-radius:50%;color:var(--muted);background:#f0f1f7;vertical-align:middle}
 .status-icon.done,.status-icon.published{color:var(--green);background:var(--green-bg)}

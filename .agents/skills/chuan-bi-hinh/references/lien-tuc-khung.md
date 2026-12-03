@@ -38,4 +38,4 @@ python .\.agents\skills\chuan-bi-hinh\scripts\xuat_qwen_workflow.py `
 
 Tệp workflow gọi tên ảnh trong thư mục input của ComfyUI. Đưa các ảnh vào thư mục đó với các basename khớp, rồi gửi workflow làm trường `prompt` của API `/prompt` trên ComfyUI đã chuẩn bị. Tùy chọn `--denoise` và `--seed` lưu lựa chọn cho lần sau. Lệnh xuất graph có thể chạy trên máy thường và chỉ ghi tệp JSON. [API ComfyUI](https://docs.comfy.org/development/comfyui-server/comms_routes).
 
-Bộ preset này dùng được cho chương và truyện khác khi thay ảnh đầu vào và prompt. Nút **Vast.ai · ComfyUI** hiện tải FLUX.2 Klein. Dùng preset BF16 qua workflow riêng rồi nhập ảnh vào Studio để duyệt.
+Bộ preset này dùng được cho chương và truyện khác khi thay ảnh đầu vào và prompt. Trong Studio, chọn **Vast.ai · ComfyUI** rồi tải các cặp máy và model để dùng Qwen BF16 hoặc FLUX.2 Klein. Dùng lệnh xuất workflow khi muốn cung cấp bố cục và các ảnh đã cắt trực tiếp cho ComfyUI riêng.

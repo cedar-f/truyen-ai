@@ -5,8 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from truyen_ai.prompt_library import image_prompt_file, prompt
-from truyen_ai.providers.comfy import BatchTuner, Comfy, Frame, graph_for
-from truyen_ai.providers.vast import VastError, VastLimits, release, utc_now
+from truyen_ai.providers.comfy import BatchTuner, Comfy, Frame, graph_for, qwen_graph
+from truyen_ai.providers.gpu_profiles import QWEN
+from truyen_ai.providers.vast import VastAPI, VastError, VastLimits, ranked_offers, release, utc_now
 from truyen_ai.providers.worker import gpu_sample
 from truyen_ai.store import Store, StoryError, digest, write_json
 from truyen_ai.workflow import ChapterRun
@@ -105,6 +106,28 @@ class VastTests(unittest.TestCase):
         for options in ({"vastRate": "nan"}, {"vastMinutes": "99"}, {"vastBatch": "9"}):
             with self.assertRaisesRegex(StoryError, "Vast.ai"):
                 VastLimits.from_settings(options)
+
+    def test_vast_revalidates_exact_offer_within_budget_and_model_resources(self):
+        client = VastAPI("fixture")
+        base = {"gpu_name": "RTX A6000", "gpu_ram": 49140, "cpu_ram": 64000, "inet_down": 900,
+                "inet_down_cost": .002, "inet_up_cost": .003}
+        offers = [{**base, "id": 4, "dph_total": .59}, {**base, "id": 5, "dph_total": .61},
+                  {**base, "id": 6, "dph_total": .45}]
+        client.request = lambda *_, **__: {"offers": offers}
+        with patch.dict("os.environ", {"TRUYEN_AI_VAST_GPU": ""}):
+            options = {"vastRate": ".60", "vastMinRate": ".50", "vastModel": QWEN.id}
+            for pin, ids in (("4", [4]), ("5", []), ("6", []), ("999", [])):
+                limits = VastLimits.from_settings({**options, "vastOffer": pin})
+                self.assertEqual(ids, [row["id"] for _, row in ranked_offers(client, limits)])
+
+    def test_qwen_uses_empty_latent_for_new_frame_and_first_reference_for_edit(self):
+        for edit, latent in ((False, "EmptySD3LatentImage"), (True, "VAEEncode")):
+            graph = qwen_graph(Frame("s001", "A quiet temple", [], 1792, 1008, edit), ["layout.png", "model.png"], 8, "test")
+            sample = next(node["inputs"] for node in graph.values() if node["class_type"] == "KSampler")
+            self.assertEqual(40, sample["steps"])
+            self.assertEqual(latent, graph[sample["latent_image"][0]]["class_type"])
+            encoder = next(node for node in graph.values() if node["class_type"] == "TextEncodeQwenImageEditPlus")
+            self.assertIn("image2", encoder["inputs"])
 
 
 class PromptFilesTests(unittest.TestCase):

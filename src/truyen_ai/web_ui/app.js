@@ -1,6 +1,6 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
-  imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
+  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair, vastPricing, vastPriceKey} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
@@ -14,7 +14,7 @@ const drafts = new Map();
 const configDrafts = new Map();
 const chatDrafts = new Map();
 const chapterKey = () => app.story+":"+app.chapter;
-const configKey = () => app.story+":"+app.scope+":"+app.node;
+const configKey = (id=app.node,scope=app.scope) => app.story+":"+scope+":"+id;
 const chatKey = () => chapterKey()+":"+app.chatId;
 const currentChatJob = () => app.chatJobs.get(app.chatId);
 function editorDrafts() {
@@ -56,6 +56,7 @@ const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", writ
 const app = {
   geminiAccount: {state:"unavailable",groups:[]},
   geminiModels: [],
+  vastQuotes: new Map(),
   boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
   node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
@@ -289,6 +290,39 @@ function pageHeader(title, subtitle, actions="") {
   return '<header class="page-header"><div><h1>'+h(title)+'</h1><p class="page-subtitle">'+h(subtitle)+'</p></div>'+
     (actions?'<div class="actions">'+actions+'</div>':"")+'</header>';
 }
+
+function flowBands(rows) {
+  const depth=new Map(), bands=[];
+  let pending=rows.slice();
+  while (pending.length) {
+    const ready=pending.filter(row=>row.after.every(id=>depth.has(id)));
+    if (!ready.length) {bands.push(pending); break;}
+    for (const row of ready) {
+      const level=Math.max(-1,...row.after.map(id=>depth.get(id)))+1;
+      depth.set(row.id,level);
+      (bands[level]??=[]).push(row);
+    }
+    pending=pending.filter(row=>!depth.has(row.id));
+  }
+  return bands.filter(Boolean);
+}
+
+function vastConfig(settings, id, scope) {
+  const defaults=app.boot.vastDefaults;
+  const quote=app.vastQuotes.get(configKey(id,scope));
+  return {models:app.boot.vastModels,defaults,quote:quote?.range===vastPriceKey(settings||{},defaults)?quote:null};
+}
+
+function flowProviderLabel(node) {
+  const settings=node.settings||{};
+  if (node.action==="read" && settings.provider==="gemini") return "Gemini · Antigravity";
+  if (["approve-characters","approve-sets","gemini"].includes(node.action)) {
+    return settings.imageProvider==="vast"?"Vast.ai · ChatGPT kiểm ảnh":"ChatGPT · ImageGen";
+  }
+  return ["read","write","review","ai"].includes(node.action)||node.action==="art"&&settings.artMode==="codex"
+    ?"ChatGPT · Codex":"";
+}
+
 function presentFlow() {
   const chapter=app.data.chapter;
   const editing=!!app.edit;
@@ -308,7 +342,7 @@ function presentFlow() {
       button("Chỉnh flow","edit-flow","", "",working)+
       button(reviewHold?"Xem kịch bản cần duyệt":paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
         paused?"resume-flow":"run-all","primary","",batchBlocked)+
-      (app.scope==="2"?button("Run all with AI","run-all-ai","","",batchBlocked):"")+
+      button("Run all with AI","run-all-ai","","",batchBlocked)+
       (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",batchBlocked) : "")+
       (app.scope==="1"?button("Chương kế tiếp","run-next","", "",batchBlocked):""));
   const tabs='<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+["1","2"].map(scope=>
@@ -316,19 +350,22 @@ function presentFlow() {
     (scope==="1"?" · Cả bộ":" · Từng chương")+'</button>').join("")+
     '</div><div class="progress-caption"><strong id="progress-count" aria-live="polite">'+complete+'/'+steps().length+'</strong> bước hoàn tất</div></div>';
   const tools=editing?'<div class="actions">'+button("Sao chép flow","copy-flow","small")+button("＋ Thêm bước","add-step","small subtle")+'</div>':"";
-  const nodes=rows.map((row,index)=>{
+  const nodes=flowBands(rows).map(band=>'<li class="flow-band"><ul class="flow-lane'+
+    (band.length>1?' parallel':'')+'">'+band.map(row=>{
     const view=editing?"":visibleState(row);
     const kind=app.boot.actions[row.action]?.kind || "";
+    const provider=flowProviderLabel(row);
     const suggestion=providerSuggestion(row);
-    const adjacent=index>0&&row.after.length===1&&row.after[0]===rows[index-1].id;
-    const after=row.after.length && (!adjacent || editing)
+    const after=row.after.length && (row.after.length>1 || band.length>1 || editing)
       ? "Sau "+row.after.map(id=>rows.find(item=>item.id===id)?.title||id).join(", ") : "";
-    return '<li class="flow-entry'+(adjacent?" flow-linked":"")+'"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
+    return '<li class="flow-entry"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
       '" data-action="node" data-value="'+h(row.id)+'"><span class="node-icon '+h(kind)+'" aria-hidden="true">'+h(nodeIcons[row.action]||"·")+
-      '</span><span><span class="node-title">'+h(row.title)+(suggestion?' <span class="suggest-tag" title="'+h(suggestion.label)+'">Suggest</span>':"")+
-      '</span><span class="node-detail">'+h(after||row.note||row.description)+'</span></span>'+
-      (editing?'<small>'+String(index+1).padStart(2,"0")+'</small>':statusIcon(view,undefined,true))+'</button></li>';
-  }).join("");
+      '</span><span><span class="node-title">'+h(row.title)+'</span>'+
+      (provider?'<span class="node-provider">'+h(provider)+
+        (suggestion?' <span class="suggest-tag" title="'+h(suggestion.label)+'">Suggest</span>':"")+'</span>':"")+
+      '<span class="node-detail" title="'+h(after||row.note||row.description)+'">'+h(after||row.note||row.description)+'</span></span>'+
+      (editing?'<small>'+String(rows.indexOf(row)+1).padStart(2,"0")+'</small>':statusIcon(view,undefined,true))+'</button></li>';
+  }).join("")+'</ul></li>').join("");
   const pipeline='<section class="panel"><header class="panel-head"><div><h2>'+ (editing?"Chỉnh quy trình":"Sơ đồ quy trình")+'</h2>'+
     '</div>'+tools+'</header><div class="flow-board"><ol class="flow-nodes">'+nodes+'</ol></div><div id="flow-activity" class="activity"></div></section>';
   let inspector;
@@ -341,7 +378,7 @@ function presentFlow() {
     const logging=!editing && app.tab==="log";
     const draft=configured&&!editing?configDrafts.get(configKey()):null;
     const currentData=editing ? {...app.data,flows:{...app.data.flows,[app.scope]:app.edit}} : app.data;
-    const hasSubtasks=["read","write","review","art"].includes(node.action) ||
+    const hasSubtasks=["read","write","review","art"].includes(node.action) || node.settings.imageProvider==="vast" ||
       (node.action==="voice" && node.settings.voiceMode!=="manual");
     const toolsForStep=editing ? '<div class="actions">'+button("↑","move-step","small","-1",index===1)+
       button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",rows.length===1)+'</div>':
@@ -364,7 +401,7 @@ function presentFlow() {
         '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
         configured?stepForm(currentData,app.models,app.geminiModels,draft?.value??node,app.scope,editing,
-          providerSuggestion(draft?.value??node)):
+          providerSuggestion(draft?.value??node),vastConfig((draft?.value??node).settings),app.geminiAccount):
         '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);
@@ -697,7 +734,7 @@ async function startScriptRepairs(sceneId="") {
 }
 function imageBatchItems(kind, generating) {
   return app.data.images.filter(item=>item.kind===kind && (generating ?
-    ["Chờ ảnh","Cần tạo lại"].includes(item.status) : item.status==="Chờ duyệt" && !item.quality?.issues.length));
+    ["Chờ ảnh","Cần tạo lại"].includes(item.status) : imageBatchApprovable(item)));
 }
 function selectImage(item) {
   if (!item) return;
@@ -724,7 +761,7 @@ function refreshImageControls() {
   const review=imageBatchItems(item.kind,false);
   const regenerate=pending.filter(row=>row.status==="Cần tạo lại").length;
   const held=app.data.images.filter(row=>row.kind===item.kind && imageLocked(row)).length;
-  const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && row.quality?.issues.length).length;
+  const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && !imageBatchApprovable(row)).length;
   const dirtyBatch=pending.some(hasImagePromptDraft) || review.some(hasImagePromptDraft);
   const batchControls=[
     ["image-run-all","Chạy tất cả",pending],["image-approve-all","Duyệt tất cả",review],
@@ -923,7 +960,12 @@ function providerSuggestion(node) {
     return {label:model?.name||"Gemini",model:model?.id,reason:"Đọc theo cụm đoạn, lưu kết quả theo mã nguồn."};
   }
   if (node.settings?.imageProvider==="vast") {
-    return {label:"FLUX.2 Klein 4B FP8",reason:"Tạo ảnh với mẫu nhân vật, bối cảnh và các tài liệu tham chiếu đã chọn."};
+    const {models,quote}=vastConfig(node.settings,node.id,"2");
+    const offered=quote?.offers?.find(row=>row.model===node.settings.vastModel && row.id===Number(node.settings.vastOffer))||
+      (!node.settings.vastModel?quote?.offers?.[0]:null);
+    const model=models.find(row=>row.id===node.settings.vastModel);
+    return {label:offered?offered.gpu+" · "+offered.label:model?.label||"Qwen BF16 nếu có máy phù hợp",
+      reason:"Dùng cấu hình Vast.ai của bước. ChatGPT kiểm định ảnh trong lượt thuê."};
   }
   return stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models);
 }
@@ -953,7 +995,8 @@ function geminiDialog() {
 async function gpuHistory(story=app.story||"") {
   const rows=await request("/api/vast/runs?"+query({story}));
   const labels={requesting:"Đang gửi yêu cầu",starting:"Đang khởi tạo",provisioning:"Đang cài ComfyUI",rendering:"Đang tạo ảnh",
-    destroying:"Đang thu hồi",destroyed:"Đã thu hồi","not-created":"Không tạo máy","cleanup-pending":"Chờ xác nhận hủy"};
+    reviewing:"ChatGPT kiểm ảnh",destroying:"Đang thu hồi",destroyed:"Đã thu hồi","not-created":"Không tạo máy",
+    "cleanup-pending":"Chờ xác nhận hủy"};
   const date=value=>value?new Date(value).toLocaleString("vi-VN"):"—";
   const detail=rows.map(row=>{
     const batches=(row.batches||[]).map(batch=>
@@ -974,10 +1017,14 @@ async function gpuHistory(story=app.story||"") {
       '<dl class="run-details">'+
       '<div><dt>Dự án</dt><dd>'+h(row.story)+'</dd></div>'+
       '<div><dt>Máy</dt><dd>'+h(row.instanceId||"—")+'</dd></div>'+
+      '<div><dt>Model tạo ảnh</dt><dd>'+h(row.model||"—")+'</dd></div>'+
+      '<div><dt>Giá thuê</dt><dd>'+h(row.hourlyUsd??"—")+' USD/giờ</dd></div>'+
       '<div><dt>ComfyUI sẵn sàng</dt><dd>'+h(date(row.readyAt))+'</dd></div>'+
       '<div><dt>Khởi tạo</dt><dd>'+h(row.startupSeconds!=null?durationText(row.startupSeconds):"—")+'</dd></div>'+
       '<div><dt>Thời gian xử lý ảnh</dt><dd>'+h(durationText(row.renderSeconds||0))+'</dd></div>'+
       '<div><dt>Đã lưu</dt><dd>'+h(row.images||0)+' ảnh</dd></div>'+
+      '<div><dt>Bắt đầu lượt kiểm ảnh</dt><dd>'+h(date(row.reviewStartedAt))+'</dd></div>'+
+      '<div><dt>Kết thúc lượt kiểm ảnh</dt><dd>'+h(date(row.reviewFinishedAt))+'</dd></div>'+
       '<div><dt>Gửi yêu cầu hủy</dt><dd>'+h(date(row.destroyStartedAt))+'</dd></div>'+
       '<div><dt>Xác nhận hủy</dt><dd>'+h(date(row.destroyConfirmedAt))+'</dd></div>'+
       '<div><dt>Thu hồi máy</dt><dd>'+h(row.destroySeconds!=null?durationText(row.destroySeconds):"—")+'</dd></div>'+
@@ -985,6 +1032,7 @@ async function gpuHistory(story=app.story||"") {
       '<div><dt>Tài nguyên trung bình</dt><dd>'+h(metrics.join(" · ")||"—")+'</dd></div>'+
       '<div><dt>GPU cao nhất trong các mẫu</dt><dd>'+h(gpuPeak.length?Math.round(Math.max(...gpuPeak))+"%":"—")+'</dd></div></dl>'+
       (row.error?callout(row.error,"error"):"")+(row.cleanupError?callout(row.cleanupError,"error"):"")+
+      (row.reviewIssues||[]).map(message=>callout(message,"info")).join("")+
       (batches?'<ul>'+batches+'</ul>':"")+'</details>';
   }).join("");
   showDialog("Nhật ký GPU",'<div class="stack"><div class="actions">'+
@@ -1148,20 +1196,20 @@ function modelChange(select) {
 
 function applyNode(form, node) {
   const data=new FormData(form);
-  const choices=form.querySelector("#step-model")?modelValue("step"):
-    {model:node.settings?.model,effort:node.settings?.effort};
-  const renderedProvider=form.dataset.provider||"codex";
-  if (data.has("provider")&&data.get("provider")!==renderedProvider) {
-    delete choices.model;
-    delete choices.effort;
-  }
+  const choices={...node.settings};
+  if (form.querySelector("#step-model")) Object.assign(choices,modelValue("step"));
   if (form.querySelector("#audit-model")) {
     const audit=modelValue("audit");
     Object.assign(choices,{auditModel:audit.model,auditEffort:audit.effort});
   }
   for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout","provider",
-    "imageProvider","vastRate","vastMinutes","vastBatch"]) {
+    "geminiModel","imageProvider","vastMinRate","vastRate","vastMinutes","vastBatch"]) {
     if (data.has(key)) choices[key]=data.get(key);
+  }
+  if (data.has("vastChoice")) {
+    const [model,offer]=String(data.get("vastChoice")).split("|");
+    choices.vastModel=model;
+    choices.vastOffer=vastPriceKey(choices,app.boot.vastDefaults)===form.dataset.vastRange?offer:"";
   }
   if (choices.provider==="codex") delete choices.provider;
   if (choices.imageProvider==="codex") delete choices.imageProvider;
@@ -1258,6 +1306,26 @@ function keepStepConfig(field) {
   const key=configKey();
   const version=configDrafts.get(key)?.version??app.data.flows[app.scope].version;
   configDrafts.set(key,{version,value:applyNode(form,currentNode())});
+}
+
+async function loadVastOffers() {
+  const form=$('[data-form="step-config"]');
+  if (!form?.reportValidity()) return;
+  const key=configKey(), node=applyNode(form,currentNode());
+  const defaults=app.boot.vastDefaults;
+  const range=vastPriceKey(node.settings,defaults);
+  const pending={range,loading:true};
+  if (app.edit) collectDraft();
+  else keepStepConfig(form);
+  app.vastQuotes.set(key,pending);
+  render();
+  try {
+    const quotes=await action("vast/offers",vastPricing(node.settings,defaults));
+    if (app.vastQuotes.get(key)===pending) app.vastQuotes.set(key,{range,...quotes});
+  } catch (error) {
+    if (app.vastQuotes.get(key)===pending) app.vastQuotes.set(key,{range,error:error.message});
+  }
+  if (configKey()===key && (app.edit || app.tab==="config") && app.page==="flow") render();
 }
 
 function approvalDialog(id) {
@@ -1379,14 +1447,15 @@ async function click(actionName, choice) {
     }
     case "suggest-model": {
       const suggestion=providerSuggestion(configDrafts.get(configKey())?.value??currentNode());
-      const model=$("#step-model");
+      const model=$("#step-gemini-model")||$("#step-model");
       if (!suggestion?.model || !model) break;
       model.value=suggestion.model;
-      modelChange(model);
+      if (model.dataset.prefix) modelChange(model);
       if ($("#step-effort")) $("#step-effort").value=suggestion.effort||"";
-      keepStepConfig(model);
+      if (app.edit) collectDraft(); else keepStepConfig(model);
       break;
     }
+    case "vast-load-offers": await loadVastOffers(); break;
     case "panel":
       if (!app.data || app.edit || !Object.hasOwn(panelNames,choice)) break;
       app.page="flow"; app.panel=choice;
@@ -1403,8 +1472,21 @@ async function click(actionName, choice) {
     case "run-all": await startFlow(); break;
     case "run-all-ai": {
       const config=app.data.automation;
-      showDialog("Run all with AI",'<form class="stack" data-form="run-ai-flow" data-chapter-key="'+h(chapterKey())+'">'+
-        '<p class="muted">Tự kiểm định kịch bản, tạo và duyệt hình, dựng video và ghi bản bàn giao khi đủ đầu vào.</p>'+
+      const rows=app.data.steps["2"];
+      const reading=rows.find(row=>row.action==="read");
+      const gpu=rows.filter(row=>row.settings.imageProvider==="vast").map(row=>{
+        const prices=vastPricing(row.settings,app.boot.vastDefaults);
+        return '<li>'+h(row.title)+' · '+h(providerSuggestion(row).label)+' · '+
+          h(prices.vastMinRate)+'–'+h(prices.vastRate)+' USD/giờ · '+h(prices.vastMinutes)+' phút tối đa</li>';
+      }).join("");
+      showDialog("Run all with AI",'<form class="stack" data-form="run-ai-flow" data-chapter-key="'+h(chapterKey())+
+        '" data-scope="'+h(app.scope)+'">'+
+        '<p class="muted">'+(app.scope==="1"?"Flow 1 gọi Flow 2 cho chương đang chọn. ":"")+
+        'Flow dùng cấu hình đã lưu ở từng bước.</p>'+
+        (reading?'<p>Đọc hiểu · '+h(flowProviderLabel(reading))+' · '+h(reading.settings.provider==="gemini"?
+          app.geminiModels.find(row=>row.id===reading.settings.geminiModel)?.name||reading.settings.geminiModel||"Đề xuất theo tài khoản":
+          reading.settings.model||app.data.defaults.model||"Mặc định theo tài khoản")+'</p>':"")+
+        (gpu?'<ul class="run-config-list">'+gpu+'</ul><p class="muted">ChatGPT kiểm ảnh trước khi thu hồi máy. Ảnh đạt sẽ được tự duyệt.</p>':"")+
         '<div class="field-row">'+field("Timeout mỗi lượt AI (phút)",
           '<input name="timeoutMinutes" type="number" min="1" max="1440" step="1" required value="'+h(config.timeoutMinutes)+'">')+
         field("Ngưỡng ảnh hưởng (0–10)",
@@ -1453,7 +1535,7 @@ async function click(actionName, choice) {
       if (choice==="step" && !currentNode()) throw Error("Chọn bước cần chạy.");
       app.chatSettings=modelValue("chat");
       await startFlow(choice==="step"?app.node:"",{
-        instruction:(chatDrafts.get(chatKey())||"").trim(),model:app.chatSettings,surface:"chat",
+        instruction:(chatDrafts.get(chatKey())||"").trim(),surface:"chat",
       });
       break;
     case "open-job-step":
@@ -1844,7 +1926,7 @@ async function submit(form, submitter) {
       break;
     }
     case "run-ai-flow": {
-      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã thay đổi. Mở lại Run all with AI.");
+      if (form.dataset.chapterKey!==chapterKey()||form.dataset.scope!==app.scope) throw Error("Flow đã đổi. Mở lại Run all with AI.");
       const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit)};
       await startFlow("",{automation});
       if (form.dataset.chapterKey===chapterKey()) app.data.automation=automation;
@@ -2123,13 +2205,14 @@ document.addEventListener("change",async event=>{
   }
   if (field.matches(".model-select")) modelChange(field);
   keepStepConfig(field);
-  if (field.matches('[data-form="step-config"] [name="provider"],[data-form="step-config"] [name="imageProvider"]')) {
+  if (field.matches('[data-form="step-config"] [name="provider"],[data-form="step-config"] [name="imageProvider"],'+
+      '[data-form="step-config"] [name="vastChoice"]')) {
     if (app.edit) collectDraft();
     render();
     if (field.name==="provider" && field.value==="gemini") {
       try {
         await fetchGemini();
-        if ($("#step-model") && !$("#workspace :focus")) render();
+        if ($("#step-gemini-model") && !$("#workspace :focus")) render();
       } catch(error) {notice(error.message,true);}
     }
   }

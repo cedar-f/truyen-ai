@@ -17,14 +17,15 @@ from filelock import Timeout
 from PIL import Image
 
 from ..store import StoryError
-from .comfy import FLUX, WORKFLOWS, Comfy, Frame, frame_dimensions
-from .vast import DISK_GB, Rental, RentalJournal, VastAPI, VastError, VastLimits, matching_instance, metric, release, utc_now
+from .comfy import Comfy, Frame, frame_dimensions
+from .gpu_profiles import KLEIN, QWEN, WORKFLOWS
+from .vast import Rental, RentalJournal, VastAPI, VastError, VastLimits, VastUnavailable, matching_instance, metric, ranked_offers, release, utc_now
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-MODEL_NAME = "FLUX.2 Klein 4B FP8"
 
 
-def bootstrap_script():
+def bootstrap_script(profile):
+    download_timeout = 2100 if profile == QWEN else 950
     commands = [
         "set -euo pipefail",
         'cd "${WORKSPACE:-/workspace}/ComfyUI"',
@@ -32,24 +33,21 @@ def bootstrap_script():
         "cd models",
         "pids=()",
     ]
-    for target, url in FLUX["models"].items():
+    for target, url in profile.manifest["models"].items():
         target, url = shlex.quote(target), shlex.quote(url)
         commands.extend([
             f"mkdir -p $(dirname {target})",
             f"if [ ! -s {target} ]; then",
-            f"  (curl -fLsS --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 950 {url} "
+            f"  (curl -fLsS --retry 2 --retry-delay 2 --connect-timeout 20 --max-time {download_timeout} {url} "
             f"-o {target}.part && mv {target}.part {target}) &",
             "  pids+=($!)",
             "fi",
         ])
-    commands.extend([
-        'for pid in "${pids[@]}"; do wait "$pid"; done',
-        "cd ..",
-        "cat > custom_nodes/studio_flux_batch.py <<'STUDIO_NODE'",
-        (WORKFLOWS / "studio_flux_batch.py").read_text(encoding="utf-8"),
-        "STUDIO_NODE",
-        "supervisorctl restart comfyui",
-    ])
+    commands.extend(['for pid in "${pids[@]}"; do wait "$pid"; done', "cd .."])
+    if profile == KLEIN:
+        commands.extend(["cat > custom_nodes/studio_flux_batch.py <<'STUDIO_NODE'",
+                         (WORKFLOWS / "studio_flux_batch.py").read_text(encoding="utf-8"), "STUDIO_NODE"])
+    commands.append("supervisorctl restart comfyui")
     return ("\n".join(commands) + "\n").encode("utf-8")
 
 
@@ -167,14 +165,14 @@ class SSH:
 
     def bootstrap(self, api, rental):
         start = (
-            "test -e /tmp/studio-flux-started && exit 0; "
-            "cat >/tmp/studio-flux.sh && touch /tmp/studio-flux-started && "
-            "(nohup bash -c 'bash /tmp/studio-flux.sh; echo $? >/tmp/studio-flux-exit' "
-            "</dev/null >/tmp/studio-flux.log 2>&1 &)"
+            "test -e /tmp/studio-comfy-started && exit 0; "
+            "cat >/tmp/studio-comfy.sh && touch /tmp/studio-comfy-started && "
+            "(nohup bash -c 'bash /tmp/studio-comfy.sh; echo $? >/tmp/studio-comfy-exit' "
+            "</dev/null >/tmp/studio-comfy.log 2>&1 &)"
         )
         while True:
             rental.checkpoint()
-            result = self.remote(start, bootstrap_script())
+            result = self.remote(start, bootstrap_script(rental.profile))
             if result is not None and result.returncode == 0:
                 break
             wait_for_ssh(api, self, rental, attach=False)
@@ -182,8 +180,8 @@ class SSH:
         while True:
             rental.checkpoint()
             result = self.remote(
-                "if test -s /tmp/studio-flux-exit; then cat /tmp/studio-flux-exit; "
-                "tail -c 750 /tmp/studio-flux.log; else echo LAUNCHING; fi"
+                "if test -s /tmp/studio-comfy-exit; then cat /tmp/studio-comfy-exit; "
+                "tail -c 750 /tmp/studio-comfy.log; else echo LAUNCHING; fi"
             )
             if result is not None and result.returncode == 0:
                 status, _, logs = result.stdout.decode("utf-8", errors="replace").partition("\n")
@@ -195,12 +193,6 @@ class SSH:
             else:
                 wait_for_ssh(api, self, rental, attach=False)
             rental.pause(4)
-
-
-def offer_cost(offer, limits):
-    # Account for transferring the public weights as well as the quoted rental.
-    setup_hours = (11 * 8000 / offer["inet_down"]) / 3600
-    return offer["dph_total"] * (limits.minutes / 60 + setup_hours) + offer["inet_down_cost"] * 11
 
 
 def wait_for_ssh(api, ssh, rental, *, attach=True):
@@ -224,15 +216,24 @@ def wait_for_ssh(api, ssh, rental, *, attach=True):
 
 
 def wait_for_comfy(comfy, rental):
+    node = "StudioFluxBatchConditioning" if rental.profile == KLEIN else "TextEncodeQwenImageEditPlus"
     while True:
         rental.checkpoint()
         try:
-            options = comfy.request("/object_info/StudioFluxBatchConditioning")
-            if "StudioFluxBatchConditioning" in options:
-                return
+            options = comfy.request("/object_info/" + node)
         except VastError:
-            pass
-        rental.pause(1)
+            rental.pause(2)
+            continue
+        if node not in options:
+            raise VastError(f"Template ComfyUI chưa có node {node}. Chọn template chính thức tương thích.")
+        for loader, field in (("UNETLoader", "unet_name"), ("CLIPLoader", "clip_name"), ("VAELoader", "vae_name")):
+            options = comfy.request("/object_info/" + loader)
+            types = options.get(loader, {}).get("input", {}).get("required", {}).get(field, [[]])
+            names = types[1].get("options", []) if types[0] == "COMBO" else types[0]
+            expected = rental.profile.manifest[field]
+            if expected not in names:
+                raise VastError(f"ComfyUI chưa nhận trọng số {expected}.")
+        return
 
 
 def sample_usage(row, comfy):
@@ -258,12 +259,13 @@ class GPUWorker:
         self.journal = RentalJournal(store.data, store.project / ".runtime")
 
     @staticmethod
-    def frame(tag, prompt, references, target):
+    def frame(tag, prompt, references, target, *, profile=KLEIN, edit=False):
         paths = list(dict.fromkeys(references))
         for path in paths:
             with Image.open(path) as image:
                 image.verify()
-        return Frame(tag, prompt, paths, *frame_dimensions(target))
+        size = tuple(max(n, minimum) for n, minimum in zip(target, (1792, 1008))) if profile == QWEN else target
+        return Frame(tag, prompt, paths, *frame_dimensions(size), edit=edit)
 
     @contextmanager
     def _lease(self, job, settings):
@@ -275,18 +277,21 @@ class GPUWorker:
                 job.checkpoint()
                 ssh = SSH(folder)
                 template = api.template()
-                offers = api.offers(limits)
-                if not offers:
-                    raise VastError(f"Chưa có {limits.gpu} đủ cấu hình với giá tối đa {limits.rate:g} USD/giờ.")
+                selected = next(ranked_offers(api, limits), None)
+                if not selected:
+                    if limits.offer_id:
+                        raise VastUnavailable("Máy đã chọn hết chỗ, đổi giá hoặc đổi cấu hình. Tải lại danh sách máy của bước.")
+                    raise VastUnavailable(f"Chưa có máy phù hợp trong tầm {limits.min_rate:g}–{limits.rate:g} USD/giờ.")
+                profile, offer = selected
                 job.checkpoint()
-                offer = min(offers, key=lambda item: offer_cost(item, limits))
-                rental = Rental(self.journal.folder, job, limits, lambda data: job.update(gpu=data))
-                rental.save(offerId=offer["id"], hourlyUsd=offer["dph_total"], diskGB=DISK_GB,
-                            downloadUsdPerGB=offer["inet_down_cost"], uploadUsdPerGB=offer["inet_up_cost"])
-                job.log(f"Đang thuê {limits.gpu} · {offer['dph_total']:.3f} USD/giờ · tối đa {limits.minutes} phút")
+                rental = Rental(self.journal.folder, job, limits, profile, offer, lambda data: job.update(gpu=data))
+                rental.save(offerId=offer["id"], hourlyUsd=offer["dph_total"], diskGB=profile.disk_gb,
+                            downloadUsdPerGB=offer["inet_down_cost"], uploadUsdPerGB=offer["inet_up_cost"],
+                            modelDownloadGB=profile.download_gb, maxHourlyUsd=limits.rate)
+                job.log(f"Đang thuê {offer['gpu_name']} · {offer['dph_total']:.3f} USD/giờ · tối đa {limits.minutes} phút")
                 try:
                     try:
-                        instance = api.create(offer, template, rental.row["label"])
+                        instance = api.create(offer, template, rental.row["label"], profile)
                     except VastError as exc:
                         rental.save(creationUncertain=exc.status is None or exc.status >= 500)
                         raise
@@ -308,9 +313,8 @@ class GPUWorker:
         except Timeout as exc:
             raise VastError("Đang có lượt Vast.ai hoạt động. Chờ lượt hiện tại thu hồi máy rồi thử lại.") from exc
 
-    def render(self, job, frames, settings, accept):
-        if not frames:
-            return
+    @contextmanager
+    def session(self, job, settings):
         with self._lease(job, settings) as (api, ssh, rental):
             stop = threading.Event()
             live = {}
@@ -341,10 +345,10 @@ class GPUWorker:
             try:
                 wait_for_ssh(api, ssh, rental)
                 rental.save(sshReadyAt=utc_now(), state="provisioning")
-                job.log("Đang khởi tạo ComfyUI và tải trọng số FLUX.2.")
+                job.log(f"Đang khởi tạo ComfyUI · {rental.profile.label}.")
                 ssh.bootstrap(api, rental)
                 with ssh.tunnel() as origin, ssh.gpu_monitor(record_gpu):
-                    comfy = Comfy(origin, rental)
+                    comfy = Comfy(origin, rental, rental.profile)
                     wait_for_comfy(comfy, rental)
                     live["comfy"] = comfy
                     startup = time.monotonic() - rental.started
@@ -365,10 +369,16 @@ class GPUWorker:
                         else:
                             job.log(f"Batch {count} ảnh · {info['seconds']} giây · {', '.join(row['items'])}")
 
-                    for index, (frame, data) in enumerate(comfy.batches(frames, rental.limits.batch, record), 1):
+                    def render(frames, accept):
                         rental.checkpoint()
-                        accept(frame.tag, data)
-                        rental.save(images=index)
+                        rental.save(state="rendering")
+                        maximum = min(rental.limits.batch, rental.profile.max_batch)
+                        for frame, data in comfy.batches(frames, maximum, record):
+                            rental.checkpoint()
+                            accept(frame.tag, data)
+                            rental.save(images=rental.row["images"] + 1)
+
+                    yield rental, render
             finally:
                 stop.set()
                 monitor_thread.join(timeout=3)

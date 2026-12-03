@@ -19,7 +19,7 @@ flowchart TD
 
 ## Chạy Flow 1
 
-Trong Web Studio, chọn bộ rồi mở **Flow 1 · Cả bộ**. **Hồ sơ bộ truyện** hiển thị mẫu và bối cảnh đã duyệt. Node **Dựng và duyệt chương** gọi Flow 2 cho chương đang chọn. **Chương kế tiếp** xét danh sách theo số chương và chọn chương đầu tiên có việc chưa hoàn tất trong flow. Nếu muốn tự duyệt và bàn giao một chương theo ngưỡng ảnh hưởng, mở chương đó ở **Flow 2 → Run all with AI**. [Các cách chạy trong Web Studio](docs/web-studio.md#chạy-và-duyệt).
+Trong Web Studio, chọn bộ rồi mở **Flow 1 · Cả bộ**. **Hồ sơ bộ truyện** hiển thị mẫu và bối cảnh đã duyệt. Node **Dựng và duyệt chương** gọi Flow 2 cho chương đang chọn. **Chương kế tiếp** tìm chương đầu tiên còn việc theo số chương. **Run all with AI** ở Flow 1 chuyển chế độ tự kiểm định và tự duyệt xuống Flow 2 rồi ghi bàn giao cho chương đang chọn. [Các cách chạy trong Web Studio](docs/web-studio.md#chạy-và-duyệt).
 
 Mở PowerShell tại thư mục repo để tiếp tục qua CLI. Với bộ đã có trong app, chạy một lượt bằng [flow-01-ca-bo.ps1](scripts/flow-01-ca-bo.ps1).
 

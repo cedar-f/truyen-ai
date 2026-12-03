@@ -16,6 +16,10 @@ REFERENCE_REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, notes=array(TEXT), prompt=TE
 REFERENCE_CHECKS = render_prompt("image-audit-reference")
 
 
+class ImageReviewChanged(StoryError):
+    """The saved image or one of its references changed during review."""
+
+
 def review_input(run, plan, item):
     request = run.image_request(plan, item)
     source = run.store.asset(item["file"])
@@ -108,7 +112,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
         fresh_plan = run.plan()
         fresh = run.job(fresh_plan, item["id"])
         if not fresh["file"] or review_input(run, fresh_plan, fresh)[-1] != revision:
-            raise StoryError("Ảnh hoặc bối cảnh vừa thay đổi. Kiểm tra lại bản hiện tại.")
+            raise ImageReviewChanged("Ảnh hoặc bối cảnh vừa thay đổi. Kiểm tra lại bản hiện tại.")
         write_json(review_file(run, item), {**report, "revision": revision,
                                            "file": item["file"], "image_basis": item.get("image_basis")})
     return report

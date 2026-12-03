@@ -1,7 +1,6 @@
 $direction
 
-$style
-$continuity
+$guidance
 $references
 $repair
 
