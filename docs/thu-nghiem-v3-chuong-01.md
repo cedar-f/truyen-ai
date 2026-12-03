@@ -26,6 +26,14 @@ Tổng tiền thuê ước tính của 5 lượt là **0,1251 USD** trước ph�
 
 Báo cáo Codex đánh dấu sai khác về bố trí và nhận diện ở 5 khung thử đầu. Ví dụ `s017` có thêm góc mặt từ tờ mẫu, `s015` có điểm cần đối chiếu với mẫu ngoại trang. Lượt ghép batch cho `s017` vẫn lặp góc mặt. Prompt bàn giao nêu rõ mỗi nhân vật trong khung xuất hiện một lần và mang cùng nhận diện từ tờ mẫu. Các ảnh thử giữ trạng thái chờ duyệt. Có thể mở từng báo cáo trong **Duyệt khung truyện**.
 
+### Lượt kiểm tra chất lượng Qwen BF16
+
+Qwen-Image-Edit-2511 BF16 chạy 40 bước ở 1792 × 1008 trên RTX PRO 6000 96 GB. Đối chiếu sáu mã khung trùng lượt FLUX. Với S017–S018, đầu vào chỉ có nền trống và hai crop giữ được bảng màu nhưng sai vị trí, sai hướng tay và sinh thêm đài sen. Khi dùng khung v2 làm bố cục hành động, cùng nền và một crop Ngộ Không, hai khung giữ trục trái–phải và chuyển đúng từ tay ngửa sang tay úp lên vai. Mức ổn định của các mốc nền còn phụ thuộc góc nhìn và vật che khuất. Bốn khung còn lại giữ bố cục v2, làm rõ người đứng khuất sau cột, tích trượng, kim cô theo thời điểm và lễ giáp Sa Tăng.
+
+Các khung đạt được dựng từ bố cục sẵn có, nên phép thử đo khả năng hoàn thiện ảnh theo bố cục và nối khung. Mỗi khung ba tham chiếu mất khoảng 235 giây, batch một. GPU trung vị 100% theo mẫu trình điều khiển trong lúc thực thi, đỉnh VRAM khoảng 56 GiB. Vast.ai xác nhận máy đã thu hồi sau khoảng 38 phút 32 giây, với tiền máy ước tính 0,98 USD trước phí lưu lượng. Bản so sánh và nhật ký chi tiết lưu ở kho thử riêng `data/thu-chuong-01-chat-luong`.
+
+Bộ hướng dẫn chung và preset xuất graph dùng lại giữa các chương nằm trong [skill chuẩn bị hình](../.agents/skills/chuan-bi-hinh/references/lien-tuc-khung.md).
+
 ## Bản xem có tiếng
 
 Bản xem kỹ thuật dài 1 phút 30 giây, gồm 5 khung thử, 16 lượt lời VieNeu Ngọc Huyền từ bản đã làm và phụ đề có thể bật hoặc tắt. Video đã qua kiểm tra giải mã bằng FFmpeg. Tệp đặt dưới `data/thu-chuong-01-anh/stories/hac-am-tay-du/chapters/001/previews/xem-thu-chuong-01-v3.mp4`. Đây là các đoạn trích để xem chuyển từ đầu ra ComfyUI sang video. Bản dựng đầy đủ theo kịch bản viết mới còn chờ duyệt kịch bản và hình.
