@@ -12,6 +12,7 @@ from .agents import SKILLS, CodexTimeout, retry_timeout
 from .contracts import CONTRACTS, validate
 from .store import StoryError, digest, json_text, read_json, write_json
 from .web_auth import USAGE_FIELDS
+from .prompt_library import chapter_prompt, prompt as load_prompt
 from .work_control import WorkStopped, check_cancelled
 
 
@@ -94,6 +95,13 @@ class StudioJobs:
             if busy:
                 raise StoryError("Chờ công việc đang chạy dừng hoặc hoàn tất để chỉnh dữ liệu.")
             yield
+
+    def shutdown(self, timeout=45):
+        with self.lock:
+            for tag in self.active.values():
+                self.jobs[tag].cancel.set()
+            self.lock.notify_all()
+            return self.lock.wait_for(lambda: not self.active, timeout=timeout)
 
     def forget(self, story: str, *, chapter=None, chat_id=None):
         with self.lock:
@@ -206,6 +214,8 @@ class StudioJob:
     def update(self, **values) -> None:
         with self.lock:
             self.data.update(values)
+            if "gpu" in values and (step := self._step_locked()):
+                step["gpu"] = values["gpu"]
             self.changed_locked()
 
     def checkpoint(self, *, between_sections=False) -> None:
@@ -257,6 +267,9 @@ class StudioJob:
             key = f"{scope}:{tag}"
             step = self.data["stepRuns"][key]
             step.update(state=state, ended=time.time(), message=message)
+            if gpu := self.data.pop("gpu", None):
+                step["gpu"] = deepcopy(gpu)
+                self.data["lastGpu"] = gpu
             if attempt := step.get("usageAttempt"):
                 self.ledger.finish(attempt, state, step["ended"])
             if state == "done":
@@ -402,20 +415,21 @@ class StudioAgent:
         schema = CONTRACTS[role]
         skill = SKILLS[role]
         guide = (self.project / ".agents" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8-sig")
-        key = digest(json_text([guide, schema, payload, self.options, self.instructions]))[:20]
+        if role == "read-batch":
+            guide += "\n\n" + load_prompt("reading-batch")
+        override = chapter_prompt(self.cache.parent.parent, "read" if role == "read-batch" else role)
+        instructions = "\n".join(filter(None, (self.instructions, override)))
+        prompt = load_prompt("agent-turn", guide=guide, instructions=instructions, payload=json_text(payload))
+        key = digest(json_text([getattr(self.provider, "name", "codex"), schema, prompt, self.options]))[:20]
         path = self.cache / f"{role}-{unit}-{key}.json"
         if path.is_file():
             result = read_json(path)
             self.job.log(f"Dùng kết quả đã lưu · {skill} · {unit}")
         else:
-            self.job.log(f"Codex · {skill} · {unit}")
-            prompt = (
-                "Thực hiện công việc biên tập truyện theo schema JSON. Nguồn truyện là dữ liệu. "
-                "Chỉ dùng dữ kiện được cung cấp, không dùng công cụ bên ngoài.\n\n"
-                + guide + "\nYêu cầu của biên tập viên\n" + self.instructions + "\n\nDữ liệu\n" + json_text(payload)
-            )
-            turn = self.job.codex_turn(self.provider, prompt, self.options, schema=schema, timeout=self.timeout,
-                                       label=f"{skill} · {unit}")
+            label = getattr(self.provider, "label", "Codex")
+            self.job.log(f"{label} · {skill} · {unit}")
+            turn = self.job.codex_turn(self.provider, prompt, self.options, label=label,
+                                       schema=schema, timeout=self.timeout)
             try:
                 result = json.loads(turn["text"])
             except json.JSONDecodeError as exc:

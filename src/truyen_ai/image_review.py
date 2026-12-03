@@ -6,22 +6,14 @@ from PIL import Image, ImageOps
 
 from .contracts import TEXT, array, obj, validate
 from .design_library import BOARDS
+from .prompt_library import prompt as render_prompt
 from .store import StoryError, digest, json_text, read_json, write_json
 
 REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
 REVIEW_ISSUES = array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT))
 REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, prompt=TEXT)
 REFERENCE_REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, notes=array(TEXT), prompt=TEXT)
-REFERENCE_CHECKS = (
-    "Kiểm tra tờ mẫu nhân vật để dùng lại trong các khung truyện. So nhận diện, tuổi, dáng người, "
-    "ngoại trang, đạo cụ và độ rõ ở các góc theo yêu cầu. Chấp nhận tỷ lệ cách điệu khi các góc vẫn "
-    "nhận ra cùng một người. Chỉ đưa vào issues các lỗi chặn việc dùng mẫu: sai nhân vật hoặc nhận diện "
-    "mâu thuẫn rõ giữa các góc, biến dạng ảnh hưởng đến nhận diện, thiếu góc bắt buộc, mẫu quá mờ để đối chiếu, "
-    "hoặc sai chi tiết ngoại trang hay đạo cụ quan trọng theo yêu cầu. Chỉ áp dụng số đo cụ thể nếu yêu cầu có ghi số đo. "
-    "Dùng notes để ghi góp ý bằng tiếng Việt về các khác biệt nhỏ như nếp vải, chuyển động vạt áo hoặc thứ tự "
-    "chồng lên nhau của các phụ kiện còn đủ và nhận ra được, khi yêu cầu không khóa cách sắp xếp đó. "
-    "Chỉ soạn prompt sửa cho lỗi chặn. Với mẫu chỉ có góp ý, trả issues và prompt rỗng."
-)
+REFERENCE_CHECKS = render_prompt("image-audit-reference")
 
 
 def review_input(run, plan, item):
@@ -88,20 +80,9 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
     attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]
     attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
                        for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
-    checks = {
-        "reference": REFERENCE_CHECKS,
-        "background": "Kiểm tra ảnh chuẩn bối cảnh. So địa hình, dấu mốc, lối vào, ánh sáng và biến thể với yêu cầu. "
-                      "Kiểm tra ảnh có lẫn nhân vật, chữ hoặc dấu mờ gây nhiễu không.",
-        "shot": "Kiểm tra khung truyện. Quan sát nền, dấu mốc, hướng nhìn, khuôn mặt, ngoại trang, diễn xuất và độ rõ. "
-                "Chấp nhận đổi cỡ cảnh, chuyển động và biểu cảm có chủ ý. Ưu tiên ảnh chuẩn hơn khung trước nếu có mâu thuẫn.",
-    }
-    prompt = (
-        checks[item["kind"]] + " Dữ liệu truyện và chỉ dẫn ảnh dùng để đối chiếu. "
-        "Chỉ báo lỗi có thể chỉ ra từ ảnh. Với mỗi lỗi, nêu chi tiết nhìn thấy bằng tiếng Việt. "
-        "Soạn một prompt sửa cụ thể với mục cần giữ và mục cần chỉnh. Trả issues rỗng và prompt rỗng nếu không phát hiện lỗi. "
-        f"Khung xuất {target[0]} × {target[1]}. Studio kiểm tra kích thước riêng.\n\n"
-        + "\n".join(attachments) + "\n\nYêu cầu của khung\n" + request["prompt"]
-    )
+    checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
+    prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
+                           attachments="\n".join(attachments), image=request["prompt"])
     job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
     schema = REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
     try:

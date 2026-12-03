@@ -4,20 +4,12 @@ from collections import defaultdict
 from itertools import groupby
 
 from .contracts import NARRATIVE_MODES
+from .prompt_library import prompt as render_prompt
 from .store import StoryError, character_key, digest, json_text, read_json, write_json
 
 
-PANEL_COMPOSITION = (
-    "Giữ nét rõ ở mặt, tay và hành động chính khi khung được thu nhỏ hoặc cắt để ghép trang. "
-    "Giữ khuôn mặt và cử chỉ quan trọng đủ xa mép. "
-    "Vẽ một khung ảnh riêng, không chia ô và không vẽ chữ, nhãn hay bong bóng vào ảnh gốc."
-)
-NARRATION_CAMERAS = (
-    "Mở bằng trung rộng để thấy tư thế, bàn chân và dấu mốc bối cảnh.",
-    "Chuyển sang góc ba phần tư. Lấy biểu cảm hoặc hướng mắt đúng câu đang kể.",
-    "Chọn góc bên hoặc qua vai. Dùng bàn tay, vật mốc hoặc người nghe trong kịch bản để chuyển nhịp.",
-    "Đổi về trung rộng từ phía chuyển động. Nhấn dáng người hoặc cử chỉ ở nhịp chốt.",
-)
+PANEL_COMPOSITION = render_prompt("visual-panel")
+NARRATION_CAMERAS = tuple(render_prompt("visual-camera").splitlines())
 
 
 def vary_narration_camera(scenes, background_by_shot):
@@ -119,14 +111,10 @@ def background_id(location, variant, style):
 
 
 def background_prompt(group):
-    parts = [f"Toàn cảnh thiết lập tại {group['location']}."]
-    if group["variant"]:
-        parts.append("Biến thể bối cảnh " + group["variant"] + ".")
-    parts.append(group["layout"] or "Xác lập mặt bằng, lối vào, đường chân trời và các dấu mốc dễ nhận ra khi đổi góc máy.")
-    parts.append("Dữ kiện mở cảnh. Lấy chi tiết kiến trúc, thiên nhiên, ánh sáng và vật cố định. "
-                 "Áp dụng trạng thái của biến thể nếu đã nêu.\n" + group["staging"])
-    parts.append("Một ảnh không gian hoàn chỉnh, nền rõ và có chiều sâu. Bỏ nhân vật, chữ và nhãn.")
-    return "\n\n".join(parts)
+    variant = f"Biến thể bối cảnh {group['variant']}." if group["variant"] else ""
+    layout = group["layout"] or "Xác lập mặt bằng, lối vào, đường chân trời và các dấu mốc dễ nhận ra khi đổi góc máy."
+    return render_prompt("visual-background", location=group["location"], variant=variant,
+                         layout=layout, staging=group["staging"]).replace("\n\n\n\n", "\n\n")
 
 
 def library_file(run):

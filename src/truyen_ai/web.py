@@ -208,6 +208,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json(studio.jobs.get(query.get("id", "")))
         elif route == "/api/events":
             self._events(self._run(query))
+        elif route == "/api/vast/runs":
+            story = query.get("story", "")
+            rows = studio.gpu_journal.history()
+            self._json([row for row in rows if not story or row["story"] == story][:30])
+        elif route == "/api/gemini/account":
+            self._json(studio.gemini.account(refresh=bool(query.get("refresh"))))
+        elif route == "/api/gemini/models":
+            self._json(studio.gemini.model_list(refresh=bool(query.get("refresh"))))
         elif route == "/api/account":
             self._json(studio.provider.account(refresh=bool(query.get("refresh"))))
         elif route == "/api/models":
@@ -264,6 +272,11 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route == "/api/vast/recover":
+            studio.gpu_journal.recover()
+            return {"ok": True}
+        if route == "/api/gemini/login":
+            return studio.gemini.login()
         if route == "/api/login":
             return {"url": studio.provider.login()}
         if route == "/api/project":
@@ -423,4 +436,6 @@ def serve(store, config) -> None:
         except KeyboardInterrupt:
             pass
         finally:
+            if not studio.jobs.shutdown():
+                print("Một số job đang dừng. Kiểm tra Nhật ký GPU khi mở lại Studio.", flush=True)
             studio.provider.close()

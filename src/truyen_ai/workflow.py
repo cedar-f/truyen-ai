@@ -12,6 +12,7 @@ from PIL import Image, UnidentifiedImageError
 from . import design_library, scene_art
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
+from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
 
 IMAGE_WAIT_STATES = {"Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
@@ -92,8 +93,7 @@ def prompts_from_script(request: dict) -> dict:
             )
             for person in scene["cast"]
         ]
-        prompt = "\n".join(filter(None, [
-            "Tạo một tranh minh họa ngang 16:9 độc lập cho video truyện.",
+        details = "\n".join(filter(None, [
             style,
             f"Lớp kể {mode}." if mode else "",
             f"Bối cảnh {scene['location']}. {scene['shot']}",
@@ -101,14 +101,13 @@ def prompts_from_script(request: dict) -> dict:
             f"Biểu cảm theo diễn xuất trong thoại: {scene['acting']}." if scene.get("acting") else "",
             "Giữ nhận diện từ ảnh mẫu được đính kèm của từng nhân vật." if details else "",
             *details,
-            scene_art.PANEL_COMPOSITION,
         ]))
+        prompt = render_prompt("visual-shot-local", details=details, panel=scene_art.PANEL_COMPOSITION)
         shots.append({"scene_id": scene["scene_id"], "prompt": prompt})
     references = [
         {
             "character_id": person["character_id"],
-            "prompt": f"Tạo một tờ mẫu gốc của {person['name']} với mặt chính diện, góc ba phần tư, nghiêng "
-                      f"và toàn thân. Tất cả các góc cùng khuôn mặt. Bỏ chữ và nhãn. {style}",
+            "prompt": render_prompt("visual-reference-local", name=person["name"], style=style),
         }
         for person in request["new_characters"]
     ]
@@ -164,7 +163,7 @@ class ChapterRun:
             moved = []
             try:
                 for name in (
-                    "reading.json", "script.json", "review.json", "approved.json", "audio.json",
+                    "reading.json", "script.json", "review.json", "approved.json", "narrative-handoff.json", "audio.json",
                     "studio/steps.json", "studio/step-runs.json", "studio/candidate.json", "studio/flow-status.json",
                     "studio/previews/read.json", "studio/previews/write.json", "studio/previews/review.json", "studio/previews/art.json",
                 ):
@@ -264,7 +263,7 @@ class ChapterRun:
                 write_json(path, self._write_sections(segments))
             return self._review()
 
-    def read_source(self, limit: int = 1600, scene_limit: int = 4, *, on_section=None, workers=1) -> dict:
+    def read_source(self, limit: int = 1600, scene_limit: int = 4, *, on_section=None, workers=1, grouped=False) -> dict:
         with self.store.lock(self.story_id):
             segments = self._chunk_source(limit, scene_limit)
             payloads = [self.segment_payload(segments, index) for index in range(len(segments))]
@@ -280,7 +279,19 @@ class ChapterRun:
                 if on_section:
                     on_section(part, len(segments))
 
-            if workers == 1 or len(payloads) < 2:
+            if grouped:
+                for start in range(0, len(payloads), 8):
+                    group = payloads[start:start + 8]
+                    ids = [base["segment_id"] for base in group]
+
+                    def check(value):
+                        if [part["segment_id"] for part in value["sections"]] != ids:
+                            raise StoryError("Gemini chưa trả đủ mã đoạn theo thứ tự nguồn.")
+
+                    result = self.runner.run("read-batch", ids[0] + "-" + ids[-1], {"segments": group}, check=check)
+                    for part in result["sections"]:
+                        save(part)
+            elif workers == 1 or len(payloads) < 2:
                 for base in payloads:
                     save(read(base))
             else:
@@ -434,7 +445,7 @@ class ChapterRun:
                 approved.update(approval_method="automatic", approved_at=time.time())
             if impact_limit is not None:
                 approved["approval_impact_limit"] = impact_limit
-            write_json(self.path / "approved.json", approved)
+            self._save_approved(approved)
             return approved
 
     def approve_manually(self, expected_revision: str) -> dict:
@@ -455,8 +466,32 @@ class ChapterRun:
                 approved["review"] = report["sections"]
             else:
                 approved["handoff_events"] = self._reading_events()
-            write_json(self.path / "approved.json", approved)
+            self._save_approved(approved)
             return approved
+
+    def _save_approved(self, approved):
+        plan = {"states": [], "references": {}}
+        previous = self.store.continuity(self.story_id, self.number)
+        states = {(row["character_id"], row["timeline"]): row for row in previous["all_states"]}
+        for scene in self.scenes(approved):
+            timeline = slug(scene["timeline"]) or "hien-tai"
+            for person in scene["cast"]:
+                name = person["name"].strip()
+                key = character_key(name)
+                before = states.get((key, timeline), {})
+                states[(key, timeline)] = {
+                    "character_id": key, "name": name, "timeline": timeline,
+                    "location": scene["location"].strip() or before.get("location", ""),
+                    "outfit": person["outfit"].strip() or before.get("outfit", ""),
+                    "props": person["props"].strip() or before.get("props", ""),
+                }
+                plan["references"][key] = {"name": name}
+        plan["states"] = list(states.values())
+        approved["narrative_handoff"] = self.handoff(plan, approved)
+        write_json(self.path / "approved.json", approved)
+        write_json(self.path / "narrative-handoff.json", {
+            "script_hash": approved["script_hash"], "handoff": approved["narrative_handoff"],
+        })
 
     def _reading_events(self) -> list[dict]:
         try:
@@ -816,9 +851,10 @@ class ChapterRun:
             if not background["approved"] or not background["file"] or not self.store.asset(background["file"]).is_file():
                 return "Chờ bối cảnh"
         if job["file"] and self.store.asset(job["file"]).is_file():
-            if job.get("needs_regeneration") or (
-                job.get("group") and job.get("image_basis") != self.shot_basis(plan, job)
-            ):
+            guidance = chapter_prompt(self.path, f"image-{job['kind']}")
+            if (job.get("needs_regeneration") or self.image_prompt(plan, job) != job["prompt"] or
+                    job.get("chapter_guidance", "") != guidance or
+                    job.get("group") and job.get("image_basis") != self.shot_basis(plan, job)):
                 return "Cần tạo lại"
             return "Đã duyệt" if job["approved"] else "Chờ duyệt"
         return "Chờ ảnh"
@@ -853,16 +889,32 @@ class ChapterRun:
             raise StoryError(f"Không tìm thấy công việc {job_id}.")
         return job
 
+    def image_prompt(self, plan, job):
+        path = image_prompt_file(self.path, plan["script_hash"], job["id"])
+        try:
+            return path.read_text(encoding="utf-8-sig").strip() or job["prompt"]
+        except FileNotFoundError:
+            return job["prompt"]
+
+    def export_prompt_files(self):
+        with self.store.lock(self.story_id):
+            plan = self.plan()
+            paths = []
+            for job in self.image_jobs(plan):
+                path = image_prompt_file(self.path, plan["script_hash"], job["id"])
+                if not path.exists():
+                    write_bytes(path, (job["prompt"] + "\n").encode("utf-8"))
+                paths.append(path)
+            return paths
+
     def image_request(self, plan: dict, job: dict, *, with_previous=True) -> dict:
+        authored = self.image_prompt(plan, job)
         references = [{**plan["references"][key], "role": "character"} for key in job["references"]]
         style = self.plan_style(plan)
         details = [f"Mã việc {job['id']} · {job['title']}"]
         keep, change = "", ""
         if job["kind"] == "reference":
-            details.append(
-                "Tạo một ảnh mẫu nhân vật nằm ngang. Thể hiện chính diện, góc ba phần tư, góc nghiêng và toàn thân "
-                "với cùng khuôn mặt, tỷ lệ cơ thể, ngoại trang và đạo cụ. Nền đơn giản, ánh sáng rõ."
-            )
+            details.append(render_prompt("visual-reference"))
             profile = plan.get("character_designs", {}).get(job["character_id"])
             if profile:
                 details.append("Hồ sơ tạo hình v" + str(profile["version"]) + "\n" +
@@ -872,18 +924,18 @@ class ChapterRun:
                                    "file": file, "version": profile["version"], "role": board}
                                   for board, file in profile.get("boards", {}).items() if self.store.asset(file).is_file())
         elif job["kind"] == "background":
-            details.append("Tạo một ảnh toàn cảnh thiết lập không gian ngang 16:9, nền rõ từng lớp. "
-                           "Lưu ảnh này làm mẫu bối cảnh để giữ vị trí các dấu mốc khi đổi góc máy.")
+            details.append(render_prompt("visual-background-request"))
             if job.get("landmarks"):
                 details.append("Mặt bằng đã lưu\n" + "\n".join(f"{row['label']} · {row['position']}" for row in job["landmarks"]))
             if base := self.background_base(plan, job):
                 references.append(self.background_ref(base, "base"))
         else:
-            details.append("Tạo một khung tranh ngang 16:9 với bố cục hoàn chỉnh, dùng được làm một cảnh trong video. "
-                           + scene_art.PANEL_COMPOSITION)
-        if style and style not in job["prompt"]:
+            details.append(render_prompt("visual-shot", panel=scene_art.PANEL_COMPOSITION))
+        if style and style not in authored:
             details.append("Phong cách hình ảnh của bộ\n" + style)
-        details.append("Chỉ dẫn hình ảnh\n" + job["prompt"])
+        details.append("Chỉ dẫn hình ảnh\n" + authored)
+        if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
+            details.append(extra)
         if job["kind"] == "shot":
             scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), None)
             if scene:
@@ -954,7 +1006,7 @@ class ChapterRun:
                     if background["approved"] and self.store.asset(background["file"]).is_file():
                         references.append(self.background_ref(background))
                     earlier = self.previous_shot(plan, job) if with_previous else None
-                    if earlier:
+                    if earlier and (with_previous != "approved" or earlier["approved"]):
                         references.append({"name": earlier["id"] + " · " + earlier["title"],
                                            "file": earlier["file"], "version": 0, "role": "previous"})
         if references:
@@ -968,18 +1020,20 @@ class ChapterRun:
                 names.append(f"{file} · {roles[ref['role']]} · {ref['name']}{version}")
             details.append("Vai trò của ảnh tham chiếu\n" + "\n".join(names))
             if job["references"]:
-                details.append("Giữ khuôn mặt, độ tuổi, tỷ lệ và nét riêng của từng vai từ ảnh mẫu. "
-                               "Theo ngoại trang và đạo cụ ghi cho cảnh.")
+                details.append(render_prompt("visual-reference-match"))
             if any(ref["role"] == "previous" for ref in references):
-                details.append("Dùng khung trước để nối cử chỉ, ánh mắt và biểu cảm của vai còn trong khung. "
-                               "Bám hành động và góc máy của khung này.")
+                details.append(render_prompt("visual-previous"))
         if job.get("group") or job["kind"] == "background":
-            details.append("Ưu tiên ảnh gốc độ phân giải cao, rõ mặt và chi tiết chính, ít nhiễu và không nhòe ngoài chủ ý.")
-        details.append("Xuất một ảnh PNG, JPEG hoặc WebP. Bỏ chữ, nhãn thời điểm, logo, watermark và bong bóng thoại.")
+            details.append(render_prompt("visual-quality"))
+        details.append(render_prompt("visual-output"))
         prompt = "\n\n".join(details)
         revision = digest(json_text([plan["script_hash"], prompt, references, job["file"], job["approved"],
                                      job.get("image_basis"), job.get("needs_regeneration")]))
-        return {"prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change}
+        return {
+            "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
+            "visualDirection": authored, "visualStyle": style if style not in authored else "",
+            "visualExtra": extra,
+        }
 
     def export_job(self, job_id: str) -> Path:
         with self.store.lock(self.story_id):
@@ -1015,10 +1069,13 @@ class ChapterRun:
             job = self.job(plan, job_id)
             if expected_revision and self.image_request(plan, job)["revision"] != expected_revision:
                 raise StoryError("Công việc ảnh vừa thay đổi. Nạp lại trước khi sửa.")
-            if job["prompt"] != prompt.strip():
+            value = prompt.strip()
+            if self.image_prompt(plan, job) != value:
                 self._keep_approved_sample(plan, job)
-                job.update(prompt=prompt.strip(), approved=False, custom_prompt=True)
-                if job["kind"] in {"reference", "background"} and job["file"]:
+                path = image_prompt_file(self.path, plan["script_hash"], job_id)
+                write_bytes(path, (value + "\n").encode("utf-8"))
+                job.update(prompt=value, approved=False, custom_prompt=True)
+                if job["file"]:
                     job["needs_regeneration"] = True
                 write_json(self.path / "image-jobs.json", plan)
 
@@ -1070,6 +1127,9 @@ class ChapterRun:
             if shot != scene["shot"]:
                 scene.update(shot=shot, shot_override=shot)
                 item.update(prompt=shot, custom_prompt=True)
+                path = image_prompt_file(self.path, plan["script_hash"], job_id)
+                if path.is_file():
+                    write_bytes(path, (shot + "\n").encode("utf-8"))
             if memory:
                 scene["recall"] = {**memory, "selected": source["id"] if source else "", "mode": recall_mode}
             if use_design:
@@ -1120,13 +1180,14 @@ class ChapterRun:
                 write_json(scene_art.library_file(self), library)
             write_json(self.path / "image-jobs.json", plan)
 
-    def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "") -> Path:
+    def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "",
+                     with_previous=True) -> Path:
         with self.store.lock(self.story_id, timeout=3):
             plan = self.plan()
             job = self.job(plan, job_id)
             if self.job_status(plan, job) in IMAGE_WAIT_STATES:
                 raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi nhập khung.")
-            if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision or
+            if expected_revision and (self.image_request(plan, job, with_previous=with_previous)["revision"] != expected_revision or
                                       digest(json_text(self.script())) != plan["script_hash"]):
                 raise StoryError("Cảnh, prompt hoặc ảnh mẫu vừa thay đổi. Nạp lại để chọn đúng bản ảnh.")
             try:
@@ -1148,7 +1209,14 @@ class ChapterRun:
                 write_bytes(target, data)
             if job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
                 self._keep_approved_sample(plan, job)
+                authored = self.image_prompt(plan, job)
+                if authored != job["prompt"]:
+                    job.update(prompt=authored, custom_prompt=True)
                 job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False, size=list(size))
+                if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):
+                    job["chapter_guidance"] = guidance
+                else:
+                    job.pop("chapter_guidance", None)
                 job.pop("needs_regeneration", None)
                 if job.get("group"):
                     job["image_basis"] = self.shot_basis(plan, job)

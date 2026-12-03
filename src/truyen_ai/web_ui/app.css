@@ -366,3 +366,11 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 .design-facts dd{margin:0;color:var(--muted)}
 .design-sources{padding-left:19px;margin:0;overflow-wrap:anywhere}
 .recall-thumb{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:6px;background:var(--page)}
+
+@media(max-width:620px) {
+  .topbar {height:auto;min-height:var(--top);flex-wrap:wrap;padding:6px 12px;gap:6px}
+  .account-bar {flex-wrap:wrap;gap:6px}
+}
+@media(max-width:440px) {
+  #quota-button {display:none}
+}

@@ -1,5 +1,7 @@
 # Bàn giao Truyện AI Studio
 
+Nếu nhận nhánh v3, bắt đầu ở [bàn giao v3](v3.md) và [biên bản chạy thử Chương 1](thu-nghiem-v3-chuong-01.md). Tài liệu này giữ hướng dẫn sao lưu và cấu trúc bàn giao của v2.
+
 Truyện AI Studio chuyển truyện chữ thành video truyện tranh có lời kể, thoại, lời bình và phụ đề. Web Studio là giao diện vận hành chính trên Windows. CLI và ứng dụng desktop dùng chung dữ liệu với Web Studio. Tài liệu này dùng để giao cả mã nguồn lẫn công việc đang sản xuất, hoặc giao riêng mã nguồn để triển khai một bản cài mới.
 
 ## Hồ sơ của một lần bàn giao

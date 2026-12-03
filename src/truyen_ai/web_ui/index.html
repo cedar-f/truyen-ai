@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="topbar">
-    <a href="/" class="brand" aria-label="Truyện AI Studio v2"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio v2</strong></span></a>
+    <a href="/" class="brand" aria-label="Truyện AI Studio v3"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio v3</strong></span></a>
     <div class="account-bar">
       <button class="account-button" id="jobs-button" type="button" data-action="active-jobs">Công việc<span id="jobs-count"></span></button>
       <button class="quota-button" id="quota-button" type="button" data-action="account">
@@ -19,6 +19,7 @@
         <span class="mini-meter" aria-hidden="true"><span id="quota-fill"></span></span>
       </button>
       <button class="account-button" id="account-button" type="button" data-action="account"><span class="account-dot"></span>ChatGPT</button>
+      <button class="account-button" id="gemini-button" type="button" data-action="gemini-account"><span class="account-dot"></span>Gemini</button>
     </div>
   </header>
   <div class="shell">
@@ -39,6 +40,7 @@
         <button class="side-row" type="button" data-action="page" data-value="flow"><span class="nav-icon" aria-hidden="true">▤</span>Quy trình</button>
         <button class="side-row" type="button" data-action="page" data-value="library"><span class="nav-icon" aria-hidden="true">◫</span>Thư viện video</button>
         <button class="side-row" type="button" data-action="page" data-value="usage"><span class="nav-icon" aria-hidden="true">▥</span>Nhật ký token</button>
+        <button class="side-row" type="button" data-action="gpu-history"><span class="nav-icon" aria-hidden="true">▧</span>Nhật ký GPU</button>
         <button class="side-row" type="button" data-action="panel" data-value="chat" id="side-chat"><span class="nav-icon" aria-hidden="true">✦</span>Chat Codex</button>
         <button class="side-row" type="button" data-action="page" data-value="trash"><span class="nav-icon" aria-hidden="true">▱</span>Thùng rác</button>
         <button class="side-row" id="project-settings" type="button" data-action="settings"><span class="nav-icon" aria-hidden="true">⚙</span>Cài đặt dự án</button>

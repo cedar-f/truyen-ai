@@ -1,5 +1,7 @@
 # Tích hợp và API cục bộ
 
+Các API v3 dưới đây bổ sung cho các điểm vào có sẵn. Dùng [bàn giao v3](v3.md) để cài đặt các nhà cung cấp.
+
 Tài liệu dành cho người bảo trì Web Studio, script vận hành và tích hợp mới. API này chạy cùng giao diện trên máy Windows. Các tên trường bám theo mã nguồn hiện hành. [Điểm vào HTTP](../src/truyen_ai/web.py) · [Kiến trúc](kien-truc.md).
 
 ## Nhà cung cấp và phạm vi hỗ trợ
@@ -12,7 +14,7 @@ Tài liệu dành cho người bảo trì Web Studio, script vận hành và tí
 | Piper và VieNeu | Runtime Python cục bộ và model giọng. Cài bằng `setup.ps1 -Voice` hoặc `-VieNeu`. | Nghe thử, gán giọng mặc định hoặc theo vai, tạo lại các lượt cần thiết. VieNeu tải model ở lần tạo đầu nếu cache còn thiếu. |
 | Vbee và tệp thu ngoài | Xuất `job.json` và TXT theo mã lượt. Nhập MP3/WAV phù hợp hoặc tải từng lượt lên Studio. | Sử dụng audio đã tạo, kiểm tra mã và bản kịch bản. Tạo audio Vbee trong dịch vụ Vbee. |
 
-`studio_flow.CHOICES` hiện nhận `codex` cho trường `provider`. Nhập API key, chuyển tài khoản tự động, Gemini API, Antigravity và Claude là các hướng mở rộng. Việc đăng nhập Studio dùng phiên Codex trên tài khoản Windows chạy server. Với ImageGen tích hợp, `generate_image` kiểm tra khả năng tạo ảnh, xác nhận bộ ảnh tham chiếu theo hash và đưa kết quả qua quy trình nhập ảnh theo phiên bản. [Kết nối Codex](../src/truyen_ai/web_auth.py) · [Chọn chế độ tạo ảnh](web-studio.md#dựng-và-duyệt-hình).
+Studio v3 nhận **gemini** cho bước Đọc hiểu và **vast** cho bước tạo ảnh. ChatGPT điều phối các lượt viết, kiểm định, chat và có thể tạo ảnh qua ImageGen. Khi dùng ImageGen, Studio kiểm tra bộ ảnh tham chiếu theo hash rồi nhập kết quả theo revision. Các hướng mở rộng gồm Gemini API trực tiếp và Claude. [Kết nối Codex](../src/truyen_ai/web_auth.py) · [Cấu hình v3](v3.md).
 
 Hạn mức tài khoản và đếm token là hai số đo riêng. Hạn mức đến từ các cửa sổ sử dụng mà Codex trả về. Số đo job cộng theo sự kiện token, gồm input, output, cache và suy luận nếu có. Bước dùng cache, ghép media hoặc thao tác tệp có thể hoàn tất mà không phát sinh lượt AI. Dữ liệu hiển thị không dùng để đối soát hóa đơn. [Job và đếm token](../src/truyen_ai/studio_jobs.py).
 
@@ -80,3 +82,26 @@ Lấy revision mới từ `GET /api/view` ngay trước thao tác ghi. `sourceRe
 1. Dùng lớp `ChatGPTLogin` và cách truyền `provider=` vào `Studio` trong kiểm thử để xác định các hành vi cần có. Phần văn bản cần `options`, `turn`, `status` và các luồng sự kiện model, token, hủy. Tạo hình cần `generate_image` trả byte ảnh đã kiểm chứng cùng model. Giao diện tài khoản dùng `account`, `login`, `model_list`. Server gọi `close` khi dừng. [Lớp kết nối](../src/truyen_ai/web_auth.py) · [Nhà cung cấp giả lập](../tests/test_studio.py).
 2. Giữ schema ở `contracts.py`, bước tái sử dụng ở `ChapterRun`, điều kiện chạy ở `ChapterState` và dàn hàng ở `Studio`/`StudioJobs`. Mỗi lần lưu dùng phiên bản đầu vào và khóa dữ liệu hiện có. Thêm tùy chọn nhà cung cấp ở cấu hình và giao diện khi đã có lớp kết nối tương ứng.
 3. Kiểm thử JSON đúng schema, model và token, lỗi timeout, hủy trong lúc đợi, tái dùng kết quả, cổng chờ đầu vào và khôi phục sau lỗi. Với ảnh, thử tài khoản có và thiếu khả năng tạo ảnh. Với dữ liệu cũ, thử chuyển đổi cấu hình và giữ video đã xuất. [Nghiệm thu](nghiem-thu.md).
+
+
+## Điểm vào thêm trong v3
+
+| Điểm vào cục bộ | Kết quả |
+| --- | --- |
+| GET /api/gemini/account | Trạng thái Antigravity và các nhóm hạn mức tài khoản |
+| GET /api/gemini/models | Model thực sự hiện trong tài khoản, gồm model đề xuất |
+| POST /api/gemini/login | Mở cửa sổ Antigravity để hoàn tất đăng nhập Google |
+| GET /api/vast/runs?story=... | Tối đa 30 lượt gần đây của bộ, gồm các mẫu tài nguyên và từng batch |
+| POST /api/vast/recover | Đối soát và hủy các máy còn ghi trong nhật ký riêng của kho dữ liệu |
+
+Việc lưu flow dùng các điểm vào cũ. Cấu hình bước Đọc hiểu nhận **provider** là **gemini** và model từ danh sách Antigravity. Cấu hình bước ảnh nhận **imageProvider** là **vast**, cùng **vastRate**, **vastMinutes**, **vastBatch** và model Codex dùng kiểm duyệt. Tên action lịch sử **gemini** của bước Khung truyện được giữ để mở cấu hình và trạng thái của dự án v2.
+
+Các API ghi yêu cầu **X-Studio-Token** từ **/api/bootstrap** và chỉ phục vụ qua giao diện loopback. Job GPU tiếp tục dùng đường chạy, hủy, theo dõi tiến độ và nhập ảnh của Studio. Dữ liệu GPU hoạt động có mặt trong job và báo cáo bước. Việc kiểm duyệt tiếp tục ghi số token theo từng lần gọi provider.
+
+## Tổ chức mã cho tích hợp v3
+
+- **providers/gemini.py** quản lý Antigravity CLI, ba điểm vào model, usage, login và lượt đọc JSON theo schema. Mỗi lượt chạy trong thư mục tạm với policy của Studio. Lượt đọc không cần công cụ của agent vì Studio gửi văn bản đã tách.
+- **providers/vast.py** tìm offer, kiểm tra giá và vòng đời máy, lưu journal để đối soát khi khởi tạo, lỗi hoặc hủy.
+- **providers/worker.py** lấy khóa từ Credential Manager, mở SSH riêng cho mỗi máy, khởi tạo ComfyUI, lấy mẫu tài nguyên và thu hồi. **providers/comfy.py** xây graph và chọn batch theo dữ liệu đo được.
+- **providers/workflows/** chứa danh mục trọng số công khai và node ghép điều kiện FLUX.2 trên worker. App gọi các route ComfyUI qua SSH tunnel trên loopback. [Tài liệu ComfyUI Server](https://docs.comfy.org/development/comfyui-server/comms_routes).
+- **prompt_library.py** đọc prompt theo vai, từ gói Studio và từ bản kịch bản của từng chương. Ảnh trả về vẫn phải khớp revision ở lớp **workflow.py**.

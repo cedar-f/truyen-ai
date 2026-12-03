@@ -1,0 +1,1 @@
+Giữ nét rõ ở mặt, tay và hành động chính khi khung được thu nhỏ hoặc cắt để ghép trang. Giữ khuôn mặt và cử chỉ quan trọng đủ xa mép. Vẽ một khung ảnh riêng, không chia ô và không vẽ chữ, nhãn hay bong bóng vào ảnh gốc.

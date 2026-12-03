@@ -1,0 +1,273 @@
+"""Vast API, bounded on-demand rentals, and the durable rental journal."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from threading import RLock
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from filelock import FileLock, Timeout
+
+from ..store import StoryError, write_json
+from .credentials import vast_key
+
+BASE_URL = "https://console.vast.ai/api"
+PREFIX = "truyen-ai-v3-"
+DISK_GB = 65
+TRAFFIC_LIMIT = 0.04
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class VastError(StoryError):
+    def __init__(self, message, *, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class VastLimits:
+    rate: float = 0.35
+    minutes: int = 25
+    batch: int = 4
+    gpu: str = "RTX 3090"
+
+    @classmethod
+    def from_settings(cls, settings):
+        try:
+            limits = cls(float(settings.get("vastRate", 0.35)), int(settings.get("vastMinutes", 25)),
+                         int(settings.get("vastBatch", 4)), os.getenv("TRUYEN_AI_VAST_GPU", "RTX 3090"))
+        except (ValueError, TypeError) as exc:
+            raise StoryError("Giới hạn thuê GPU phải là số hợp lệ.") from exc
+        if not 0.01 <= limits.rate <= 2 or not 5 <= limits.minutes <= 60 or not 1 <= limits.batch <= 8:
+            raise StoryError("Vast.ai cần mức 0.01–2 USD/giờ, 5–60 phút và batch 1–8 ảnh.")
+        return limits
+
+
+class VastAPI:
+    def __init__(self, key=None):
+        self.key = key or vast_key()
+        self.http = build_opener(NoRedirect())
+
+    def request(self, method, path, data=None, *, query=None, timeout=12):
+        url = BASE_URL + path
+        if query:
+            url += "?" + urlencode(query)
+        body = json.dumps(data).encode() if data is not None else None
+        headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json"}
+        if body:
+            headers["Content-Type"] = "application/json"
+        request = Request(url, data=body, method=method, headers=headers)
+        try:
+            with self.http.open(request, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            status = exc.code
+            try:
+                payload = json.load(exc)
+            except (ValueError, OSError):
+                payload = {}
+            finally:
+                exc.close()
+            detail = payload.get("msg", "") if isinstance(payload, dict) else ""
+            detail = str(detail).replace(self.key, "[đã ẩn]")[:220]
+            raise VastError(f"Vast.ai {method} {path} trả HTTP {status}. {detail}".strip(), status=status) from None
+        except (URLError, OSError, ValueError) as exc:
+            raise VastError(f"Chưa nhận được phản hồi hợp lệ từ Vast.ai ({method} {path}).") from exc
+
+    def instances(self):
+        result = self.request("GET", "/v1/instances/")
+        rows = result.get("instances", result.get("data")) if isinstance(result, dict) else result
+        if not isinstance(rows, list):
+            raise VastError("Danh sách máy Vast.ai trả về sai định dạng.")
+        return rows
+
+    def template(self):
+        if configured := os.environ.get("TRUYEN_AI_VAST_TEMPLATE"):
+            return configured
+        response = self.request("GET", "/v0/template/", query={
+            "select_filters": json.dumps({"recommended": {"eq": True}}),
+            "select_cols": json.dumps(["name", "image", "hash_id"]),
+        })
+        items = response.get("templates", response.get("data", [])) if isinstance(response, dict) else response
+        for row in items:
+            if row.get("name", "").casefold() == "comfyui" and row.get("image", "").split(":")[0] in {
+                "vastai/comfy", "vastai/comfyui",
+            } and row.get("hash_id"):
+                return row["hash_id"]
+        raise VastError("Không tìm thấy template ComfyUI chính thức trên Vast.ai.")
+
+    def offers(self, limits):
+        filters = {
+            "type": "on-demand", "gpu_name": {"eq": limits.gpu}, "num_gpus": {"eq": 1},
+            "rentable": {"eq": True}, "rented": {"eq": False}, "verified": {"eq": True},
+            "cpu_ram": {"gte": 32000}, "disk_space": {"gte": DISK_GB}, "allocated_storage": DISK_GB,
+            "direct_port_count": {"gte": 1}, "reliability": {"gte": 0.97}, "inet_down": {"gte": 350},
+            "inet_down_cost": {"lte": TRAFFIC_LIMIT}, "inet_up_cost": {"lte": TRAFFIC_LIMIT},
+            "dph_total": {"lte": limits.rate}, "duration": {"gte": limits.minutes * 60},
+            "cuda_max_good": {"gte": 12.8},
+            "order": [["dph_total", "asc"]], "limit": 12,
+        }
+        result = self.request("POST", "/v0/bundles", filters)
+        offers = result.get("offers", [])
+        return [item for item in offers if 0 < (metric(item.get("dph_total")) or 0) <= limits.rate
+                and all((cost := metric(item.get(key))) is not None and 0 <= cost <= TRAFFIC_LIMIT
+                        for key in ("inet_down_cost", "inet_up_cost"))]
+
+    def create(self, offer, template, label):
+        result = self.request("PUT", f"/v0/asks/{int(offer['id'])}/", {
+            "label": label, "template_hash_id": template, "disk": DISK_GB, "runtype": "ssh_direct",
+            "cancel_unavail": True,
+            "env": {"PROVISIONING_SCRIPT": "", "OPEN_BUTTON_PORT": "8188"},
+        }, timeout=20)
+        if not result.get("success") or not result.get("new_contract"):
+            raise VastError("Vast.ai chưa xác nhận hợp đồng thuê máy.")
+        return int(result["new_contract"])
+
+    def attach(self, instance, public_key):
+        result = self.request("POST", f"/v0/instances/{instance}/ssh", {"ssh_key": public_key})
+        if not result.get("success"):
+            raise VastError("Vast.ai chưa xác nhận gắn khóa SSH tạm.")
+
+    def destroy(self, instance):
+        result = self.request("DELETE", f"/v0/instances/{instance}/")
+        if not result.get("success"):
+            raise VastError("Vast.ai chưa xác nhận yêu cầu hủy máy.")
+
+
+def metric(value):
+    try:
+        number = float(value)
+    except (ValueError, TypeError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+class Rental:
+    def __init__(self, folder, job, limits, callback):
+        self.job, self.limits, self.callback = job, limits, callback
+        self.lock = RLock()
+        label = PREFIX + uuid.uuid4().hex[:18]
+        self.path = folder / f"{label}.json"
+        self.started = time.monotonic()
+        self.deadline = self.started + limits.minutes * 60
+        self.row = {
+            "label": label, "jobId": job.data["id"], "story": job.data["story"], "chapter": job.data["chapter"],
+            "state": "requesting", "requestedAt": utc_now(), "expiresAt": time.time() + limits.minutes * 60,
+            "gpu": limits.gpu, "model": "FLUX.2 Klein 4B FP8", "limitMinutes": limits.minutes,
+            "batches": [], "samples": [], "renderSeconds": 0, "images": 0,
+        }
+
+    def save(self, **values):
+        with self.lock:
+            self.row.update(values)
+            write_json(self.path, self.row)
+            self.callback({key: value for key, value in self.row.items() if key not in {"batches", "samples", "gpuSamples"}})
+
+    def checkpoint(self):
+        self.job.checkpoint()
+        if time.monotonic() >= self.deadline:
+            raise VastError(f"Đã đến giới hạn thuê máy {self.limits.minutes} phút.")
+
+    def pause(self, seconds):
+        stop_at = min(self.deadline, time.monotonic() + seconds)
+        while time.monotonic() < stop_at:
+            self.checkpoint()
+            time.sleep(min(0.25, max(0, stop_at - time.monotonic())))
+        self.checkpoint()
+
+
+def matching_instance(api, row):
+    return next((item for item in api.instances() if item.get("label") == row["label"]
+                 and (not row.get("instanceId") or int(item["id"]) == row["instanceId"])), None)
+
+
+def release(api, row):
+    """Reconcile ambiguous creates and confirm absence of this exact labeled instance."""
+    started = time.monotonic()
+    row.update(state="destroying", destroyStartedAt=utc_now())
+    last = None
+    if not row.get("instanceId"):
+        for _ in range(5):
+            try:
+                if found := matching_instance(api, row):
+                    row["instanceId"] = int(found["id"])
+                    break
+            except VastError as exc:
+                last = exc
+            time.sleep(2)
+    for _ in range(5):
+        try:
+            instance = matching_instance(api, row)
+            if not instance:
+                elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(row["requestedAt"])).total_seconds()
+                if row.get("creationUncertain") and not row.get("instanceId") and elapsed < 45:
+                    break
+                if not any(item.get("label") == row["label"] for item in api.instances()):
+                    row.update(state="destroyed" if row.get("instanceId") else "not-created",
+                               destroyConfirmedAt=utc_now(), destroySeconds=round(time.monotonic() - started, 2))
+                    elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(
+                        row.get("createdAt", row["requestedAt"]))).total_seconds()
+                    if row.get("instanceId"):
+                        row["rentalSeconds"] = round(elapsed, 2)
+                        row["estimatedRentalUsd"] = round(elapsed * row.get("hourlyUsd", 0) / 3600, 4)
+                    row.pop("cleanupError", None)
+                    return
+                time.sleep(2)
+                continue
+            row["instanceId"] = int(instance["id"])
+            api.destroy(row["instanceId"])
+        except VastError as exc:
+            last = exc
+        time.sleep(2)
+    row.update(state="cleanup-pending", cleanupError=str(last or "Máy vẫn có trong danh sách Vast.ai."))
+    raise VastError(f"Chưa xác nhận hủy máy Vast.ai có nhãn {row['label']}. Mở nhật ký GPU để thử lại.")
+
+
+class RentalJournal:
+    def __init__(self, data, runtime):
+        self.folder = data / "_studio" / "vast"
+        runtime.mkdir(parents=True, exist_ok=True)
+        self.lock = FileLock(runtime / "vast-rental.lock", timeout=0)
+
+    def history(self):
+        rows = []
+        for path in sorted(self.folder.glob(f"{PREFIX}*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+            try:
+                row = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(row, dict) and row.get("label") == path.stem and "state" in row:
+                rows.append(row)
+        return rows
+
+    def recover_locked(self, api):
+        for row in self.history():
+            if row["state"] in {"destroyed", "not-created"}:
+                continue
+            try:
+                release(api, row)
+            finally:
+                write_json(self.folder / f"{row['label']}.json", row)
+
+    def recover(self):
+        try:
+            with self.lock:
+                self.recover_locked(VastAPI())
+        except Timeout as exc:
+            raise StoryError("Có lượt Vast.ai đang chạy. Hủy lượt đó trong Studio hoặc chờ thu hồi máy.") from exc

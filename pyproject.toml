@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "truyen-ai"
-version = "2.0.0"
+version = "3.0.0"
 description = "Xuong dung video truyen tranh tu van ban"
 requires-python = ">=3.12,<3.15"
 dependencies = ["filelock>=3.16,<4", "imageio-ffmpeg>=0.6,<1", "jsonschema>=4.23,<5", "Pillow>=11,<14"]
@@ -17,4 +17,4 @@ vieneu = ["vieneu==3.8.5"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-truyen_ai = ["web_ui/*"]
+truyen_ai = ["web_ui/*", "prompts/flow2/*.md", "providers/workflows/*.json"]

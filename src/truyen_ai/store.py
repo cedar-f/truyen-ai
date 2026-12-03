@@ -327,10 +327,23 @@ class Store:
         for chapter in reversed(self.chapters(story_id)):
             if chapter["number"] >= number:
                 continue
-            path = self.chapter_dir(story_id, chapter["number"]) / "published.json"
-            if path.exists():
-                saved = read_json(path)
-                reports.append((chapter["number"], saved["handoff"]))
+            folder = self.chapter_dir(story_id, chapter["number"])
+            path = folder / "published.json"
+            approved_path = folder / "approved.json"
+            narrative_path = folder / "narrative-handoff.json"
+            script_path = folder / "script.json"
+            published = read_json(path) if path.is_file() else {}
+            handoff = published.get("handoff")
+            if narrative_path.is_file() and approved_path.is_file() and script_path.is_file():
+                narrative = read_json(narrative_path)
+                published_script = published.get("script_hash")
+                if handoff and not published_script and path.stat().st_mtime >= approved_path.stat().st_mtime:
+                    published_script = narrative["script_hash"]
+                if (narrative["script_hash"] != published_script and
+                        narrative["script_hash"] == digest(json_text(read_json(script_path)))):
+                    handoff = narrative["handoff"]
+            if handoff:
+                reports.append((chapter["number"], handoff))
         snapshots = reports[0][1]["states"] if reports else []
         keywords = excerpt.casefold()
         matching = [state for state in snapshots if state["name"].casefold() in keywords]

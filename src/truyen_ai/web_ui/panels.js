@@ -320,7 +320,7 @@ function imageStudio(data, ui, kind) {
     "Chờ vật mốc":"Mở storyboard để đối chiếu vật mốc với mặt bằng của cảnh."};
   const mode=ui.imageMode??"codex";
   const draft=ui.imagePrompts?.get(job.id)?.value??job.prompt;
-  const origins={"codex-imagegen":"Codex ImageGen","imagegen":"ImageGen","gemini-apps":"Gemini","nhap-tep":"Tệp nhập",
+  const origins={"vast-comfy":"Vast.ai · ComfyUI","codex-imagegen":"Codex ImageGen","imagegen":"ImageGen","gemini-apps":"Gemini","nhap-tep":"Tệp nhập",
     "mau-ban-dau":"Mẫu bản đầu","khung-ban-dau":"Khung bản đầu","upscaled":"Ảnh đã tăng kích thước"};
   const preview=job.image?
     '<figure class="image-job-preview"><a href="'+h(job.image)+'" target="_blank" rel="noopener" aria-label="Mở ảnh kích thước gốc">'+
@@ -465,13 +465,16 @@ export function stepStudio(boot,data,ui,node,repairs="",selectedIssue="") {
   }
 }
 
-export function stepForm(data, models, node, scope, editing, suggestion) {
+export function stepForm(data, models, geminiModels, node, scope, editing, suggestion) {
   const art = node.action === "art";
   const imageAI=["approve-characters","approve-sets","gemini"].includes(node.action);
   const canUseAI = ["read","write","review","ai","approve-script"].includes(node.action) || imageAI || art;
   const list = data.flows[scope].nodes;
   const settings = node.settings || {};
-  return '<form class="stack" data-form="step-config">'+
+  const read = node.action === "read";
+  const gemini = read && settings.provider === "gemini";
+  const vast = imageAI && settings.imageProvider === "vast";
+  return '<form class="stack" data-form="step-config" data-provider="'+(gemini?"gemini":"codex")+'">'+
     field("Tên bước",'<input id="config-title" type="text" name="title" maxlength="120" required value="'+h(node.title)+'">')+
     field("Ghi chú hiển thị",'<input id="config-note" type="text" name="note" maxlength="1000" value="'+h(node.note)+'">')+
     field(canUseAI?"Mô tả công việc (dùng khi chạy)":"Mô tả công việc",'<textarea id="config-description" name="description" rows="2" maxlength="3000">'+h(node.description)+'</textarea>')+
@@ -482,10 +485,24 @@ export function stepForm(data, models, node, scope, editing, suggestion) {
       field("Nguồn tạo hình",'<select name="researchMode">'+option("","Theo cách chuẩn bị đã chọn",settings.researchMode||"")+
         option("web","Tra cứu web các vai còn thiếu",settings.researchMode)+
         option("saved","Dùng hồ sơ đã lưu",settings.researchMode)+'</select>') : "")+
-    (canUseAI ? modelFields(models,settings,"step",data.defaults) : "")+
-    (imageAI?collapsible("Model duyệt ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
+    (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
+      option("codex","ChatGPT · Codex",settings.provider||"codex")+
+      option("gemini","Gemini · Antigravity",settings.provider)+'</select>'):"")+
+    (imageAI ? field("Nhà cung cấp tạo ảnh",'<select name="imageProvider">'+
+      option("codex","ChatGPT · ImageGen",settings.imageProvider||"codex")+
+      option("vast","Vast.ai · ComfyUI",settings.imageProvider)+'</select>'):"")+
+    (gemini ? field("Model Gemini",'<select id="step-model">'+
+      option("","Đề xuất theo tài khoản",settings.model||"")+
+      (settings.model&&!geminiModels.some(model=>model.id===settings.model)?option(settings.model,settings.model,settings.model):"")+
+      geminiModels.map(model=>option(model.id,model.name,settings.model)).join("")+'</select>') :
+      canUseAI && !vast ? modelFields(models,settings,"step",data.defaults) : "")+
+    (vast ? '<p class="muted">FLUX.2 Klein 4B FP8 · RTX 3090 mặc định</p><div class="field-row">'+
+      field("Giá tối đa (USD/giờ)",'<input type="number" name="vastRate" min="0.01" max="2" step="0.001" value="'+h(settings.vastRate||"0.35")+'">')+
+      field("Phút tối đa/lượt",'<input type="number" name="vastMinutes" min="5" max="60" value="'+h(settings.vastMinutes||"25")+'">')+
+      field("Batch tối đa",'<input type="number" name="vastBatch" min="1" max="8" value="'+h(settings.vastBatch||"4")+'">')+'</div>' : "")+
+    (imageAI?collapsible("Model Codex kiểm duyệt ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
       "audit",{...data.defaults,...settings})):"")+
-    (node.action==="read"?field("Số đoạn đọc cùng lúc",'<select name="readWorkers">'+
+    (read&&!gemini?field("Số đoạn đọc cùng lúc",'<select name="readWorkers">'+
       option("","Mặc định theo kết nối",settings.readWorkers||"")+option("1","1 · Tuần tự",settings.readWorkers)+
       option("2","2 · Song song",settings.readWorkers)+'</select>'):"")+
     (suggestion?'<div class="suggestion-line"><span class="suggest-tag">Suggest</span><div><strong>'+h(suggestion.label)+
@@ -514,9 +531,24 @@ export function usageHTML(job) {
   const n = value => new Intl.NumberFormat("vi-VN").format(value);
   return '<div class="meter-line">'+
     (job.model ? '<strong>'+h(job.model)+'</strong>':'')+
-    (total != null ? '<span><strong>'+n(total)+'</strong> token</span><span>'+n(accounting.inputTokens||0)+' vào · '+n(accounting.outputTokens||0)+' ra</span>':
-      live(job) && job.model ? '<span>Chờ số đo của Codex…</span>' : '')+
-    (context!=null ? '<span>Ngữ cảnh khoảng '+context+'%</span>' : '')+'</div>';
+    (total != null ? '<span><strong>'+n(total)+'</strong> token</span><span>'+n(accounting.inputTokens||0)+' vào · '+n(accounting.outputTokens||0)+' ra</span>'+
+      (accounting.cachedInputTokens!=null?'<span>'+n(accounting.cachedInputTokens)+' đọc cache</span>':''):
+      live(job) && job.model && !job.gpu ? '<span>Chờ số liệu sử dụng…</span>' : '')+
+    (context!=null ? '<span>Ngữ cảnh khoảng '+context+'%</span>' : '')+'</div>'+gpuStats(job.gpu||job.lastGpu);
+}
+
+export function gpuStats(row) {
+  if (!row) return "";
+  const metrics=row.lastSample||{};
+  const metric=(key,label,suffix,totalKey)=>metrics[key]==null?"":'<span>'+label+' '+
+    h(Math.round(metrics[key]))+(metrics[totalKey]?' / '+h(Math.round(metrics[totalKey])):"")+suffix+'</span>';
+  return '<div class="meter-line gpu-metrics">'+
+    '<strong>'+h(row.gpu)+'</strong>'+
+    (row.instanceId?'<span>#'+h(row.instanceId)+'</span>':'')+
+    (row.lastBatch?'<span>Batch '+h(row.lastBatch.batchSize)+'</span>':'')+
+    metric("cpuPct","CPU","%")+metric("gpuPct","GPU","%")+
+    metric("ramUsedMiB","RAM"," MiB","ramLimitMiB")+metric("vramUsedMiB","VRAM"," MiB","vramTotalMiB")+
+    (row.estimatedRentalUsd!=null?'<span>~'+h(row.estimatedRentalUsd)+' USD tiền thuê</span>':'')+'</div>';
 }
 
 export function durationText(seconds) {

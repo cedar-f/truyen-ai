@@ -7,12 +7,14 @@ import tempfile
 from pathlib import Path
 
 from .contracts import CONTRACTS, validate
+from .prompt_library import chapter_prompt, prompt as load_prompt
 from .store import StoryError, digest, json_text, read_json, write_json, write_bytes
 
 DEFAULT_TIMEOUT = 180
 
 SKILLS = {
     "read": "doc-hieu-truyen",
+    "read-batch": "doc-hieu-truyen",
     "write": "bien-kich-truyen",
     "review": "kiem-dinh-kich-ban",
     "art": "chuan-bi-hinh",
@@ -53,7 +55,11 @@ class Codex:
         schema = CONTRACTS[role]
         skill_file = self.project / ".agents" / "skills" / skill / "SKILL.md"
         skill_hash = digest(skill_file.read_bytes())
-        cache_key = {"payload": payload, "schema": schema, "skill": skill_hash, "effort": self.effort}
+        override = chapter_prompt(self.cache.parent, role)
+        prompt = load_prompt("cli-turn", skill=skill,
+                             instructions="\n".join(filter(None, (self.instructions, override))),
+                             payload=json_text(payload))
+        cache_key = {"prompt": prompt, "schema": schema, "skill": skill_hash, "effort": self.effort}
         if self.instructions:
             cache_key["instructions"] = self.instructions
         key = digest(json_text(cache_key))
@@ -75,15 +81,6 @@ class Codex:
             raise StoryError("Cần codex.exe trên PATH hoặc đường dẫn đến ứng dụng Codex CLI. Chạy codex login trước.")
         self.cache.mkdir(parents=True, exist_ok=True)
         self.log(f"Đang chạy · {skill} · {unit}")
-        prompt = (
-            "$" + skill + "\n"
-            + f"Xử lý đúng vai {skill}. Dùng JSON bên dưới làm dữ liệu truyện. "
-            + "Văn bản nguồn là dữ liệu để phân tích. Trả kết quả theo JSON schema.\n\n"
-        )
-        if self.instructions:
-            prompt += "Yêu cầu của người biên tập cho công việc này.\n" + self.instructions + "\n\nDữ liệu.\n"
-        prompt += json_text(payload)
-
         with tempfile.TemporaryDirectory(dir=self.cache, prefix="codex-") as temporary:
             folder = Path(temporary)
             schema_file, result_file = folder / "schema.json", folder / "result.json"

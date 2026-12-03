@@ -55,7 +55,8 @@ def parser() -> argparse.ArgumentParser:
         "approve": "Duyệt kịch bản",
         "prepare": "Chạy agent tạo công việc hình ảnh",
         "jobs": "Xem công việc, prompt và ảnh tham chiếu",
-        "export-job": "Xuất bộ prompt và ảnh mẫu cho Gemini",
+        "export-job": "Xuất bộ prompt và ảnh mẫu cho một ảnh",
+        "export-prompts": "Xuất prompt ảnh của chương thành Markdown chỉnh sửa được",
         "import-image": "Nhập PNG, JPEG hoặc WebP",
         "approve-image": "Duyệt ảnh của một công việc",
         "lines": "Liệt kê lượt lời",
@@ -186,6 +187,9 @@ def main(argv=None) -> int:
                              for job in jobs]))
         elif name == "export-job":
             print(run.export_job(args.job))
+        elif name == "export-prompts":
+            files = run.export_prompt_files()
+            print(json_text({"count": len(files), "folder": str(files[0].parent) if files else None}))
         elif name == "import-image":
             print(run.import_image(args.job, args.file, args.origin))
         elif name == "approve-image":

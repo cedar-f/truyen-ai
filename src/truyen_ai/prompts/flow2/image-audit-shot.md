@@ -1,0 +1,1 @@
+Kiểm tra khung truyện. Quan sát nền, dấu mốc, hướng nhìn, khuôn mặt, ngoại trang, diễn xuất và độ rõ. Chấp nhận đổi cỡ cảnh, chuyển động và biểu cảm có chủ ý. Ưu tiên ảnh chuẩn hơn khung trước nếu có mâu thuẫn.

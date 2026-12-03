@@ -43,12 +43,15 @@ STORED_SCENE = {
     "required": [key for key in SCENE["required"] if key != "narrative_mode"],
 }
 
+READING = obj(
+    events=array(obj(actor=TEXT, action=TEXT, target=TEXT, when=TEXT)),
+    speakers=array(obj(speaker=TEXT, listener=TEXT, intent=TEXT)),
+    uncertainties=array(TEXT),
+)
+
 CONTRACTS = {
-    "read": obj(
-        events=array(obj(actor=TEXT, action=TEXT, target=TEXT, when=TEXT)),
-        speakers=array(obj(speaker=TEXT, listener=TEXT, intent=TEXT)),
-        uncertainties=array(TEXT),
-    ),
+    "read": READING,
+    "read-batch": obj(sections=array(obj(segment_id=TEXT, facts=READING))),
     "write": obj(scenes=array(SCENE)),
     "review": obj(
         issues=array(obj(scene=NUMBER, severity={"type": "string", "enum": ["error", "warning"]}, message=TEXT,

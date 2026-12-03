@@ -1,5 +1,7 @@
 # Flow 1 — Điều phối các bộ truyện
 
+Trong [Studio v3](docs/v3.md), bước chọn chương vẫn gọi Flow 2 với bộ và số chương đã chọn. Gói bàn giao truyện được lưu ngay khi duyệt kịch bản. Ảnh đã duyệt và các bản xuất cập nhật thư viện dùng lại của bộ ở những bước sau.
+
 Flow 1 gọi [Flow 2 — Dựng một chương](flow-02-tung-chuong.md) cho từng chương của bộ đang chọn. Mã bộ và mã chương đi cùng mỗi lần gọi, bản bàn giao và các tệp được tạo.
 
 ```mermaid

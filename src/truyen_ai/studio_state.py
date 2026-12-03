@@ -101,7 +101,9 @@ class ChapterState:
         for job in self.run.image_jobs(self.plan):
             request = self.run.image_request(self.plan, job)
             rows.append({
-                **job, "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job), "image": media_url(job["file"]),
+                **job, "prompt": self.run.image_prompt(self.plan, job),
+                "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job),
+                "image": media_url(job["file"]),
                 "detailedPrompt": request["prompt"], "imageRevision": request["revision"],
                 "keep": request["keep"], "change": request["change"],
                 "referenceImages": [{**ref, "image": media_url(ref["file"])}

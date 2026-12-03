@@ -420,7 +420,7 @@ def render(
 
         result = {
             "video": run.store.relative(video), "subtitles": run.store.relative(subtitles),
-            "plan_hash": plan_hash, "audio_hash": audio_hash,
+            "plan_hash": plan_hash, "audio_hash": audio_hash, "script_hash": plan["script_hash"],
             "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(plan), "layout": layout,
         }
         if publish:

@@ -54,6 +54,8 @@ const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", writ
   "approve-script":"✓", art:"◈", "approve-characters":"♙", "approve-sets":"▧", gemini:"◇",
   voice:"♫", render:"▶", "approve-video":"✓", ai:"✦", manual:"✓"};
 const app = {
+  geminiAccount: {state:"unavailable",groups:[]},
+  geminiModels: [],
   boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
   node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
@@ -317,7 +319,7 @@ function presentFlow() {
   const nodes=rows.map((row,index)=>{
     const view=editing?"":visibleState(row);
     const kind=app.boot.actions[row.action]?.kind || "";
-    const suggestion=stepSuggestion(app.boot.modelSuggestions?.[row.action],app.models);
+    const suggestion=providerSuggestion(row);
     const adjacent=index>0&&row.after.length===1&&row.after[0]===rows[index-1].id;
     const after=row.after.length && (!adjacent || editing)
       ? "Sau "+row.after.map(id=>rows.find(item=>item.id===id)?.title||id).join(", ") : "";
@@ -361,8 +363,8 @@ function presentFlow() {
         '<button type="button" class="'+(app.tab===tag?"selected":"")+'" data-action="tab" data-value="'+tag+
         '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
-        configured?stepForm(currentData,app.models,draft?.value??node,app.scope,editing,
-          stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models)):
+        configured?stepForm(currentData,app.models,app.geminiModels,draft?.value??node,app.scope,editing,
+          providerSuggestion(draft?.value??node)):
         '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);
@@ -914,6 +916,83 @@ async function fetchAccount(refresh=false) {
     modelFetched=false;
   }
 }
+function providerSuggestion(node) {
+  if (!node) return null;
+  if (node.action==="read" && node.settings?.provider==="gemini") {
+    const model=app.geminiModels.find(row=>row.default);
+    return {label:model?.name||"Gemini",model:model?.id,reason:"Đọc theo cụm đoạn, lưu kết quả theo mã nguồn."};
+  }
+  if (node.settings?.imageProvider==="vast") {
+    return {label:"FLUX.2 Klein 4B FP8",reason:"Tạo ảnh với mẫu nhân vật, bối cảnh và các tài liệu tham chiếu đã chọn."};
+  }
+  return stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models);
+}
+async function fetchGemini(refresh=false) {
+  app.geminiAccount=await request("/api/gemini/account"+(refresh?"?refresh=1":""));
+  app.geminiModels=app.geminiAccount.state==="connected"?await request("/api/gemini/models"):[];
+  const control=$("#gemini-button");
+  control.querySelector(".account-dot").classList.toggle("live",app.geminiAccount.state==="connected");
+  const quota=app.geminiAccount.groups?.flatMap(row=>row.buckets.map(bucket=>bucket.remaining))||[];
+  control.title=quota.length?"Hạn mức thấp nhất còn "+Math.round(Math.min(...quota)*100)+"%":app.geminiAccount.notice||"Gemini · Antigravity";
+  const content=$("#gemini-quota");
+  if (content) content.innerHTML=geminiQuota();
+}
+function geminiQuota() {
+  const {state, notice:status, groups=[]}=app.geminiAccount;
+  const quotas=groups.map(group=>'<div><strong>'+h(group.name)+'</strong>'+
+    group.buckets.map(bucket=>'<p>'+h(bucket.window)+' · Còn '+h(Math.round(bucket.remaining*100))+'%'+
+      (bucket.resetAt?' · Đặt lại '+h(new Date(bucket.resetAt).toLocaleString("vi-VN")):"")+'</p>').join("")+'</div>').join("");
+  return callout(state==="connected"?"Đã kết nối tài khoản Google cho bước Đọc hiểu.":status||"Đăng nhập Google từ cửa sổ Antigravity CLI.","info")+
+    (quotas||'<p class="muted">Chưa có số liệu hạn mức.</p>');
+}
+function geminiDialog() {
+  showDialog("Gemini qua Antigravity",'<div class="stack"><div id="gemini-quota" class="stack">'+geminiQuota()+
+    '</div><div class="actions">'+button("Mở đăng nhập Gemini","gemini-login","primary")+
+    button("Kiểm tra kết nối","gemini-refresh")+'</div></div>');
+}
+async function gpuHistory(story=app.story||"") {
+  const rows=await request("/api/vast/runs?"+query({story}));
+  const labels={requesting:"Đang gửi yêu cầu",starting:"Đang khởi tạo",provisioning:"Đang cài ComfyUI",rendering:"Đang tạo ảnh",
+    destroying:"Đang thu hồi",destroyed:"Đã thu hồi","not-created":"Không tạo máy","cleanup-pending":"Chờ xác nhận hủy"};
+  const date=value=>value?new Date(value).toLocaleString("vi-VN"):"—";
+  const detail=rows.map(row=>{
+    const batches=(row.batches||[]).map(batch=>
+      '<li>'+h(batch.batchSize)+' ảnh · '+h(batch.items.join(", "))+' · '+h(batch.error||durationText(batch.seconds||0))+'</li>').join("");
+    const recorded=key=>{
+      const driver=(row.gpuSamples||[]).map(sample=>sample[key]).filter(Number.isFinite);
+      return driver.length?driver:(row.samples||[]).map(sample=>sample[key]).filter(Number.isFinite);
+    };
+    const average=key=>{
+      const values=recorded(key);
+      return values.length ? Math.round(values.reduce((sum,value)=>sum+value,0)/values.length):null;
+    };
+    const gpuPeak=recorded("gpuPct");
+    const metrics=[["CPU",average("cpuPct"),"%"],["GPU",average("gpuPct"),"%"],["RAM",average("ramUsedMiB")," MiB"],
+      ["VRAM",average("vramUsedMiB")," MiB"]].filter(([,value])=>value!=null).map(([label,value,unit])=>label+" "+value+unit);
+    return '<details class="step-run-info"><summary><strong>'+h(row.gpu)+' · Chương '+h(row.chapter)+'</strong> · '+
+      h(labels[row.state]||row.state)+' · '+h(date(row.requestedAt))+'</summary>'+
+      '<dl class="run-details">'+
+      '<div><dt>Dự án</dt><dd>'+h(row.story)+'</dd></div>'+
+      '<div><dt>Máy</dt><dd>'+h(row.instanceId||"—")+'</dd></div>'+
+      '<div><dt>ComfyUI sẵn sàng</dt><dd>'+h(date(row.readyAt))+'</dd></div>'+
+      '<div><dt>Khởi tạo</dt><dd>'+h(row.startupSeconds!=null?durationText(row.startupSeconds):"—")+'</dd></div>'+
+      '<div><dt>Thời gian xử lý ảnh</dt><dd>'+h(durationText(row.renderSeconds||0))+'</dd></div>'+
+      '<div><dt>Đã lưu</dt><dd>'+h(row.images||0)+' ảnh</dd></div>'+
+      '<div><dt>Gửi yêu cầu hủy</dt><dd>'+h(date(row.destroyStartedAt))+'</dd></div>'+
+      '<div><dt>Xác nhận hủy</dt><dd>'+h(date(row.destroyConfirmedAt))+'</dd></div>'+
+      '<div><dt>Thu hồi máy</dt><dd>'+h(row.destroySeconds!=null?durationText(row.destroySeconds):"—")+'</dd></div>'+
+      '<div><dt>Tiền thuê ước tính</dt><dd>'+h(row.estimatedRentalUsd??"—")+' USD</dd></div>'+
+      '<div><dt>Tài nguyên trung bình</dt><dd>'+h(metrics.join(" · ")||"—")+'</dd></div>'+
+      '<div><dt>GPU cao nhất trong các mẫu</dt><dd>'+h(gpuPeak.length?Math.round(Math.max(...gpuPeak))+"%":"—")+'</dd></div></dl>'+
+      (row.error?callout(row.error,"error"):"")+(row.cleanupError?callout(row.cleanupError,"error"):"")+
+      (batches?'<ul>'+batches+'</ul>':"")+'</details>';
+  }).join("");
+  showDialog("Nhật ký GPU",'<div class="stack"><div class="actions">'+
+    (app.story?button(story?"Tất cả dự án":"Dự án hiện tại",story?"gpu-history-all":"gpu-history"):"")+
+    button("Làm mới",story?"gpu-history":"gpu-history-all")+
+    (rows.some(row=>!["destroyed","not-created"].includes(row.state))?button("Thử thu hồi máy","gpu-recover"):"")+'</div>'+
+    (detail||'<p class="muted">Chưa có lượt thuê GPU.</p>')+'</div>');
+}
 function accountDialog() {
   const connected=app.account.state==="connected";
   const rows=(app.account.limits || []).flatMap(group=>[
@@ -1069,14 +1148,23 @@ function modelChange(select) {
 
 function applyNode(form, node) {
   const data=new FormData(form);
-  const choices=modelValue("step");
+  const choices=form.querySelector("#step-model")?modelValue("step"):
+    {model:node.settings?.model,effort:node.settings?.effort};
+  const renderedProvider=form.dataset.provider||"codex";
+  if (data.has("provider")&&data.get("provider")!==renderedProvider) {
+    delete choices.model;
+    delete choices.effort;
+  }
   if (form.querySelector("#audit-model")) {
     const audit=modelValue("audit");
     Object.assign(choices,{auditModel:audit.model,auditEffort:audit.effort});
   }
-  for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout"]) {
+  for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout","provider",
+    "imageProvider","vastRate","vastMinutes","vastBatch"]) {
     if (data.has(key)) choices[key]=data.get(key);
   }
+  if (choices.provider==="codex") delete choices.provider;
+  if (choices.imageProvider==="codex") delete choices.imageProvider;
   for (const [key,value] of Object.entries(choices)) if (!value) delete choices[key];
   const after=app.edit ? data.getAll("after") : node.after;
   return {...node,title:String(data.get("title")||"").trim(),note:String(data.get("note")||"").trim(),
@@ -1290,12 +1378,12 @@ async function click(actionName, choice) {
       break;
     }
     case "suggest-model": {
-      const suggestion=stepSuggestion(app.boot.modelSuggestions?.[currentNode()?.action],app.models);
+      const suggestion=providerSuggestion(configDrafts.get(configKey())?.value??currentNode());
       const model=$("#step-model");
       if (!suggestion?.model || !model) break;
       model.value=suggestion.model;
       modelChange(model);
-      $("#step-effort").value=suggestion.effort||"";
+      if ($("#step-effort")) $("#step-effort").value=suggestion.effort||"";
       keepStepConfig(model);
       break;
     }
@@ -1533,6 +1621,18 @@ async function click(actionName, choice) {
       fetchAccount().then(()=>{if(modal.open&&$("#modal h2")?.textContent==="ChatGPT và hạn mức")accountDialog();}).catch(()=>{});
       break;
     case "refresh-account": await fetchAccount(true); accountDialog(); break;
+    case "gemini-account": geminiDialog(); await fetchGemini(); break;
+    case "gemini-refresh": await fetchGemini(true); break;
+    case "gemini-login": {
+      const result=await action("gemini/login");
+      app.geminiAccount={...result,groups:[]};
+      geminiDialog();
+      notice(result.notice);
+      break;
+    }
+    case "gpu-history": await gpuHistory(); break;
+    case "gpu-history-all": await gpuHistory(""); break;
+    case "gpu-recover": await action("vast/recover"); await gpuHistory(""); break;
     case "login": {
       const tab=window.open("about:blank","_blank");
       try {
@@ -2023,6 +2123,16 @@ document.addEventListener("change",async event=>{
   }
   if (field.matches(".model-select")) modelChange(field);
   keepStepConfig(field);
+  if (field.matches('[data-form="step-config"] [name="provider"],[data-form="step-config"] [name="imageProvider"]')) {
+    if (app.edit) collectDraft();
+    render();
+    if (field.name==="provider" && field.value==="gemini") {
+      try {
+        await fetchGemini();
+        if ($("#step-model") && !$("#workspace :focus")) render();
+      } catch(error) {notice(error.message,true);}
+    }
+  }
   if (field.matches("#chat-model,#chat-effort")) app.chatSettings=modelValue("chat");
   if (field.id==="chat-picker" && field.value!==app.chatId) {
     app.chatId=field.value;
@@ -2119,8 +2229,14 @@ async function start() {
     $("#workspace").innerHTML=callout(error.message,"error");
   }
   fetchAccount().catch(()=>{});
+  fetchGemini().then(()=>{
+    if (currentNode()?.settings?.provider==="gemini"&&!$("#workspace :focus")) render();
+  }).catch(()=>{});
   refreshActiveJobs().catch(()=>{});
   setInterval(()=>fetchAccount().catch(()=>{}),6500);
+  setInterval(()=>{
+    if (modal.open && $("#gemini-quota")) fetchGemini().catch(()=>{});
+  },30000);
   setInterval(()=>refreshActiveJobs().catch(()=>{}),2500);
   setInterval(()=>document.querySelectorAll("[data-step-clock]").forEach(clock=>{
     clock.textContent=durationText(Math.max(0,Date.now()/1000-Number(clock.dataset.stepClock)));

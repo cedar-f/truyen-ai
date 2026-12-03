@@ -1,5 +1,7 @@
 # Hướng dẫn chạy và duyệt chương
 
+Dùng [hướng dẫn v3](v3.md) để cấu hình Gemini, Vast.ai và chạy song song với Studio v2. Các lệnh quản lý chương, nhập ảnh, giọng và dựng video dưới đây cũng dùng được trên v3.
+
 ## Cài trên Windows
 
 - Mở PowerShell tại thư mục chứa `README.md`. Máy cần kết nối để tải runtime và để Codex gọi dịch vụ.

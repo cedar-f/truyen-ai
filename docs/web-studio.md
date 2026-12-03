@@ -1,5 +1,7 @@
 # Truyện AI Studio
 
+Studio v3 thêm hộp đăng nhập **Gemini**, tùy chọn provider cho bước Đọc hiểu và ba bước ảnh, cùng **Nhật ký GPU**. Các bước thao tác cũ bên dưới vẫn là điểm vào của Studio. [Cấu hình v3](v3.md).
+
 Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, Flow 1 và Flow 2 PowerShell. Mở PowerShell tại thư mục repo sau khi [cài runtime](van-hanh.md#cài-đặt-và-khởi-chạy).
 
 ```powershell
@@ -59,7 +61,7 @@ Dùng **Tiếp tục Flow 1** hoặc **Tiếp tục Flow 2** sau khi xử lý c�
 2. Nhập **Timeout mỗi lượt AI** tính theo phút và **Ngưỡng ảnh hưởng** từ 0 đến 10. Dự án mới mặc định 60 phút và ngưỡng 4. Với ngưỡng 4, góp ý 3 điểm cho phép đi tiếp, góp ý đúng 4 điểm còn phải sửa.
 3. Bấm **Chạy chương**. Studio lưu hai số theo dự án và giữ cấu hình cho lượt chạy. Xem **Nhật ký** của bước để đối chiếu vòng kiểm định, bản sửa và lý do đi tiếp hoặc dừng.
 
-Chế độ này tự áp dụng bản sửa cho nhận xét ở ngưỡng trở lên và kiểm định lại. Khi hết lỗi và chỉ còn góp ý dưới ngưỡng, Studio tự tạo, kiểm tra và duyệt ảnh bằng Codex, chạy giọng và dựng video. Studio kiểm tra kỹ thuật MP4 rồi lưu bản bàn giao của chương. Ảnh còn vấn đề sau lần sửa, lượt giọng cần nhập tay và bước xác nhận thủ công sẽ được đánh dấu để xử lý. Tiếp tục từ các kết quả đã lưu khi đầu vào sẵn sàng.
+Chế độ này tự áp dụng bản sửa cho nhận xét ở ngưỡng trở lên và kiểm định lại. Khi hết lỗi và chỉ còn góp ý dưới ngưỡng, Studio tự tạo ảnh qua nhà cung cấp đã chọn, dùng Codex kiểm tra và duyệt ảnh đủ điều kiện, rồi chạy giọng và dựng video. Studio kiểm tra kỹ thuật MP4 rồi lưu bản bàn giao của chương. Ảnh còn vấn đề sau lần sửa, lượt giọng cần nhập tay và bước xác nhận thủ công sẽ được đánh dấu để xử lý. Tiếp tục từ các kết quả đã lưu khi đầu vào sẵn sàng.
 
 Rê chuột vào biểu tượng hoặc dùng Tab để hiện tên trạng thái. Dấu ✓ xanh lá là hoàn tất, dấu × đỏ là lỗi, vòng xoay tím là đang chạy và dấu ! màu hổ phách là cần xử lý. Đồng hồ xám báo thiếu đầu vào, chấm xám báo sẵn sàng. Studio giảm chuyển động theo thiết lập hệ điều hành.
 
@@ -106,7 +108,7 @@ Khi kiểm tra mẫu nhân vật, lỗi ảnh hưởng đến nhận diện, đ�
 
 Khi một vai kể qua nhiều khung, prompt cho từng khung có thể đề xuất cỡ cảnh, góc máy và cử chỉ khác nhau. Các khung vẫn dựa trên cùng ảnh nền và mẫu nhân vật. Ảnh gốc được tạo riêng từng khung để Studio ghép trang.
 
-Trong ba bước duyệt hình, **Tạo trong Studio** gọi ImageGen qua Codex. **Dùng AI khác** cho phép lấy prompt và tải ZIP chứa ảnh tham chiếu rồi nhập kết quả PNG, JPEG hoặc WebP. Sau khi tạo hoặc nhập khung trong Studio, Codex tự kiểm tra ảnh nếu tài khoản sẵn sàng. Nhấn **Kiểm tra bằng AI** để chạy lại khi cần. [Tạo ảnh tích hợp trong Codex](https://learn.chatgpt.com/docs/image-generation).
+Trong ba bước duyệt hình, **Tạo trong Studio** gọi Vast.ai và ComfyUI hoặc ImageGen theo cấu hình từng bước. **Dùng AI khác** cho phép lấy prompt và tải ZIP chứa ảnh tham chiếu rồi nhập kết quả PNG, JPEG hoặc WebP. Sau khi tạo hoặc nhập khung trong Studio, Codex tự kiểm tra ảnh nếu tài khoản sẵn sàng. Nhấn **Kiểm tra bằng AI** để chạy lại khi cần. [Tạo ảnh tích hợp trong Codex](https://learn.chatgpt.com/docs/image-generation).
 
 Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ của khung với khổ dựng, gồm mức phóng khi ảnh được đặt vừa trong video. Codex xem thêm độ rõ của gương mặt, sự liên tục của nền, hướng nhìn và diễn xuất. Các lỗi phát hiện hiện cùng **Prompt sửa đề xuất**. Sửa prompt trực tiếp rồi bấm **Áp dụng và tạo lại** để dùng khung hiện tại làm ảnh gốc. **Tăng kích thước ảnh** có thể dùng khi chỉ thiếu điểm ảnh. Nếu ảnh nguồn đã mờ, dùng prompt sửa để tạo lại.
 
@@ -145,5 +147,5 @@ Mở **ChatGPT** ở góc trên để xem trạng thái kết nối hoặc bắt
 
 Thanh đầu hiện phần trăm hạn mức tài khoản Codex đã dùng. Bấm vào thanh để xem thêm các cửa sổ hạn mức và thời điểm đặt lại. Token vào và ra của từng lượt chat hoặc job cập nhật khi Codex gửi sự kiện. Chỉ số ngữ cảnh tính trên dữ liệu của model nếu có. Lịch sử chat, định nghĩa flow, trạng thái và cấu hình từng lượt chạy lưu dưới thư mục `studio/` của bộ hoặc chương. Video được giữ theo phiên bản.
 
-Web dùng Codex App Server cho xác thực và các lượt AI. Tài liệu tích hợp mô tả cách chọn model, xem hạn mức và dùng các công cụ ngoài Studio cho hình hoặc giọng. [Tích hợp và API](tich-hop.md).
+Web dùng Codex App Server cho ChatGPT và Antigravity CLI cho Gemini đọc hiểu. Tài liệu tích hợp mô tả cách chọn model, xem hạn mức và dùng các công cụ ngoài Studio cho hình hoặc giọng. [Tích hợp và API](tich-hop.md).
 

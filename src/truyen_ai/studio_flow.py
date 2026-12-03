@@ -44,7 +44,8 @@ LEGACY_IMAGE_GATE = (
 )
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 CHOICES = {
-    "provider": {"codex"},
+    "provider": {"codex", "gemini"},
+    "imageProvider": {"codex", "vast"},
     "artMode": {"local", "codex"},
     "researchMode": {"saved", "web"},
     "readWorkers": {"1", "2"},
@@ -70,6 +71,13 @@ def settings(value: dict) -> dict:
         if selected and selected not in choices:
             raise StoryError(f"Giá trị {field} chưa được hỗ trợ.")
         result[field] = selected or ""
+    gpu = {key: value[key] for key in ("vastRate", "vastMinutes", "vastBatch") if value.get(key)}
+    if gpu:
+        from .providers.vast import VastLimits
+        limits = VastLimits.from_settings(gpu)
+        for key, val in (("vastRate", limits.rate), ("vastMinutes", limits.minutes), ("vastBatch", limits.batch)):
+            if key in gpu:
+                result[key] = str(val)
     return {key: entry for key, entry in result.items() if entry}
 
 
@@ -82,6 +90,8 @@ def step_inputs(node: dict) -> dict:
     if action in options:
         key, fallback = options[action]
         inputs[key] = node["settings"].get(key, fallback)
+    if action == "read" and node["settings"].get("provider") == "gemini":
+        inputs["provider"] = "gemini"
     if action == "art" and node["settings"].get("researchMode"):
         inputs["researchMode"] = node["settings"]["researchMode"]
     if action == "render" and node["settings"].get("resolution") == "1080p":

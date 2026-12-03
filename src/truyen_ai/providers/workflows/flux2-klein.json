@@ -1,0 +1,11 @@
+{
+  "unet_name": "flux-2-klein-4b-fp8.safetensors",
+  "clip_name": "qwen_3_4b.safetensors",
+  "vae_name": "flux2-vae.safetensors",
+  "steps": 4,
+  "models": {
+    "diffusion_models/flux-2-klein-4b-fp8.safetensors": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors",
+    "text_encoders/qwen_3_4b.safetensors": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+    "vae/flux2-vae.safetensors": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors"
+  }
+}

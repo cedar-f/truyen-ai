@@ -12,6 +12,10 @@ from .agents import retry_timeout
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .media import VIDEO_SIZES, export_vbee, ffmpeg, import_audio, preview, render, synthesize
 from .model_suggestions import MODEL_SUGGESTIONS
+from .prompt_library import prompt as render_prompt
+from .providers.gemini import Antigravity
+from .providers.vast import RentalJournal
+from .providers.worker import GPUWorker, MODEL_NAME
 from .store import StoryError, digest, json_text, write_bytes, write_json
 from .studio_chats import ChapterChats
 from .studio_flow import ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_GATES, load_flow, save_flow, settings, step_inputs, text, writer_key
@@ -47,6 +51,8 @@ class Studio:
         self.usage = UsageLedger(store)
         self.jobs = StudioJobs(self.usage)
         self.provider = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
+        self.gemini = Antigravity(store.project / ".runtime" / "studio-gemini")
+        self.gpu_journal = RentalJournal(store.data, store.project / ".runtime")
 
     def _story(self, story: str) -> Path:
         self.store.story(story)
@@ -177,7 +183,9 @@ class Studio:
                                   for ref in (snapshot.plan or {}).get("references", {}).values()
                                   if ref["file"] and self.store.asset(ref["file"]).is_file()],
             "lines": snapshot.lines, "voices": snapshot.voices, "videos": snapshot.versions(),
-            "handoff": (snapshot.published or {}).get("handoff"),
+            "handoff": (snapshot.published or {}).get("handoff") or (
+                snapshot.approval.get("narrative_handoff") if snapshot.script_ok else None
+            ),
             "candidateRevision": snapshot.candidate_revision, "references": references,
             "flowJob": flow_job, "imageJob": image_job, "voiceJob": self.jobs.latest(story, "voice", chapter),
             "chats": chats, "chatId": selected_id, "chatJob": chat_job, "chat": messages,
@@ -892,19 +900,27 @@ class Studio:
         art_codex = action == "art" and (
             conf.get("artMode") == "codex" or not conf.get("artMode") and self.provider.status()["state"] == "connected"
         )
+        reading_with_gemini = action == "read" and (requested.get("provider") or conf.get("provider")) == "gemini"
         if action in AI_ACTIONS and (action != "art" or art_codex):
+            provider = self.gemini if reading_with_gemini else self.provider
             choices = model_choices(defaults, conf, requested)
-            resolved = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+            model = choices.get("model", "")
+            if reading_with_gemini and not model.startswith("gemini-"):
+                model = ""
+            if not reading_with_gemini and model.startswith("gemini-"):
+                model = ""
+                choices.pop("effort", None)
+            resolved = provider.options(model, choices.get("effort", ""))
             job.configure_model(resolved)
             run.runner = StudioAgent(
-                self.store.project, run.path / "studio" / "cache", self.provider, resolved,
+                self.store.project, run.path / "studio" / "cache", provider, resolved,
                 guidance, job, self._ai_timeout(run, job),
             )
         if action in PREVIEW_STEPS:
             batch = BatchPreview(run, action, state.script_hash, job)
             if action == "read":
                 workers = int(conf.get("readWorkers", "2" if getattr(self.provider, "supports_parallel_turns", False) else "1"))
-                run.read_source(on_section=batch.append, workers=workers)
+                run.read_source(on_section=batch.append, workers=workers, grouped=reading_with_gemini)
             elif action == "write":
                 run.write_script(on_section=batch.append, edits=batch.state["edits"], checkpoint=job.checkpoint)
             elif action == "review":
@@ -1110,12 +1126,15 @@ class Studio:
         return state.plan
 
     @staticmethod
-    def _image_inputs(run, plan, item, revision):
+    def _image_inputs(run, plan, item, revision, *, approved_previous=False):
         if run.job_status(plan, item) in IMAGE_WAIT_STATES:
             raise StoryError("Kiểm tra storyboard, mẫu nhân vật hoặc vật mốc trước khi tạo khung này.")
         request = run.image_request(plan, item)
         if revision != request["revision"]:
             raise StoryError("Cảnh, prompt hoặc ảnh tham chiếu vừa thay đổi. Nạp lại trước khi tạo.")
+        if approved_previous:
+            request = run.image_request(plan, item, with_previous="approved")
+            request["withPrevious"] = "approved"
         return request, [run.store.asset(ref["file"]) for ref in request["references"] if ref["file"]]
 
     @staticmethod
@@ -1154,6 +1173,14 @@ class Studio:
         model, effort = settings.get("auditModel"), settings.get("auditEffort")
         return self.provider.options(model or options.get("model", ""), effort or "") if model or effort else options
 
+    def _image_options(self, job, node, choices):
+        if node["settings"].get("imageProvider") == "vast" and self.provider.status()["state"] != "connected":
+            job.log("Chưa kết nối ChatGPT để kiểm định. Ảnh sẽ được lưu để duyệt thủ công.")
+            return {}, None
+        options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+        job.configure_model(options)
+        return options, self._audit_options(node, options)
+
     def _generate_image(self, run, job, tag, request, references, options, target, *,
                         repair="", audit=True, audit_options=None) -> str:
         job.log(f"Đang tạo ảnh bằng Codex · {tag}")
@@ -1170,20 +1197,70 @@ class Studio:
         result = retry_timeout(generate, job.log, f"Tạo ảnh {tag}")
         job.checkpoint()
         job.set_model(result.get("model"))
+        output = self._save_generated(run, job, tag, request, result["image"], "codex-imagegen")
+        if audit:
+            self._audit_image(run, job, tag, audit_options or options, target)
+        return media_url(self.store.relative(output))
+
+    def _save_generated(self, run, job, tag, request, data, origin):
         with tempfile.TemporaryDirectory(prefix="truyen-ai-image-") as folder:
             source = Path(folder) / "generated-image"
-            source.write_bytes(result["image"])
+            source.write_bytes(data)
             with self.jobs.lock:
                 if job.data["kind"] != "flow":
                     self.jobs.ensure_idle(run.story_id)
                 job.checkpoint()
                 current = self.chapter(run.story_id, run.number)
                 self._require_image_plan(ChapterState(current))
-                output = current.import_image(tag, source, "codex-imagegen", expected_revision=request["revision"])
+                output = current.import_image(tag, source, origin, expected_revision=request["revision"],
+                                              with_previous=request.get("withPrevious", True))
         job.result_saved()
-        if audit:
-            self._audit_image(current, job, tag, audit_options or options, target)
-        return media_url(self.store.relative(output))
+        return output
+
+    def _vast_images(self, run, job, tasks, settings, target):
+        if not tasks:
+            return {}
+        worker = GPUWorker(self.store)
+        frames = []
+        requests = {}
+        for tag, request, references, repair in tasks:
+            job.checkpoint()
+            names = {self.store.asset(ref["file"]): ref for ref in request["references"] if ref["file"]}
+            attachments = []
+            for index, path in enumerate(dict.fromkeys(references), 1):
+                ref = names.get(path)
+                label = f"{ref['name']} ({ref['role']})" if ref else "Current image to revise"
+                attachments.append(f"Reference {index}: {label}.")
+            description = render_prompt(
+                "visual-comfy", direction=request["visualDirection"], style=request["visualStyle"],
+                continuity="\n".join(filter(None, (request["keep"], request["visualExtra"]))),
+                references="\n".join(attachments), repair=repair,
+            )
+            frames.append(worker.frame(tag, description, references, target))
+            requests[tag] = request
+        images = {}
+
+        def accept(tag, data):
+            output = self._save_generated(run, job, tag, requests[tag], data, "vast-comfy")
+            images[tag] = media_url(self.store.relative(output))
+            job.progress("image", tag, len(images), len(tasks), saved=True)
+
+        job.set_model(MODEL_NAME)
+        worker.render(job, frames, settings, accept)
+        return images
+
+    def _selected_image(self, run, job, tag, request, references, options, target, node, *, repair="", audit=True,
+                        audit_options=None):
+        if node["settings"].get("imageProvider") != "vast":
+            return self._generate_image(run, job, tag, request, references, options, target, repair=repair,
+                                        audit=audit, audit_options=audit_options)
+        image = self._vast_images(run, job, [(tag, request, references, repair)], node["settings"], target)[tag]
+        if audit and audit_options is not None:
+            plan = run.plan()
+            item = run.job(plan, tag)
+            image_review.inspect(run, plan, item, self.provider, job, audit_options,
+                                 self._ai_timeout(run, job), target)
+        return image
 
     def _audit_image(self, run, job, tag, options, target):
         plan = run.plan()
@@ -1228,6 +1305,8 @@ class Studio:
         audit_options = self._audit_options(step, options)
         job.configure_model(options)
         target = self._video_size(flow)
+        if step["settings"].get("imageProvider") == "vast":
+            return self._auto_vast_gate(run, job, step, kind, tags, audit_options, target)
         for index, tag in enumerate(tags):
             job.checkpoint()
             job.progress("image", tag, index, len(tags))
@@ -1281,6 +1360,57 @@ class Studio:
                 job.result_saved()
         return ""
 
+    def _auto_vast_gate(self, run, job, node, kind, tags, audit_options, target):
+        # Complete each GPU pass before checking its images. No paid worker waits on Codex.
+        pending = []
+        for tag in tags:
+            job.checkpoint()
+            plan = run.plan()
+            item = run.job(plan, tag)
+            status = run.job_status(plan, item)
+            if status in IMAGE_WAIT_STATES:
+                return f"{tag} đang {status.lower()}. Duyệt đầu vào rồi chạy tiếp."
+            if status in {"Chờ ảnh", "Cần tạo lại"}:
+                if kind == "shot" and run.reuse_recall(tag):
+                    job.cache_hit()
+                    continue
+                revision = run.image_request(plan, item)["revision"]
+                request, references = self._image_inputs(run, plan, item, revision, approved_previous=True)
+                pending.append((tag, request, references, ""))
+
+        waiting = tags
+        for attempt in range(2):
+            self._vast_images(run, job, pending, node["settings"], target)
+            retry = []
+            for index, tag in enumerate(waiting, 1):
+                job.checkpoint()
+                plan = run.plan()
+                item = run.job(plan, tag)
+                if run.job_status(plan, item) == "Đã duyệt":
+                    continue
+                quality = image_review.summary(run, plan, item, target)
+                if not quality or not quality["checked"]:
+                    report = image_review.inspect(run, plan, item, self.provider, job, audit_options,
+                                                  self._ai_timeout(run, job), target)
+                    if report.get("error"):
+                        return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
+                    quality = image_review.summary(run, plan, item, target)
+                revision = run.image_request(plan, item)["revision"]
+                if not quality["issues"]:
+                    run.approve_image(tag, expected_revision=revision)
+                    job.progress("image", tag, index, len(waiting), saved=True)
+                elif not attempt:
+                    request, references = self._image_inputs(run, plan, item, revision, approved_previous=True)
+                    source = run.store.asset(item["file"])
+                    retry.append((tag, request, [source, *references], quality["prompt"]))
+                else:
+                    return f"Ảnh {tag} vẫn có lỗi sau lần sửa. Mở ảnh để xem kiểm tra."
+            if not retry:
+                return ""
+            pending = retry
+            waiting = [tag for tag, *_ in retry]
+        return ""
+
     def start_image(self, run, tag: str, revision: str, *, repair="") -> dict:
         with self.jobs.while_idle(run.story_id, include_images=True):
             plan = self._require_image_plan(ChapterState(run))
@@ -1296,10 +1426,9 @@ class Studio:
                 references.append(source)
 
             def perform(job):
-                options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
-                job.configure_model(options)
-                image = self._generate_image(run, job, tag, request, references, options, target, repair=repair,
-                                             audit_options=self._audit_options(node, options))
+                options, audit_options = self._image_options(job, node, choices)
+                image = self._selected_image(run, job, tag, request, references, options, target, node,
+                                             repair=repair, audit_options=audit_options)
                 job.update(value={"image": image})
                 return f"Đã nhận ảnh {tag}. Mở ảnh để duyệt."
 
@@ -1317,9 +1446,9 @@ class Studio:
             def perform(job):
                 progress = {"total": len(items), "completed": 0, "current": ""}
                 job.update(value=progress)
-                options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
-                job.configure_model(options)
-                audit_options = self._audit_options(node, options)
+                options, audit_options = self._image_options(job, node, choices)
+                vast = node["settings"].get("imageProvider") == "vast"
+                pending = []
                 for item in items:
                     job.checkpoint()
                     tag = item["id"]
@@ -1334,11 +1463,24 @@ class Studio:
                             or current.image_request(fresh_plan, fresh_item, with_previous=False)["revision"] != stable[tag]):
                         raise StoryError(f"Công việc {tag} vừa thay đổi. Kiểm tra rồi chạy các ảnh còn thiếu.")
                     revision = current.image_request(fresh_plan, fresh_item)["revision"]
-                    request, references = self._image_inputs(current, fresh_plan, fresh_item, revision)
+                    request, references = self._image_inputs(current, fresh_plan, fresh_item, revision,
+                                                             approved_previous=vast)
+                    if vast:
+                        pending.append((tag, request, references, ""))
+                        continue
                     self._generate_image(current, job, tag, request, references, options, target, audit_options=audit_options)
                     progress = {**progress, "completed": progress["completed"] + 1, "current": ""}
                     job.update(value=progress)
                     job.result_saved()
+                if vast:
+                    self._vast_images(run, job, pending, node["settings"], target)
+                    if audit_options is not None:
+                        for tag, *_ in pending:
+                            job.checkpoint()
+                            fresh_plan = run.plan()
+                            image_review.inspect(run, fresh_plan, run.job(fresh_plan, tag), self.provider, job,
+                                                 audit_options, self._ai_timeout(run, job), target)
+                            job.result_saved()
                 return f"Đã tạo {len(items)} ảnh. Mở ảnh để duyệt."
 
             return self._image_job(run, flow, node, perform, batch=kind)

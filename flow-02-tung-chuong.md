@@ -1,5 +1,7 @@
 # Flow 2 — Dựng chi tiết một chương
 
+Trong [Studio v3](docs/v3.md), bước Đọc hiểu có thể dùng Gemini qua Antigravity. Các bước mẫu nhân vật, bối cảnh và khung có thể thuê Vast.ai để chạy ComfyUI, thu hồi máy rồi sang kiểm duyệt. Prompt chung và prompt theo chương có thư mục riêng.
+
 Flow 2 nhận một chương và hồ sơ liên quan từ [Flow 1 — Điều phối các bộ truyện](flow-01-ca-bo.md). Kết quả được lưu theo mã bộ, mã chương và mã cảnh.
 
 ```mermaid
