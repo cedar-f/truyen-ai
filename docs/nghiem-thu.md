@@ -28,7 +28,7 @@ git status --short
 | --- | --- |
 | [Lưu trữ, CLI và media](../tests/test_workflow.py) | Nguồn được chia đoạn và truyền ngữ cảnh. Kịch bản duyệt đúng hash. Tạo phiên bản ảnh và âm thanh theo mã. FFmpeg xuất MP4 và SRT. Chương sau lấy được dữ kiện bàn giao. |
 | [Web Studio](../tests/test_studio.py) | Flow, sửa nguồn và kịch bản, dữ liệu cũ, tiến độ theo phần, thông tin model, duyệt, quản lý bản xuất, Thùng rác, hủy, tiếp tục và timeout hoạt động trên dữ liệu thử. |
-| [Run all with AI](../tests/test_studio.py) | Lỗi được chuẩn hóa thành 10 điểm. Góp ý đúng ngưỡng 4 vẫn được gửi sửa. Nhiều vòng có cùng điểm nhưng nhận xét khác nhau vẫn có thể đi tiếp. Khi chỉ còn góp ý 3 điểm, flow tạo, kiểm tra và duyệt hình, rồi xuất và bàn giao. Báo cáo chưa chấm được kiểm định lại. Nhận xét lặp lại vẫn giữ ở bước chờ. |
+| [Run all with AI](../tests/test_studio.py) | Lỗi nặng 10 điểm, góp ý có căn cứ đúng ngưỡng 4 được gửi vá. Có tối đa 3 lượt kiểm định và 2 lượt vá. Nếu điểm không cải thiện dù nhận xét đổi câu chữ, giữ kịch bản tốt hơn và dừng. Ảnh sửa hỏng giữ nguyên ảnh tốt hơn, MP4 lỗi giữ ở cổng duyệt cho đến khi dựng lại. |
 | [Bố cục trang](../tests/test_comic.py) | Ghép theo tính liên tục của bối cảnh và lớp kể. Mặc định xuất từ ảnh toàn khung hoặc trang ghép, tắt bong bóng thoại. |
 
 ## Kiểm tra trên trình duyệt

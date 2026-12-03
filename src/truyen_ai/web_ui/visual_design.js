@@ -63,7 +63,14 @@ export function shotBriefForm(brief, contextKey) {
       '<div class="image-grid">'+candidates.map(row=>'<a href="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
         '" target="_blank" rel="noopener"><img class="recall-thumb" src="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
         '" alt="'+h(row.title)+'"><small>Chương '+row.chapter+' · '+h(row.scene)+'</small></a>').join("")+'</div></section>':"")+
-    '<div class="actions"><button class="button primary">Lưu storyboard</button></div></form>';
+    '<div class="actions"><button class="button primary">Lưu storyboard</button></div></form>'+
+    '<form class="stack design-card" data-form="shot-layout" data-id="'+h(brief.scene)+'" data-revision="'+h(brief.revision)+
+    '" data-chapter-key="'+h(contextKey)+'"><h3>Phác thảo bố cục</h3>'+
+    (brief.layout?'<img class="recall-thumb" src="/media/'+h(brief.layout.split("/").map(encodeURIComponent).join("/"))+
+      '" alt="Phác thảo bố cục hiện tại">':"")+
+    field("Ảnh phác thảo hoặc sơ đồ tư thế",'<input name="file" type="file" accept=".png,.jpg,.jpeg,.webp" required>')+
+    '<div class="actions"><button class="button small">Gắn phác thảo</button>'+
+    (brief.layout?button("Gỡ phác thảo","shot-layout-remove","small"):"")+'</div></form>';
 }
 
 export function landmarksForm(job, contextKey) {

@@ -30,6 +30,8 @@ export const imageStatus = item => statusIcon(artStatus[item.status], item.statu
 export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc"].includes(item.status);
 export const imageBatchApprovable = item => item.status==="Chờ duyệt" && !item.quality?.issues.length &&
   (item.origin!=="vast-comfy" || item.quality?.checked);
+export const imageCreation = ["create-characters","create-sets","create-shots"];
+export const imageApproval = ["approve-characters","approve-sets","gemini"];
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
 export const button = (label, action, extra = "", value = "", disabled = false) =>
   '<button type="button" class="button '+h(extra)+'" data-action="'+h(action)+'" data-value="'+h(value)+'"'+(disabled?" disabled":"")+'>'+h(label)+'</button>';
@@ -129,7 +131,9 @@ export function reviewIssues(data) {
 export function reviewIssueList(issues, {repair=false, linkScenes=false, selected=""}={}) {
   return '<ul class="review-list">'+issues.map(item=>{
     const title=(item.severity==="error"?"Lỗi":"Góp ý")+" · "+impactLabel(item)+" · "+sceneLabel(item.section,item.scene);
-    const message='<b>'+h(title)+'</b><span>'+h(item.message)+'</span>';
+    const message='<b>'+h(title)+'</b><span>'+h(item.message)+'</span>'+
+      (item.evidence_verified?'<small>Bằng chứng “'+h(item.evidence_quote)+'”</small>':"")+
+      (item.manual_reason?'<small>'+h(item.manual_reason)+'</small>':"");
     const content=repair?
       '<button type="button" class="review-item" data-action="open-repair-issue" data-value="'+h(item.id)+
       '" aria-pressed="'+(item.id===selected)+'">'+message+'</button>':
@@ -188,9 +192,16 @@ function scriptStudio(data, node, repairs, selectedIssue) {
   let approval = "";
   let repairActions = "";
   if (node.action==="approve-script") {
+    const qa=currentReport?data.review.qa:null;
+    if (qa?.rejected?.length) {
+      body += collapsible("Bản vá đã loại khi xác minh",'<div class="stack">'+qa.rejected.map(patch=>
+        '<div><b>'+h(sceneLabel(patch.unit[0],patch.unit[1]))+'</b>'+Object.entries(patch.changes).map(([field,[before,after]])=>
+          '<p class="muted">'+h(field)+'</p><p><strong>Đang giữ</strong> '+h(before??"—")+
+          '</p><p><strong>Bản thử</strong> '+h(after??"—")+'</p>').join("")+'</div>').join("")+'</div>');
+    }
     if (data.approved) {
       const reason=Number.isInteger(data.approvalImpactLimit)?
-        "Studio đã tự duyệt khi hết lỗi và góp ý còn lại đều dưới "+data.approvalImpactLimit+"/10.":
+        "Studio đã tự duyệt khi hết mục chặn ở ngưỡng "+data.approvalImpactLimit+"/10.":
         "Studio đã tự duyệt sau khi kiểm định sạch.";
       body += callout(data.automaticApproval?reason:
         data.manualApproval?"Bản kịch bản này đã được duyệt thủ công.":"Bản kịch bản này đã được duyệt.","info");
@@ -260,7 +271,7 @@ function sceneComparison(data, group, job) {
   }).join("")+'</div>';
 }
 
-function qualityPanel(ui, job) {
+function qualityPanel(data, ui, job) {
   if (!job.quality) return "";
   const quality=job.quality;
   const current=["Chờ duyệt","Đã duyệt"].includes(job.status);
@@ -269,22 +280,34 @@ function qualityPanel(ui, job) {
   const inspectionStatus=quality.error?statusIcon("error","Chưa hoàn tất kiểm tra bằng AI"):
     quality.checked?statusIcon(quality.issues.length?"waiting":"done",quality.issues.length?"Có cảnh báo cần xem":"AI đã kiểm tra ảnh"):
     statusIcon("ready","Chưa kiểm tra bằng AI");
-  const issues=current && quality.issues.length?
-    '<ul class="image-issues">'+quality.issues.map(issue=>'<li>'+h(issue.message)+'</li>').join("")+'</ul>':"";
+  const issueList = values => '<ul class="image-issues">'+values.map(issue=>'<li>'+
+    (issue.impact===undefined?"":'<strong>'+h(issue.impact)+'/10</strong> · ')+h(issue.message)+'</li>').join("")+'</ul>';
+  const issues=current && quality.issues.length?issueList(quality.issues):"";
+  const suggestions=current && quality.suggestions?.length?
+    '<p class="muted">Góp ý dưới ngưỡng</p>'+issueList(quality.suggestions):"";
   const notes=current && quality.notes?.length?
     '<p class="muted">Góp ý về mẫu</p><ul>'+quality.notes.map(note=>'<li>'+h(note)+'</li>').join("")+'</ul>':"";
+  const mask=data.imageSettings?.settings?.vastModel==="qwen-image-edit-2511-fp8";
   const correction=current&&quality.prompt?
     field("Prompt sửa đề xuất",'<textarea id="image-repair" rows="4" maxlength="24000">'+h(imageRepairText(ui,job))+'</textarea>')+
     '<div class="actions">'+button("Áp dụng và tạo lại","image-repair-apply","small primary",job.id)+
     button("Sao chép prompt sửa","copy-image-repair","small")+'</div>':"";
+  const comparison=job.repairRejected ? callout(job.image_repair.hold,"info")+
+    collapsible("So sánh ảnh giữ lại và bản thử",'<div class="image-grid">'+
+    imageTile(job.image,"Đang giữ")+imageTile(job.repairRejected,"Bản thử")+'</div>'):
+    job.repairBefore ? collapsible("Ảnh trước và sau khi sửa",'<div class="image-grid">'+
+    imageTile(job.repairBefore,"Trước khi sửa")+imageTile(job.image,"Sau khi sửa")+'</div>'):"";
+  const repairSource=current && quality.repairScope==="FIX_BASE_ASSET"?
+    callout("Kiểm tra lại ảnh tham chiếu đã duyệt · "+quality.suspectAsset,"info"):"";
   return '<section class="image-quality stack'+(issues?" flagged":"")+'"><div class="media-title"><h3>'+h(title)+'</h3>'+
-    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+issues+notes+
+    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+issues+suggestions+notes+comparison+repairSource+
     (current && quality.error?'<p class="muted">'+h(quality.error)+'</p>':"")+correction+
     (current?'<div class="actions">'+button(quality.checked?"Kiểm tra lại bằng AI":"Kiểm tra bằng AI","image-audit","small",job.id)+
+      (mask?button("Sửa vùng","edit-image-mask","small",job.id):"")+
       (quality.canUpscale?button("Tăng kích thước ảnh","image-upscale","small",job.id):"")+'</div>':"")+'</section>';
 }
 
-function imageStudio(data, ui, kind) {
+function imageStudio(data, ui, kind, creation=false) {
   const samples=kind==="reference";
   const backgrounds=kind==="background";
   const label=samples?"Mẫu nhân vật":backgrounds?"Bối cảnh":"Khung truyện";
@@ -330,7 +353,7 @@ function imageStudio(data, ui, kind) {
     h(origins[job.origin]||"Ảnh của cảnh")+
     '<span>Mở ảnh kích thước gốc</span></figcaption></figure>':"";
   const roleLabels={character:"Mẫu nhân vật",background:"Ảnh chuẩn bối cảnh",previous:"Khung trước cùng cảnh",base:"Bối cảnh gốc",
-    event:"Khung hồi tưởng gốc",scale:"Ảnh so tỷ lệ",equipment:"Ảnh mẫu đạo cụ"};
+    event:"Khung hồi tưởng gốc",scale:"Ảnh so tỷ lệ",equipment:"Ảnh mẫu đạo cụ",layout:"Phác thảo bố cục"};
   const references=job.referenceImages.map(ref=>imageTile(ref.image,
     (roleLabels[ref.role]||"Ảnh tham chiếu")+" · "+ref.name+(ref.version?" · v"+ref.version:""))).join("");
   const modes='<div class="tabs image-modes" aria-label="Cách tạo ảnh">'+
@@ -350,7 +373,8 @@ function imageStudio(data, ui, kind) {
     field("Ảnh trả về",'<input name="file" type="file" aria-label="Ảnh trả về" accept=".png,.jpg,.jpeg,.webp" required'+(locked?" disabled":"")+'>')+
     field("Nguồn ảnh",'<select name="origin">'+option("gemini-apps","Gemini","gemini-apps")+option("nhap-tep","AI hoặc nguồn khác","")+'</select>')+
     '<div class="actions"><button type="submit" class="button small"'+(locked?" disabled":"")+'>Nhập ảnh</button></div></form>';
-  const internal='<div class="actions">'+button(job.image?"Tạo lại bằng Codex":"Tạo ảnh bằng Codex","generate-image","primary",job.id,locked)+'</div>'+
+  const creator=data.imageSettings?.settings?.imageProvider==="vast"?"Vast.ai":"AI";
+  const internal='<div class="actions">'+button((job.image?"Tạo lại bằng ":"Tạo ảnh bằng ")+creator,"generate-image","primary",job.id,locked)+'</div>'+
     collapsible("Xem prompt đầy đủ",'<p class="prose">'+h(job.detailedPrompt)+'</p>');
   const choice=backgrounds?field("Cụm cảnh",'<select id="scene-group-choice">'+data.sceneGroups.map(item=>
     option(item.id,item.location+" · "+item.shots[0]+(item.variant?" · "+item.variant:""),group?.id)).join("")+'</select>'):
@@ -362,6 +386,11 @@ function imageStudio(data, ui, kind) {
     '</strong>'+(openSet?button("Mở bối cảnh","open-scene-group","small",group.id):"")+'</div>'+
     sceneComparison(data,group,job)+collapsible("Chi tiết cần giữ và thay đổi",
       '<h3>Chi tiết cần giữ</h3><p class="prose">'+h(job.keep)+'</p><h3>Thay đổi ở khung này</h3><p class="prose">'+h(job.change)+'</p>'):"";
+  const execution=job.execSync?collapsible("Chỉ dẫn thực thi tiếng Anh",
+    '<p class="muted">'+h({pending:"Đồng bộ khi chạy",synced:"Đã đồng bộ",override:"Đã khóa bản chỉnh tay"}[job.execSync])+'</p>'+
+    (job.execEn?'<p class="prose">'+h([job.execEn.camera,job.execEn.pose_action,job.execEn.expression,job.execEn.lighting_mood]
+      .filter(Boolean).join("\n"))+'</p>':"")+
+    '<div class="actions">'+button("Chỉnh chỉ dẫn EN","edit-image-exec","small",job.id)+'</div>'):"";
   const canApprove=["Chờ duyệt","Đã duyệt"].includes(job.status);
   const replacingSample=samples && job.status!=="Đã duyệt" &&
     data.chapterReferences.some(ref=>ref.character_id===job.character_id);
@@ -382,7 +411,7 @@ function imageStudio(data, ui, kind) {
     (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
     gallery+(locked?callout(lockMessage[job.status]):"")+
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
-    preview+qualityPanel(ui,job)+(job.image&&canApprove?'<div class="actions">'+
+    preview+qualityPanel(data,ui,job)+execution+(job.image&&canApprove&&!creation?'<div class="actions">'+
     button("Duyệt ảnh","approve-image","small primary",job.id,job.status==="Đã duyệt")+'</div>':"")+
     (references?collapsible("Ảnh tham chiếu ("+job.referenceImages.length+")",'<div class="image-grid">'+references+'</div>'):"")+modes+edit+
     (mode==="codex"?internal:external)+'</section>';
@@ -454,6 +483,9 @@ export function stepStudio(boot,data,ui,node,repairs="",selectedIssue="") {
     case "project":case "chapter":case "handoff": return projectStudio(data,node);
     case "read":case "write":case "review":case "approve-script":return scriptStudio(data,node,repairs,selectedIssue);
     case "art":return artOverview(data);
+    case "create-characters":return imageStudio(data,ui,"reference",true);
+    case "create-sets":return imageStudio(data,ui,"background",true);
+    case "create-shots":return imageStudio(data,ui,"shot",true);
     case "approve-characters":return imageStudio(data,ui,"reference");
     case "approve-sets":return imageStudio(data,ui,"background");
     case "gemini":return imageStudio(data,ui,"shot");
@@ -504,18 +536,109 @@ function vastFields(settings, gpu) {
       " GB đĩa. Ước tính theo thời lượng đã nhập và một lượt tải model <strong>"+
       h(money(match.estimatedUsd))+" USD</strong>, trong đó tải model khoảng "+h(money(match.downloadUsd))+" USD.</p>":"")+
     field("Batch tối đa",'<input type="number" name="vastBatch" min="1" max="'+batch+'" required value="'+h(Math.min(Number(values.vastBatch),batch))+'">')+
-    '<p class="muted">Studio kiểm tra lại giá khi bắt đầu. ChatGPT kiểm ảnh và sửa tối đa một lượt trên cùng máy trong thời gian thuê.</p></fieldset>';
+    '<p class="muted">Studio kiểm tra lại giá khi bắt đầu. Các bước ảnh dùng chung một máy trong lượt thuê.</p></fieldset>';
+}
+
+export function projectImageForm(story, config, gpu) {
+  const settings={...config.settings};
+  const provider=settings.imageProvider||"vast";
+  return '<form class="stack" data-form="project-images" data-story="'+h(story)+
+    '" data-vast-range="'+h(vastPriceKey(settings,gpu.defaults))+'">'+
+    field("Nhà cung cấp tạo ảnh",'<select name="imageProvider">'+option("vast","Vast.ai · ComfyUI",provider)+
+      option("codex","ChatGPT · ImageGen",provider)+'</select>')+
+    (config.needsReview?callout("Các bước cũ dùng giới hạn khác nhau. Lưu một cấu hình chung để chuyển sang flow mới.","info"):"")+
+    (provider==="vast"?vastFields(settings,gpu):"")+
+    '<div class="actions"><button class="button primary">Lưu cấu hình ảnh</button>'+
+    button("Thuật ngữ và phát âm","series-language","small")+'</div></form>';
+}
+
+const loraStates={approved:"Đang dùng",draft:"Chưa duyệt",stale:"Mẫu nguồn đã đổi",missing:"Thiếu file"};
+
+export function loraTask(job) {
+  if (!job) return "";
+  const message=job.message||job.logs?.at(-1)||"Đang chuẩn bị LoRA.";
+  const stop=live(job)?button("Hủy tác vụ","cancel-lora-task","small danger",job.id,!!job.stopRequested):"";
+  const progress=job.value?.type==="lora-training"&&live(job)?
+    '<p>'+h(job.value.completed)+' / '+h(job.value.total)+' bước train</p>'+
+    '<progress aria-label="Tiến độ train LoRA" value="'+h(job.value.completed)+'" max="'+h(job.value.total)+'"></progress>':"";
+  return '<div class="media-title"><p>'+statusIcon(job.state)+' '+h(message)+'</p>'+stop+'</div>'+progress;
+}
+
+function loraTrainingForm(story, training, busy) {
+  if (!training?.ready) return callout(training?.reason||"Cần tải lại Studio để mở chức năng train.","info")+
+    button("Mở cấu hình ảnh","project-images","small");
+  if (!training.characters.length) return callout("Để chạy cả chương từ đầu, bật Tự tạo và nạp LoRA khi thiếu trong Run all with AI. " +
+    "Muốn train riêng, hãy duyệt mẫu nhân vật trước.","info");
+  const choices=training.characters.map(row=>option(row.character_id,
+    row.name+" · mẫu v"+row.version+" · "+row.examples+" ảnh đã duyệt",false)).join("");
+  return '<form class="stack" data-form="lora-train" data-story="'+h(story)+'" data-max-upload="'+h(training.maxUpload)+
+    '" data-max-image="'+h(training.maxImageBytes)+'" data-max-files="'+h(training.maximum)+'">'+
+    field("Nhân vật",'<select name="character" required>'+option("","Chọn mẫu nhân vật","")+choices+'</select>')+
+    field("Ảnh riêng của nhân vật để bổ sung",'<input type="file" name="photos" accept="image/png,image/jpeg,image/webp" multiple>')+
+    '<p class="muted">Studio lấy các khung một nhân vật đã duyệt đúng phiên bản mẫu và gộp với ảnh bạn chọn. Cần '+
+    h(training.minimum)+'–'+h(training.maximum)+' ảnh khác nhau. Chọn nhiều góc và biểu cảm, mỗi ảnh chỉ có một nhân vật.</p>'+
+    '<div class="field-row">'+field("Số bước train",'<input type="number" name="steps" value="300" min="50" max="1500" required>')+
+    field("Giới hạn thuê (phút)",'<input name="minutes" type="number" value="90" min="20" max="180" required>')+'</div>'+
+    '<label class="inline-check"><input type="checkbox" name="autoEnable" value="1"> Bật tự động sau khi lưu đúng phiên bản mẫu</label>'+
+    '<p class="muted">Studio tự chọn một GPU 48 GB trở lên trong cấu hình giá của dự án, tối đa '+h(training.rate)+
+    ' USD/giờ. Tính từ lúc thuê, gồm thời gian cài đặt. Tải model nền khoảng 58 GB có thể tính phí lưu lượng.</p>'+
+    '<div class="actions"><button type="submit" class="button primary"'+(busy?' disabled':'')+'>Thuê máy và train LoRA</button></div></form>';
+}
+
+export function loraLibrary(story, data, mode) {
+  const remote=mode==="vast";
+  const rows=data.items.map(row=>{
+    const person=data.characters.find(item=>item.character_id===row.character);
+    const assignment=row.kind==="style"?"Phong cách của bộ":(person?.name||row.character)+" · mẫu v"+row.sampleVersion;
+    return '<article class="design-card stack"><div class="media-title"><strong>'+h(row.name)+'</strong>'+
+      '<small>'+h(row.status==="draft"&&row.pendingActivation?"Chờ lượt dựng nạp vào ComfyUI":loraStates[row.status])+'</small></div>'+
+      '<p class="muted">'+h(assignment)+" · "+h(row.strength)+" · "+h((row.bytes/(1024**2)).toFixed(1))+" MiB"+
+      (row.trigger?' · <code>'+h(row.trigger)+'</code>':"")+'</p>'+
+      (row.training?'<p class="muted">Studio train · '+h(row.training.images)+' ảnh · '+h(row.training.steps)+' bước</p>':"")+
+      '<details><summary>Tên file trên host</summary><p class="prose"><code>'+h(row.sha256)+'.safetensors</code></p></details>'+
+      '<div class="actions">'+(row.approved?button("Tắt LoRA","lora-disable","small",row.id):
+        button("Duyệt và bật","lora-enable","small",row.id,row.status!=="draft"))+'</div></article>';
+  }).join("");
+  return '<div class="stack" data-lora-library="'+h(story)+'" data-lora-mode="'+h(mode)+'">'+
+    '<p>'+h(data.model)+' · <span class="muted">Lưu trên máy Studio</span></p>'+
+    '<details><summary>Thư mục trên host</summary><p class="prose"><code>'+h(data.folder)+'</code></p></details>'+
+    '<div id="lora-task" aria-live="polite">'+loraTask(data.job)+'</div>'+
+    '<div class="tabs" aria-label="Nguồn LoRA">'+
+    [["train","Tự train"],["file","Nhập file"],["vast","Thu từ Vast.ai"]].map(([key,label])=>
+      '<button type="button" class="tab'+(key===mode?" selected":"")+'" data-action="lora-mode" data-value="'+key+
+      '" aria-pressed="'+(key===mode)+'">'+h(label)+'</button>').join("")+'</div>'+
+    (mode==="train"?loraTrainingForm(story,data.training,live(data.job)):
+    '<form class="stack" data-form="lora-'+mode+'" data-story="'+h(story)+'" data-max-bytes="'+data.maxBytes+'">'+
+    (remote?'<div class="field-row">'+
+      field("ID máy train Vast.ai",'<input name="instance" type="number" min="1" max="999999999999" step="1" required>')+
+      field("Phút chờ file",'<input name="minutes" type="number" min="1" max="120" value="45" required>')+'</div>'+
+      field("Đường dẫn file trên máy train",'<input name="path" type="text" maxlength="600" placeholder="/workspace/output/final.safetensors" required>')+
+      '<p class="muted">Studio nhận file khi trainer ghi dấu <code>.ready</code> có SHA-256 cùng thư mục.</p>':
+      field("File LoRA đã train",'<input type="file" name="file" accept=".safetensors" required>'))+
+    '<div class="field-row">'+field("Gắn cho",'<select name="asset" required>'+option("","Chọn đối tượng","")+
+      option("style","Phong cách của bộ",false)+data.characters.map(row=>option("character:"+row.character_id,
+        row.name+" · mẫu v"+row.version,false)).join("")+'</select>')+
+    field("Tên phiên bản",'<input name="name" maxlength="120" placeholder="Mặc định theo tên file">')+'</div>'+
+    '<div class="field-row">'+field("Từ khóa kích hoạt",'<input name="trigger" maxlength="120">')+
+    field("Cường độ",'<input name="strength" type="number" min="0.05" max="2" step="0.01" value="0.85" required>')+'</div>'+
+    (!remote&&data.enableAfterUpload?'<label class="inline-check"><input type="checkbox" name="enable" value="1"> Bật sau khi kiểm file</label>':"")+
+    '<div class="actions"><button type="submit" class="button primary"'+(remote&&live(data.job)?" disabled":"")+'>'+
+    (remote?"Chờ và tự tải về":"Lưu trên host")+'</button></div></form>')+
+    (rows||'<p class="muted">Chưa có LoRA trong thư viện dự án.</p>')+'</div>';
 }
 
 export function stepForm(data, models, geminiModels, node, scope, editing, suggestion, gpu, geminiAccount) {
   const art = node.action === "art";
-  const imageAI=["approve-characters","approve-sets","gemini"].includes(node.action);
+  const creation=imageCreation.includes(node.action);
+  const inspection=imageApproval.includes(node.action);
+  const projectImages=!!data.imageSettings?.settings?.imageProvider;
+  const imageAI=inspection||creation;
   const canUseAI = ["read","write","review","ai","approve-script"].includes(node.action) || imageAI || art;
   const list = data.flows[scope].nodes;
   const settings = node.settings || {};
   const read = node.action === "read";
   const gemini = read && settings.provider === "gemini";
-  const vast = imageAI && settings.imageProvider === "vast";
+  const vast = imageAI && (data.imageSettings?.settings?.imageProvider||settings.imageProvider) === "vast";
   const description=field("Tên bước",'<input id="config-title" type="text" name="title" maxlength="120" required value="'+h(node.title)+'">')+
     field("Ghi chú hiển thị",'<input id="config-note" type="text" name="note" maxlength="1000" value="'+h(node.note)+'">')+
     field(canUseAI?"Mô tả công việc (dùng khi chạy)":"Mô tả công việc",'<textarea id="config-description" name="description" rows="2" maxlength="3000">'+h(node.description)+'</textarea>')+
@@ -532,9 +655,10 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
       option("codex","ChatGPT · Codex",settings.provider||"codex")+
       option("gemini","Gemini · Antigravity",settings.provider)+'</select>'):"")+
-    (imageAI ? field("Nhà cung cấp tạo ảnh",'<select name="imageProvider">'+
+    (imageAI && !projectImages ? field("Nhà cung cấp tạo ảnh",'<select name="imageProvider">'+
       option("codex","ChatGPT · ImageGen",settings.imageProvider||"codex")+
-      option("vast","Vast.ai · ComfyUI",settings.imageProvider)+'</select>'):"")+
+      option("vast","Vast.ai · ComfyUI",settings.imageProvider)+'</select>'):
+      imageAI && creation ? '<div class="actions">'+button("Mở cấu hình ảnh của dự án","project-images","small")+'</div>':"")+
     (gemini ? field("Model Gemini",'<select id="step-gemini-model" name="geminiModel">'+
       option("","Đề xuất theo tài khoản",settings.geminiModel||"")+
       (settings.geminiModel&&!geminiModels.some(model=>model.id===settings.geminiModel)?
@@ -542,8 +666,8 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
       geminiModels.map(model=>option(model.id,model.name,settings.geminiModel)).join("")+'</select>')+
       (geminiAccount.state!=="connected"?button("Kết nối Gemini","gemini-account","small"):"") :
       canUseAI && !vast ? modelFields(models,settings,"step",data.defaults) : "")+
-    (vast?vastFields(settings,gpu):"")+
-    (imageAI?collapsible("Model ChatGPT kiểm định ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
+    (vast&&!projectImages?vastFields(settings,gpu):"")+
+    (inspection?collapsible("Model ChatGPT kiểm định ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
       "audit",vast?data.defaults:{...data.defaults,...settings})):"")+
     (read&&!gemini?field("Số đoạn đọc cùng lúc",'<select name="readWorkers">'+
       option("","Mặc định theo kết nối",settings.readWorkers||"")+option("1","1 · Tuần tự",settings.readWorkers)+

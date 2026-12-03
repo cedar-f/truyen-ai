@@ -1,23 +1,100 @@
 """Check export dimensions and use attached images to review visual continuity."""
 import json
 import math
+from copy import deepcopy
 
 from PIL import Image, ImageOps
 
-from .contracts import TEXT, array, obj, validate
+from .contracts import SCRIPT_IMPACT_LIMIT, TEXT, array, issue_impact, obj, validate
 from .design_library import BOARDS
+from .image_masks import mask_box
 from .prompt_library import prompt as render_prompt
 from .store import StoryError, digest, json_text, read_json, write_json
+from .visual_prompts import VI_MARKS
 
 REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
 REVIEW_ISSUES = array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT))
 REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, prompt=TEXT)
 REFERENCE_REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, notes=array(TEXT), prompt=TEXT)
+COORDINATE = {"type": "integer", "minimum": 0, "maximum": 1000}
+SCORED_REVIEW_SCHEMA = obj(
+    issues=array(obj(
+        code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT,
+        severity={"type": "string", "enum": ["error", "warning"]},
+        impact={"type": "integer", "minimum": 0, "maximum": 10},
+        box={"anyOf": [{"type": "null"}, obj(left=COORDINATE, top=COORDINATE, right=COORDINATE, bottom=COORDINATE)]},
+    )),
+    notes=array(TEXT), prompt=TEXT, edit_instruction_en=TEXT, suspect_asset_id=TEXT,
+    repair_scope={"type": "string", "enum": ["NONE", "MASK_INPAINT", "FULL_REGEN", "FIX_BASE_ASSET"]},
+)
 REFERENCE_CHECKS = render_prompt("image-audit-reference")
 
 
 class ImageReviewChanged(StoryError):
     """The saved image or one of its references changed during review."""
+
+
+MAX_REPAIRS = 2
+
+
+def guarded_repair(run, item, quality, *, box=None):
+    repair = item.get("image_repair", {})
+    path = review_file(run, item)
+    return {"automatic": True, "box": box, "original": repair.get("original") or item["file"], "guard": {
+        "item": deepcopy(item), "issues": quality["issues"], "scored": quality.get("scored", False),
+        "report": read_json(path) if path.is_file() else None,
+    }}
+
+
+def _score(issues):
+    impacts = [issue_impact(row) if "severity" in row else 5 for row in issues]
+    return impacts.count(10), len(impacts), sum(value if value is not None else 10 for value in impacts)
+
+
+def finish_repair(run, item, quality, job):
+    """Keep the verified best image and persist the outcome across cancelled runs."""
+    repair = item.get("image_repair", {})
+    if not (guard := repair.get("guard")):
+        return False, "" if quality.get("checked") and not quality.get("issues") else repair.get("hold", "")
+    prior = guard["item"]
+    seen = {repair["before"], repair["original"], *prior.get("image_repair", {}).get("seen", [])}
+    repeated = item["file"] in seen
+    if not repeated and (not quality.get("checked") or guard["scored"] and not quality.get("scored")):
+        return False, ""
+    message = ""
+    if repeated or _score(quality["issues"]) >= _score(guard["issues"]):
+        outcome = "lặp lại ảnh đã có" if repeated else "chưa cải thiện kiểm định"
+        message = f"Ảnh {item['id']} {outcome}. Studio giữ bản tốt hơn để bạn xem."
+    with run.store.lock(run.story_id, timeout=3):
+        job.checkpoint()
+        plan = run.plan()
+        current = run.job(plan, item["id"])
+        if current["file"] != item["file"] or current.get("image_repair") != repair:
+            raise ImageReviewChanged("Ảnh vừa đổi trong lúc so sánh bản sửa.")
+        if message:
+            restored = deepcopy(prior)
+            restored_repair = restored.setdefault("image_repair", {"before": prior["file"], "after": prior["file"]})
+            restored_repair.update(original=repair["original"], auto_attempts=repair["auto_attempts"],
+                                   rejected=item["file"], hold=message)
+            current.clear()
+            current.update(restored)
+            path = review_file(run, current)
+            if guard["report"] is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_json(path, guard["report"])
+        else:
+            current["image_repair"].pop("guard", None)
+            current["image_repair"]["seen"] = sorted(seen)
+        write_json(run.path / "image-jobs.json", plan)
+    job.log(message or f"Giữ bản sửa đã cải thiện kiểm định · {item['id']}.")
+    job.result_saved()
+    return True, message
+
+
+def _outside(first, second):
+    return bool(first and second and (first[2] <= second[0] or second[2] <= first[0] or
+                                     first[3] <= second[1] or second[3] <= first[1]))
 
 
 def review_input(run, plan, item):
@@ -35,9 +112,9 @@ def review_file(run, item):
     return run.path / "studio" / "image-reviews" / (item["id"] + ".json")
 
 
-def summary(run, plan, item, target):
+def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
     path = review_file(run, item)
-    if not (item.get("group") and item.get("size") or path.is_file()) or not item["file"]:
+    if not item["file"]:
         return None
     source = run.store.asset(item["file"])
     if not source.is_file():
@@ -64,44 +141,89 @@ def summary(run, plan, item, target):
     if item["kind"] != "reference" and coverage < .78:
         issues.append({"code": "aspect", "message": "Tỷ lệ ảnh sẽ để lại viền lớn trong video ngang."})
         fixes.append("Bố cục lại ảnh theo khung ngang 16:9. Giữ các dấu mốc và đưa chủ thể vào vùng an toàn.")
-    issues.extend(report.get("issues", []))
+    suggestions = []
+    for issue in report.get("issues", []):
+        score = issue_impact(issue) if issue.get("severity") else None
+        if issue.get("advisory") or issue.get("severity") == "warning" and score is not None and score < impact_limit:
+            suggestions.append(issue)
+        else:
+            issues.append(issue)
     if report.get("prompt"):
         fixes.append(report["prompt"])
     return {
         "size": [width, height], "target": list(target), "issues": issues, "notes": report.get("notes", []),
-        "prompt": "\n\n".join(fixes),
+        "prompt": "\n\n".join(fixes), "suggestions": suggestions, "scored": report.get("scored", False),
+        "editInstructionEn": report.get("edit_instruction_en", ""), "repairScope": report.get("repair_scope", ""),
+        "suspectAsset": report.get("suspect_asset_id", ""),
         "checked": bool(report) and not report.get("error"), "error": report.get("error", ""),
         "canUpscale": current and bool(issues) and all(issue["code"] == "size" for issue in issues),
     }
 
 
-def inspect(run, plan, item, provider, job, options, timeout, target):
+def repair_region(quality):
+    issues = quality.get("issues", [])
+    if quality.get("repairScope") == "MASK_INPAINT" and len(issues) == 1:
+        box = issues[0].get("box")
+        if box and (box[2] - box[0]) * (box[3] - box[1]) <= 400_000:
+            return box
+    return None
+
+
+def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=False, guidance=""):
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
     roles = {"background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
              "event": "Khung hồi tưởng gốc", **BOARDS,
-             "base": "Ảnh gốc của biến thể bối cảnh"}
+             "base": "Ảnh gốc của biến thể bối cảnh", "layout": "Phác thảo bố cục"}
     attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]
     attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
                        for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
     checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
                            attachments="\n".join(attachments), image=request["prompt"])
+    if scored:
+        prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
+    guard = item.get("image_repair", {}).get("guard")
+    if guard:
+        baseline = run.store.asset(guard["item"]["file"])
+        paths.append(baseline)
+        prompt += "\n\n" + render_prompt("image-audit-verify", number=len(paths), issues=json_text(guard["issues"]))
     job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
-    schema = REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
+    schema = SCORED_REVIEW_SCHEMA if scored else REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
     try:
         turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
                               schema=schema, images=paths, timeout=timeout)
         result = json.loads(turn["text"])
         validate(result, schema, "Kiểm tra ảnh")
-        issues = [{"code": row["code"], "message": row["message"].strip()[:400]}
-                  for row in result["issues"][:6] if row["message"].strip()]
+        issues = []
+        for row in result["issues"][:6]:
+            if not (message := row["message"].strip()[:400]):
+                continue
+            issue = {"code": row["code"], "message": message}
+            if scored:
+                issue.update(severity=row["severity"], impact=issue_impact(row))
+                if box := row["box"]:
+                    try:
+                        issue["box"] = mask_box([box[key] for key in ("left", "top", "right", "bottom")])
+                    except StoryError:
+                        pass
+            if (guard and scored and issue["severity"] != "error" and
+                    _outside(issue.get("box"), item["image_repair"].get("box")) and
+                    not any(previous["code"] == issue["code"] for previous in guard["issues"])):
+                issue["impact"] = min(3, issue["impact"])
+                issue["advisory"] = True
+            issues.append(issue)
         correction = result["prompt"].strip()[:8500]
         if issues and not correction:
             correction = "Giữ bối cảnh đã duyệt, nhận diện và vị trí nhân vật theo mô tả. Chỉnh các điểm sau.\n" + "\n".join(
                 row["message"] for row in issues
             )
-        report = {"issues": issues, "prompt": correction if issues else ""}
+        report = {"issues": issues, "prompt": correction if issues else "", "scored": scored}
+        if scored:
+            instruction = result["edit_instruction_en"].strip()[:2000]
+            report["edit_instruction_en"] = "" if VI_MARKS.search(instruction) else instruction
+            report["repair_scope"] = result["repair_scope"]
+            report["suspect_asset_id"] = result["suspect_asset_id"].strip()[:200]
         if "notes" in result:
             report["notes"] = [note.strip()[:400] for note in result["notes"][:6] if note.strip()]
     except (StoryError, ValueError, OSError) as exc:

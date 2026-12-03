@@ -71,7 +71,7 @@ class StudioJobs:
             with self.lock:
                 job.data["ended"] = time.time()
                 try:
-                    if self.ledger and job.data["kind"] != "flow" and not job.data["stepRuns"]:
+                    if self.ledger and job.data["kind"] not in {"flow", "lora"} and not job.data["stepRuns"]:
                         attempt = job._usage_attempt_locked()
                         self.ledger.finish(attempt, job.data["state"], job.data["ended"])
                     if summary:
@@ -199,6 +199,7 @@ class StudioJob:
         self.lock = lock
         self.ledger = ledger
         self.usage_attempt = None
+        self.step_context = threading.local()
         self.cancel = threading.Event()
         self.data = {
             "id": self.id, "story": story, "chapter": chapter, "kind": kind, "scope": scope, "rootScope": scope, "step": step,
@@ -214,8 +215,17 @@ class StudioJob:
     def update(self, **values) -> None:
         with self.lock:
             self.data.update(values)
-            if "gpu" in values and (step := self._step_locked()):
-                step["gpu"] = values["gpu"]
+            self.changed_locked()
+
+    def report_gpu(self, rental) -> None:
+        with self.lock:
+            if rental["state"] in {"destroyed", "not-created", "cleanup-pending"}:
+                self.data.pop("gpu", None)
+                self.data["lastGpu"] = rental
+            else:
+                self.data["gpu"] = rental
+            if rental["step"] == self.data["step"] and (step := self._step_locked()) and step["ended"] is None:
+                step["gpu"] = rental
             self.changed_locked()
 
     def checkpoint(self, *, between_sections=False) -> None:
@@ -236,7 +246,27 @@ class StudioJob:
             self.changed_locked()
 
     def _step_locked(self):
-        return self.data["stepRuns"].get(f"{self.data['scope']}:{self.data['step']}")
+        key = getattr(self.step_context, "key", None) or f"{self.data['scope']}:{self.data['step']}"
+        return self.data["stepRuns"].get(key)
+
+    @contextmanager
+    def at_step(self, scope, tag):
+        previous = getattr(self.step_context, "key", None)
+        self.step_context.key = f"{scope}:{tag}"
+        try:
+            yield
+        finally:
+            self.step_context.key = previous
+
+    def _focus_locked(self, scope, step):
+        self.data.update(step=step["id"], scope=scope, stepAction=step.get("action"), message="", model=None,
+                         answer="", value=None)
+
+    def focus_step(self, scope, step):
+        with self.lock:
+            if (scope, step["id"]) != (self.data["scope"], self.data["step"]):
+                self._focus_locked(scope, step)
+                self.changed_locked()
 
     def log(self, message: str) -> None:
         with self.lock:
@@ -247,10 +277,11 @@ class StudioJob:
                 step["logs"] = [*step["logs"][-39:], {"time": time.time(), "text": message}]
             self.changed_locked()
 
-    def begin_step(self, scope, step, flow_version):
+    def begin_step(self, scope, step, flow_version, *, foreground=True):
         with self.lock:
             tag = step["id"]
-            self.data.update(step=tag, scope=scope, stepAction=step.get("action"), message="", model=None, answer="", value=None)
+            if foreground:
+                self._focus_locked(scope, step)
             started = time.time()
             report = {
                 "job": self.id, "mark": step["mark"], "flowVersion": flow_version,
@@ -267,9 +298,6 @@ class StudioJob:
             key = f"{scope}:{tag}"
             step = self.data["stepRuns"][key]
             step.update(state=state, ended=time.time(), message=message)
-            if gpu := self.data.pop("gpu", None):
-                step["gpu"] = deepcopy(gpu)
-                self.data["lastGpu"] = gpu
             if attempt := step.get("usageAttempt"):
                 self.ledger.finish(attempt, state, step["ended"])
             if state == "done":
@@ -292,8 +320,9 @@ class StudioJob:
                 self.changed_locked()
 
     def _model_locked(self, model):
-        self.data["model"] = model
         step = self._step_locked()
+        if step is self.data["stepRuns"].get(f"{self.data['scope']}:{self.data['step']}"):
+            self.data["model"] = model
         if step and step["ended"] is None and model not in step["models"]:
             step["models"].append(model)
 
@@ -401,7 +430,7 @@ class StudioJob:
 
 
 class StudioAgent:
-    def __init__(self, project, cache, provider, options, instructions, job, timeout):
+    def __init__(self, project, cache, provider, options, instructions, job, timeout, *, series=None, layout_cache_options=()):
         self.project = project
         self.cache = cache
         self.provider = provider
@@ -409,26 +438,78 @@ class StudioAgent:
         self.instructions = instructions
         self.job = job
         self.timeout = timeout
+        self.series = series
+        self.layout_cache_options = layout_cache_options
 
     def run(self, role, unit, payload, check=None) -> dict:
         self.job.checkpoint()
-        schema = CONTRACTS[role]
+        schema = CONTRACTS.get(role + "-dual", CONTRACTS[role]) if self.series is not None else CONTRACTS[role]
         skill = SKILLS[role]
-        guide = (self.project / ".agents" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8-sig")
-        if role == "read-batch":
-            guide += "\n\n" + load_prompt("reading-batch")
         override = chapter_prompt(self.cache.parent.parent, "read" if role == "read-batch" else role)
         instructions = "\n".join(filter(None, (self.instructions, override)))
-        prompt = load_prompt("agent-turn", guide=guide, instructions=instructions, payload=json_text(payload))
-        key = digest(json_text([getattr(self.provider, "name", "codex"), schema, prompt, self.options]))[:20]
-        path = self.cache / f"{role}-{unit}-{key}.json"
-        if path.is_file():
-            result = read_json(path)
-            self.job.log(f"Dùng kết quả đã lưu · {skill} · {unit}")
+        sentinel = ""
+        if self.series is not None:
+            if role == "read-batch":
+                sentinel = "<<<EOF_CANARY:" + digest(json_text(payload))[:16] + ">>>"
+            rules = {"read": "read", "read-batch": "read", "write": "script", "review": "script-review",
+                     "art": "storyboard", "scene-art": "storyboard"}
+            policy = load_prompt("dual-" + rules[role]) if role in rules else ""
+            if role == "art":
+                policy += "\n\n" + load_prompt("visual-execution-language")
+            scoped = dict(payload)
+            if role in {"write", "review"}:
+                source = json_text({key: payload[key] for key in ("source", "facts", "scenes") if key in payload}).casefold()
+                scoped["address_matrix_vi"] = {pair: value for pair, value in self.series.get("address_matrix_vi", {}).items()
+                                               if all(name.strip().casefold() in source
+                                                      for name in pair.replace("->", "→").split("→"))}
+            prompt = load_prompt("agent-turn-dual", policy=policy,
+                                 series=json_text({key: self.series.get(key) for key in
+                                                   ("glossary_vi_en", "canonical_style_en")}),
+                                 instructions=instructions, payload=json_text(scoped))
+            if sentinel:
+                prompt += "\n" + sentinel
         else:
-            label = getattr(self.provider, "label", "Codex")
-            self.job.log(f"{label} · {skill} · {unit}")
-            turn = self.job.codex_turn(self.provider, prompt, self.options, label=label,
+            guide = (self.project / ".agents" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8-sig")
+            if role == "read-batch":
+                guide += "\n\n" + load_prompt("reading-batch")
+            prompt = load_prompt("agent-turn", guide=guide, instructions=instructions, payload=json_text(payload))
+        def validate_turn(result):
+            if sentinel and result["eof_canary"] != sentinel:
+                raise StoryError(f"Lượt đọc {unit} trả sai dấu kiểm cuối dữ liệu. Chạy lại kiểm tra.")
+            if sentinel:
+                source = {row["segment_id"]: row["source"] for row in payload["segments"]}
+                for row in result["sections"]:
+                    original = source.get(row["segment_id"], "")
+                    if any(not quote.strip() or quote not in original for quote in row["facts"]["evidence_quotes"]):
+                        raise StoryError(f"Trích đoạn ở {row['segment_id']} chưa khớp văn bản nguồn.")
+            if check:
+                check(result)
+
+        return self.request(role, unit, schema, prompt, skill, check=validate_turn)
+
+    def request(self, role, unit, schema, prompt, label, *, check=None):
+        self.job.checkpoint()
+        content = [getattr(self.provider, "name", "codex"), schema, prompt]
+
+        def cache_path(model_options):
+            key = digest(json_text([*content, model_options]))[:20]
+            return self.cache / f"{role}-{unit}-{key}.json"
+
+        path = cache_path(self.options)
+        candidates = (path,)
+        if role == "scene-art":
+            # A checked layout remains usable when only the selected model changes.
+            path = cache_path("scene-layout-v1")
+            candidates = (path, *candidates, *(cache_path(options) for options in self.layout_cache_options))
+        existing = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if existing:
+            result = read_json(existing)
+            self.job.log(f"Dùng kết quả đã lưu · {label} · {unit}")
+        else:
+            provider_label = getattr(self.provider, "label", "Codex")
+            self.job.log(f"{provider_label} · {label} · {unit}")
+            usage_label = provider_label if role in SKILLS else f"{label} · {unit}"
+            turn = self.job.codex_turn(self.provider, prompt, self.options, label=usage_label,
                                        schema=schema, timeout=self.timeout)
             try:
                 result = json.loads(turn["text"])
@@ -437,8 +518,8 @@ class StudioAgent:
         validate(result, schema, role)
         if check:
             check(result)
-        if path.is_file():
+        if existing:
             self.job.cache_hit()
-        else:
+        if existing != path:
             write_json(path, result)
         return result

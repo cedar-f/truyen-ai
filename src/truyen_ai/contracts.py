@@ -16,6 +16,9 @@ def array(items):
 
 TEXT = {"type": "string"}
 NUMBER = {"type": "integer"}
+VISUAL_EN = obj(camera=TEXT, pose_action=TEXT, expression=TEXT, lighting_mood=TEXT, in_image_text=TEXT,
+                render_tier={"type": "string", "enum": ["A", "B", "C"]})
+COMPILE_VISUALS = obj(items=array(obj(id=TEXT, exec_en=VISUAL_EN)))
 SCRIPT_IMPACT_LIMIT = 4
 LINE_KINDS = {"ke": "Lời kể", "thoai": "Thoại", "binh": "Lời bình"}
 NARRATIVE_MODES = {"hien-tai": "Hiện tại", "hoi-tuong": "Hồi tưởng", "suy-nghi": "Suy nghĩ"}
@@ -36,7 +39,8 @@ SCENE = obj(
     title=TEXT, timeline=TEXT, location=TEXT, shot=TEXT, cast=array(CAST), lines=array(LINE),
     narrative_mode={"type": "string", "enum": list(NARRATIVE_MODES)},
 )
-STORED_LINE = {**LINE, "required": ["speaker", "listener", "text"]}
+STORED_LINE = {**LINE, "properties": {**LINE["properties"], "tts_text_vi": TEXT},
+               "required": ["speaker", "listener", "text"]}
 STORED_SCENE = {
     **SCENE,
     "properties": {**SCENE["properties"], "lines": array(STORED_LINE)},
@@ -68,6 +72,18 @@ CONTRACTS = {
         openings=array(obj(shot=TEXT, variant=TEXT, layout=TEXT, staging=TEXT)),
     ),
 }
+CONTRACTS["read-batch-dual"] = obj(
+    sections=array(obj(segment_id=TEXT, facts=obj(**READING["properties"], evidence_quotes=array(TEXT)))),
+    eof_canary=TEXT,
+)
+CONTRACTS["write-dual"] = obj(scenes=array({
+    **SCENE, "properties": {**SCENE["properties"], "lines": array(obj(**LINE["properties"], tts_text_vi=TEXT))},
+}))
+CONTRACTS["art-dual"] = obj(
+    shots=array(obj(scene_id=TEXT, prompt=TEXT, exec_en=VISUAL_EN)),
+    references=array(obj(character_id=TEXT, prompt=TEXT, exec_en=VISUAL_EN)),
+)
+CONTRACTS["scene-art-dual"] = obj(openings=array(obj(shot=TEXT, variant=TEXT, layout=TEXT, staging=TEXT, layout_en=TEXT)))
 
 
 def issue_impact(issue: dict) -> int | None:
@@ -79,7 +95,7 @@ def issue_impact(issue: dict) -> int | None:
 
 def needs_script_repair(issue: dict, limit: int = SCRIPT_IMPACT_LIMIT) -> bool:
     score = issue_impact(issue)
-    return score is None or score >= limit
+    return issue["severity"] == "error" or not issue.get("advisory") and (score is None or score >= limit)
 
 
 def validate(value, schema, label: str) -> None:

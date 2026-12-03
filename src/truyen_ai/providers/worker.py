@@ -10,7 +10,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from filelock import Timeout
@@ -18,7 +20,7 @@ from PIL import Image
 
 from ..store import StoryError
 from .comfy import Comfy, Frame, frame_dimensions
-from .gpu_profiles import KLEIN, QWEN, WORKFLOWS
+from .gpu_profiles import KLEIN, PROFILES, QWEN, QWEN_FP8, QWEN_FP8_LORA, WORKFLOWS
 from .vast import Rental, RentalJournal, VastAPI, VastError, VastLimits, VastUnavailable, matching_instance, metric, ranked_offers, release, utc_now
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -163,6 +165,27 @@ class SSH:
         except subprocess.TimeoutExpired:
             return None
 
+    def transfer(self, command, checkpoint, *, source=None, destination=None, limit=None):
+        """Stream binary files over this session instead of buffering them in memory."""
+        with ExitStack() as stack:
+            stream_in = stack.enter_context(source.open("rb")) if source else subprocess.DEVNULL
+            stream_out = stack.enter_context(destination.open("wb")) if destination else subprocess.DEVNULL
+            process = subprocess.Popen([*self.command, self.host, command], stdin=stream_in, stdout=stream_out,
+                                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            try:
+                while True:
+                    checkpoint()
+                    if destination and limit is not None and destination.stat().st_size > limit:
+                        raise VastError("File Vast.ai lớn hơn dung lượng đã xác nhận.")
+                    try:
+                        return process.wait(timeout=0.4) == 0
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
+
     def bootstrap(self, api, rental):
         start = (
             "test -e /tmp/studio-comfy-started && exit 0; "
@@ -226,14 +249,36 @@ def wait_for_comfy(comfy, rental):
             continue
         if node not in options:
             raise VastError(f"Template ComfyUI chưa có node {node}. Chọn template chính thức tương thích.")
+        if rental.profile == QWEN_FP8:
+            required = {"TextEncodeQwenImageEditPlus", "FluxKontextMultiReferenceLatentMethod", "ModelSamplingAuraFlow",
+                        "CFGNorm", "EmptySD3LatentImage", "KSampler", "VAEDecode", "SaveImage"}
+            missing = required - comfy.request("/object_info").keys()
+            if missing:
+                raise VastError("Phiên bản ComfyUI thiếu node: " + ", ".join(sorted(missing)))
         for loader, field in (("UNETLoader", "unet_name"), ("CLIPLoader", "clip_name"), ("VAELoader", "vae_name")):
-            options = comfy.request("/object_info/" + loader)
-            types = options.get(loader, {}).get("input", {}).get("required", {}).get(field, [[]])
-            names = types[1].get("options", []) if types[0] == "COMBO" else types[0]
             expected = rental.profile.manifest[field]
-            if expected not in names:
+            if expected not in loader_files(comfy, loader, field):
                 raise VastError(f"ComfyUI chưa nhận trọng số {expected}.")
         return
+
+
+def loader_files(comfy, node, field):
+    options = comfy.request("/object_info/" + node)
+    schema = options.get(node, {}).get("input", {}).get("required", {}).get(field, [[]])
+    return schema[1].get("options", []) if schema[0] == "COMBO" else schema[0]
+
+
+def stage_lora(ssh, comfy, rental, adapter):
+    command = (
+        'set -eu; dir="${WORKSPACE:-/workspace}"/ComfyUI/models/loras; mkdir -p "$dir"; '
+        f'file="$dir/{adapter.filename}"; tmp="$file.part"; '
+        f'cat > "$tmp"; test "$(sha256sum < "$tmp" | cut -d " " -f 1)" = {adapter.sha256}; '
+        'mv -f -- "$tmp" "$file"'
+    )
+    if not ssh.transfer(command, rental.checkpoint, source=adapter.path):
+        raise VastError(f"Không chép được LoRA {adapter.label} hoặc SHA-256 không khớp.")
+    if adapter.filename not in loader_files(comfy, "LoraLoaderModelOnly", "lora_name"):
+        raise VastError(f"ComfyUI chưa nhận file LoRA {adapter.label}. Kiểm tra phiên bản worker.")
 
 
 def sample_usage(row, comfy):
@@ -254,22 +299,63 @@ def sample_usage(row, comfy):
     return sample
 
 
+@dataclass(frozen=True)
+class ImageSession:
+    rental: Rental
+    draw: Callable
+    train: Callable | None = None
+    stage: Callable | None = None
+
+
+class SharedRental:
+    """Lazily acquire at most one worker for a Studio job."""
+
+    def __init__(self, worker, job, config):
+        self.worker, self.job, self.config = worker, job, config
+        self.stack = ExitStack()
+        self.session = None
+        self.requested = False
+        self.training_minutes = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.session = None
+        return self.stack.__exit__(*exc)
+
+    def close(self):
+        self.__exit__(None, None, None)
+
+    def acquire(self):
+        if self.session is None:
+            if self.requested:
+                raise VastUnavailable("Lượt chạy này đã dùng lượt thuê GPU. Bấm tiếp tục để xử lý ảnh còn thiếu.")
+            if self.config["needsReview"]:
+                raise VastUnavailable("Các bước có giới hạn thuê Vast.ai cũ khác nhau. Lưu cấu hình Vast.ai chung của dự án để tiếp tục.")
+            self.requested = True
+            options = {"training_minutes": self.training_minutes} if self.training_minutes is not None else {}
+            self.session = self.stack.enter_context(self.worker.session(self.job, self.config["settings"], **options))
+        return self.session
+
+
 class GPUWorker:
     def __init__(self, store):
         self.journal = RentalJournal(store.data, store.project / ".runtime")
 
     @staticmethod
-    def frame(tag, prompt, references, target, *, profile=KLEIN, edit=False):
+    def frame(tag, prompt, references, target, *, profile=KLEIN, edit=False, region=None, loras=()):
         paths = list(dict.fromkeys(references))
         for path in paths:
             with Image.open(path) as image:
                 image.verify()
         size = tuple(max(n, minimum) for n, minimum in zip(target, (1792, 1008))) if profile == QWEN else target
-        return Frame(tag, prompt, paths, *frame_dimensions(size), edit=edit)
+        if profile == QWEN_FP8:
+            size = profile.manifest["landscape"]
+        return Frame(tag, prompt, paths, *frame_dimensions(size), edit=edit, region=region, loras=loras)
 
     @contextmanager
-    def _lease(self, job, settings):
-        limits = VastLimits.from_settings(settings)
+    def _lease(self, job, limits, *, requirements=None):
         try:
             with self.journal.lock, tempfile.TemporaryDirectory(prefix="studio-vast-") as folder:
                 api = VastAPI()
@@ -277,17 +363,23 @@ class GPUWorker:
                 job.checkpoint()
                 ssh = SSH(folder)
                 template = api.template()
-                selected = next(ranked_offers(api, limits), None)
+                selected = next(ranked_offers(api, limits, profile=requirements), None)
                 if not selected:
+                    if requirements:
+                        raise VastUnavailable(f"Chưa có máy đủ cấu hình train LoRA trong tầm "
+                                              f"{limits.min_rate:g}–{limits.rate:g} USD/giờ.")
                     if limits.offer_id:
-                        raise VastUnavailable("Máy đã chọn hết chỗ, đổi giá hoặc đổi cấu hình. Tải lại danh sách máy của bước.")
+                        raise VastUnavailable("Máy đã chọn hết chỗ, đổi giá hoặc đổi cấu hình. Tải lại danh sách trong Cấu hình Vast.ai của dự án.")
                     raise VastUnavailable(f"Chưa có máy phù hợp trong tầm {limits.min_rate:g}–{limits.rate:g} USD/giờ.")
                 profile, offer = selected
                 job.checkpoint()
-                rental = Rental(self.journal.folder, job, limits, profile, offer, lambda data: job.update(gpu=data))
+                runtime_profile = PROFILES.get(profile.id, profile)
+                rental = Rental(self.journal.folder, job, limits, runtime_profile, offer, job.report_gpu)
+                purpose = "images-and-lora" if requirements == QWEN_FP8_LORA else "lora-training" if requirements else "images"
                 rental.save(offerId=offer["id"], hourlyUsd=offer["dph_total"], diskGB=profile.disk_gb,
                             downloadUsdPerGB=offer["inet_down_cost"], uploadUsdPerGB=offer["inet_up_cost"],
-                            modelDownloadGB=profile.download_gb, maxHourlyUsd=limits.rate)
+                            modelDownloadGB=profile.download_gb, maxHourlyUsd=limits.rate,
+                            purpose=purpose)
                 job.log(f"Đang thuê {offer['gpu_name']} · {offer['dph_total']:.3f} USD/giờ · tối đa {limits.minutes} phút")
                 try:
                     try:
@@ -314,8 +406,8 @@ class GPUWorker:
             raise VastError("Đang có lượt Vast.ai hoạt động. Chờ lượt hiện tại thu hồi máy rồi thử lại.") from exc
 
     @contextmanager
-    def session(self, job, settings):
-        with self._lease(job, settings) as (api, ssh, rental):
+    def _connected(self, job, limits, *, requirements=None):
+        with self._lease(job, limits, requirements=requirements) as (api, ssh, rental):
             stop = threading.Event()
             live = {}
 
@@ -345,40 +437,89 @@ class GPUWorker:
             try:
                 wait_for_ssh(api, ssh, rental)
                 rental.save(sshReadyAt=utc_now(), state="provisioning")
-                job.log(f"Đang khởi tạo ComfyUI · {rental.profile.label}.")
-                ssh.bootstrap(api, rental)
-                with ssh.tunnel() as origin, ssh.gpu_monitor(record_gpu):
-                    comfy = Comfy(origin, rental, rental.profile)
-                    wait_for_comfy(comfy, rental)
-                    live["comfy"] = comfy
-                    startup = time.monotonic() - rental.started
-                    rental.save(readyAt=utc_now(), startupSeconds=round(startup, 2), state="rendering")
-                    job.log("ComfyUI đã sẵn sàng. Đang xử lý ảnh chờ.")
-
-                    def record(batch, info, count):
-                        row = {**info, "at": utc_now(), "batchSize": count, "items": [frame.tag for frame in batch]}
-                        with rental.lock:
-                            rental.row["batches"].append(row)
-                            seconds = info.get("computeSeconds")
-                            render_seconds = rental.row["renderSeconds"] + (
-                                info.get("seconds", 0) if seconds is None else seconds
-                            )
-                            rental.save(lastBatch=row, renderSeconds=round(render_seconds, 2))
-                        if info.get("error"):
-                            job.log(f"Batch {count} ảnh gặp lỗi · {info['error']}")
-                        else:
-                            job.log(f"Batch {count} ảnh · {info['seconds']} giây · {', '.join(row['items'])}")
-
-                    def render(frames, accept):
-                        rental.checkpoint()
-                        rental.save(state="rendering")
-                        maximum = min(rental.limits.batch, rental.profile.max_batch)
-                        for frame, data in comfy.batches(frames, maximum, record):
-                            rental.checkpoint()
-                            accept(frame.tag, data)
-                            rental.save(images=rental.row["images"] + 1)
-
-                    yield rental, render
+                with ssh.gpu_monitor(record_gpu):
+                    yield api, ssh, rental, live
             finally:
                 stop.set()
                 monitor_thread.join(timeout=3)
+
+    @contextmanager
+    def training(self, job, limits, profile):
+        with self._connected(job, limits, requirements=profile) as (_, ssh, rental, _):
+            yield ssh, rental
+
+    @contextmanager
+    def session(self, job, settings, *, training_minutes=None):
+        requirements = None
+        limits = VastLimits.from_settings(settings)
+        if training_minutes is not None:
+            settings_for_training = {**settings, "vastMinutes": training_minutes, "vastOffer": ""}
+            limits = VastLimits.from_settings(settings_for_training, max_minutes=180)
+            requirements = QWEN_FP8_LORA
+        with self._connected(job, limits, requirements=requirements) as (api, ssh, rental, live):
+            job.log(f"Đang khởi tạo ComfyUI · {rental.profile.label}.")
+            ssh.bootstrap(api, rental)
+            with ssh.tunnel() as origin:
+                comfy = Comfy(origin, rental, rental.profile)
+                wait_for_comfy(comfy, rental)
+                live["comfy"] = comfy
+                startup = time.monotonic() - rental.started
+                rental.save(readyAt=utc_now(), startupSeconds=round(startup, 2), state="rendering")
+                job.log("ComfyUI đã sẵn sàng. Đang xử lý ảnh chờ.")
+                staged_loras = set()
+
+                def record(batch, info, count):
+                    row = {**info, "at": utc_now(), "batchSize": count, "items": [frame.tag for frame in batch],
+                           "step": rental.row["step"]}
+                    with rental.lock:
+                        rental.row["batches"].append(row)
+                        seconds = info.get("computeSeconds")
+                        render_seconds = rental.row["renderSeconds"] + (
+                            info.get("seconds", 0) if seconds is None else seconds
+                        )
+                        rental.save(lastBatch=row, renderSeconds=round(render_seconds, 2))
+                    if info.get("error"):
+                        job.log(f"Batch {count} ảnh gặp lỗi · {info['error']}")
+                    else:
+                        job.log(f"Batch {count} ảnh · {info['seconds']} giây · {', '.join(row['items'])}")
+
+                def stage(adapter):
+                    if adapter.sha256 in staged_loras:
+                        return
+                    job.log(f"Chép LoRA từ host Studio · {adapter.label}")
+                    began = time.monotonic()
+                    stage_lora(ssh, comfy, rental, adapter)
+                    staged_loras.add(adapter.sha256)
+                    rental.save(loraUploads=[*rental.row.get("loraUploads", []), {
+                        "id": adapter.id, "label": adapter.label, "sha256": adapter.sha256,
+                        "seconds": round(time.monotonic() - began, 2),
+                    }])
+
+                def render(frames, accept):
+                    rental.checkpoint()
+                    tag = job.data["step"]
+                    steps = list(dict.fromkeys([*rental.row["steps"], tag]))
+                    rental.save(state="rendering", step=tag, steps=steps)
+                    maximum = min(rental.limits.batch, rental.profile.max_batch)
+                    for adapter in (adapter for frame in frames for adapter in frame.loras):
+                        stage(adapter)
+                    for frame, data in comfy.batches(frames, maximum, record):
+                        rental.checkpoint()
+                        accept(frame.tag, data)
+                        rental.save(images=rental.row["images"] + 1)
+
+                def train(perform):
+                    rental.checkpoint()
+                    live.pop("comfy", None)
+                    result = perform(ssh, rental)
+                    rental.checkpoint()
+                    reply = ssh.remote("supervisorctl start comfyui || "
+                                       "supervisorctl status comfyui | grep -qE 'comfyui +RUNNING'")
+                    if reply is None or reply.returncode != 0:
+                        raise VastError("Đã lưu LoRA nhưng chưa mở lại được ComfyUI. Bấm tiếp tục để dựng với file đã lưu.")
+                    wait_for_comfy(comfy, rental)
+                    live["comfy"] = comfy
+                    rental.save(state="rendering", comfyResumedAt=utc_now())
+                    return result
+
+                yield ImageSession(rental, render, train if requirements else None, stage)

@@ -1,0 +1,1 @@
+Write the camera, pose, expression, and lighting fields in English. Translate location descriptions instead of copying Vietnamese labels. For named entities use approved English glossary terms or the Vietnamese name without diacritics, for example Hoa Qua Son. Put any exact inscription separately in in_image_text and keep its accents intact.

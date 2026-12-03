@@ -1,6 +1,7 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
-  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair, vastPricing, vastPriceKey} from "/panels.js";
+  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair, vastPricing, vastPriceKey, projectImageForm,
+  imageCreation, imageApproval, loraLibrary, loraTask} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
@@ -52,6 +53,7 @@ function syncRepairDraft(data) {
 }
 const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", write:"✎", review:"✓",
   "approve-script":"✓", art:"◈", "approve-characters":"♙", "approve-sets":"▧", gemini:"◇",
+  "create-characters":"♙", "create-sets":"▧", "create-shots":"◇",
   voice:"♫", render:"▶", "approve-video":"✓", ai:"✦", manual:"✓"};
 const app = {
   geminiAccount: {state:"unavailable",groups:[]},
@@ -74,14 +76,15 @@ const completedState = state => state==="done" || state==="skipped";
 
 async function request(path, options = {}) {
   const payload = options.body;
+  const formData = payload instanceof FormData;
   const headers = {};
   if (payload !== undefined) {
     headers["X-Studio-Token"] = app.boot.token;
-    headers["Content-Type"] = options.raw ? "application/octet-stream" : "application/json";
+    if (!formData) headers["Content-Type"] = options.raw ? "application/octet-stream" : "application/json";
   }
   const response = await fetch(path, {
     method: payload === undefined ? "GET" : "POST", headers,
-    ...(payload === undefined ? {} : {body: options.raw ? payload : JSON.stringify(payload)}),
+    ...(payload === undefined ? {} : {body: options.raw || formData ? payload : JSON.stringify(payload)}),
   });
   const value = await response.json();
   if (!response.ok) throw Error(value.error || "Yêu cầu chưa hoàn tất.");
@@ -147,6 +150,7 @@ function visibleState(node) {
     if (run.state==="running" || run.state==="done") return run.state;
     if (run.state==="waiting" && node.status!=="done") return "waiting";
   }
+  if (actual?.state==="waiting" && actual.scope===app.scope && actual.step===node.id && node.status!=="done") return "waiting";
   if (run?.state==="error" && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return "error";
   if (["paused","cancelled"].includes(run?.state) && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return run.state;
   return node.skipped?"skipped":node.status;
@@ -252,12 +256,13 @@ function renderActiveJobs() {
   const area=$("#active-jobs-list");
   if (!area) return;
   const labels={flow:"Quy trình",image:"Hình ảnh",chat:"Chat Codex",repair:"Sửa kịch bản",audition:"Nghe thử",
-    voice:"Giọng đọc",research:"Nghiên cứu tạo hình"};
+    voice:"Giọng đọc",research:"Nghiên cứu tạo hình",lora:"LoRA"};
   const rows=app.activeJobs.map(job=>{
     const project=app.boot.projects.find(row=>row.id===job.story);
     const step=app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
     return '<article class="job-list-row"><div><h3>'+h(step+(job.imageId?" · "+job.imageId:""))+
-      '</h3><p class="muted">'+h((project?.title||job.story)+" · Tập "+job.chapter)+'</p></div>'+stopButtons(job)+'</article>';
+      '</h3><p class="muted">'+h((project?.title||job.story)+(job.kind==="lora"?"":" · Tập "+job.chapter))+
+      '</p></div>'+stopButtons(job)+'</article>';
   }).join("");
   const contents=rows||'<p class="muted">Hiện không có công việc nào đang chạy.</p>';
   if (area.innerHTML!==contents) area.innerHTML=contents;
@@ -280,6 +285,7 @@ function nav() {
   $("#new-chapter").disabled=!project;
   $("#project-settings").disabled=!project;
   $("#project-actions").hidden=!project;
+  $("#project-actions [data-action='lora-library']").hidden=!app.boot.loraLibrary;
   $("#project-actions [data-action='project-style']").disabled=live(app.flowJob);
   $("#side-chat").disabled=!app.data||!!app.edit;
   $("#side-chat").classList.toggle("selected",app.page==="flow"&&app.panel==="chat");
@@ -316,7 +322,10 @@ function vastConfig(settings, id, scope) {
 function flowProviderLabel(node) {
   const settings=node.settings||{};
   if (node.action==="read" && settings.provider==="gemini") return "Gemini · Antigravity";
-  if (["approve-characters","approve-sets","gemini"].includes(node.action)) {
+  const provider=app.data?.imageSettings?.settings?.imageProvider||settings.imageProvider;
+  if (imageCreation.includes(node.action)) return provider==="vast"?"Vast.ai · ComfyUI":"ChatGPT · ImageGen";
+  if (imageApproval.includes(node.action)) {
+    if (app.data?.imageSettings?.settings?.imageProvider==="vast") return "ChatGPT · Kiểm định ảnh";
     return settings.imageProvider==="vast"?"Vast.ai · ChatGPT kiểm ảnh":"ChatGPT · ImageGen";
   }
   return ["read","write","review","ai"].includes(node.action)||node.action==="art"&&settings.artMode==="codex"
@@ -378,13 +387,15 @@ function presentFlow() {
     const logging=!editing && app.tab==="log";
     const draft=configured&&!editing?configDrafts.get(configKey()):null;
     const currentData=editing ? {...app.data,flows:{...app.data.flows,[app.scope]:app.edit}} : app.data;
-    const hasSubtasks=["read","write","review","art"].includes(node.action) || node.settings.imageProvider==="vast" ||
+    const hasSubtasks=["read","write","review","art",...imageCreation,...imageApproval].includes(node.action) ||
+      node.settings.imageProvider==="vast" ||
       (node.action==="voice" && node.settings.voiceMode!=="manual");
     const toolsForStep=editing ? '<div class="actions">'+button("↑","move-step","small","-1",index===1)+
       button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",rows.length===1)+'</div>':
       button(hasSubtasks?"▷ Chạy tất cả":"▷ Chạy bước","run-step","small",node.id,runBlocked || view==="blocked");
-    const waitingMessage=flowJob?.scope===app.scope && flowJob.step===node.id &&
-      flowJob.reviewHold?.revision===app.data.reviewRevision?flowJob.message:node.message;
+    const activeMessage=flowJob?.scope===app.scope && flowJob.step===node.id && flowJob.state==="waiting";
+    const waitingMessage=activeMessage && (!flowJob.reviewHold||flowJob.reviewHold.revision===app.data.reviewRevision)
+      ?flowJob.message:node.message;
     const summary=!configured && waitingMessage && ["waiting","blocked"].includes(view) ?
       callout(node.action==="approve-script" && app.data.canApproveManually && view==="blocked" ?
         "Bạn có thể chạy Kiểm định hoặc duyệt thủ công sau khi tự xem." : waitingMessage,view==="blocked"?"info":""):"";
@@ -604,7 +615,7 @@ function activeFeedback(job) {
   const logs=job.logs?.length ? '<div class="step-log">'+job.logs.slice(-5).map(msg=>'<span>'+h(msg)+'</span>').join("")+'</div>':"";
   const progress=job.value;
   const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",repair:"đoạn đã xử lý",
-    art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp"};
+    art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp","lora-training":"bước train LoRA"};
   const unit=units[progress?.type];
   const counted=unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
   return '<div class="media-title">'+statusIcon(state)+
@@ -959,13 +970,17 @@ function providerSuggestion(node) {
     const model=app.geminiModels.find(row=>row.default);
     return {label:model?.name||"Gemini",model:model?.id,reason:"Đọc theo cụm đoạn, lưu kết quả theo mã nguồn."};
   }
-  if (node.settings?.imageProvider==="vast") {
-    const {models,quote}=vastConfig(node.settings,node.id,"2");
-    const offered=quote?.offers?.find(row=>row.model===node.settings.vastModel && row.id===Number(node.settings.vastOffer))||
-      (!node.settings.vastModel?quote?.offers?.[0]:null);
-    const model=models.find(row=>row.id===node.settings.vastModel);
-    return {label:offered?offered.gpu+" · "+offered.label:model?.label||"Qwen BF16 nếu có máy phù hợp",
-      reason:"Dùng cấu hình Vast.ai của bước. ChatGPT kiểm định ảnh trong lượt thuê."};
+  if (imageApproval.includes(node.action) && app.data?.imageSettings?.settings?.imageProvider==="vast") {
+    return {label:"ChatGPT · Kiểm định ảnh",reason:"Đối chiếu storyboard, mẫu và các khung liền kề."};
+  }
+  if ([...imageCreation,...imageApproval].includes(node.action) && node.settings?.imageProvider==="vast") {
+    const project=app.data?.imageSettings?.settings||{};
+    const settings=project.imageProvider?project:{...node.settings,...project};
+    const {models,quote}=vastConfig(settings,"image-project","2");
+    const offered=quote?.offers?.find(row=>row.model===settings.vastModel && row.id===Number(settings.vastOffer));
+    const model=models.find(row=>row.id===settings.vastModel);
+    return {label:offered?offered.gpu+" · "+offered.label:model?.label||"Qwen Edit-2511 FP8 mixed",
+      reason:"Dùng cấu hình máy và giới hạn thuê của dự án."};
   }
   return stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models);
 }
@@ -994,13 +1009,21 @@ function geminiDialog() {
 }
 async function gpuHistory(story=app.story||"") {
   const rows=await request("/api/vast/runs?"+query({story}));
-  const labels={requesting:"Đang gửi yêu cầu",starting:"Đang khởi tạo",provisioning:"Đang cài ComfyUI",rendering:"Đang tạo ảnh",
+  const labels={requesting:"Đang gửi yêu cầu",starting:"Đang khởi tạo",provisioning:"Đang cài môi trường",rendering:"Đang tạo ảnh",
+    "training-setup":"Đang chuẩn bị train LoRA",training:"Đang train LoRA",collecting:"Đang tải LoRA về host",
     reviewing:"ChatGPT kiểm ảnh",destroying:"Đang thu hồi",destroyed:"Đã thu hồi","not-created":"Không tạo máy",
     "cleanup-pending":"Chờ xác nhận hủy"};
   const date=value=>value?new Date(value).toLocaleString("vi-VN"):"—";
   const detail=rows.map(row=>{
+    const training=row.purpose==="lora-training";
+    const combined=row.purpose==="images-and-lora";
+    const trained=(row.trainedLoras||[]).map(item=>'<li>'+h(item.label)+' · '+h(item.images)+' ảnh · '+
+      h(item.steps)+' bước · '+h(durationText(item.seconds||0))+'</li>').join("");
+    const loras=(row.loraUploads||[]).map(item=>
+      '<li>'+h(item.label)+' · '+h(durationText(item.seconds))+'</li>').join("");
     const batches=(row.batches||[]).map(batch=>
-      '<li>'+h(batch.batchSize)+' ảnh · '+h(batch.items.join(", "))+' · '+h(batch.error||durationText(batch.seconds||0))+'</li>').join("");
+      '<li>'+h(batch.batchSize)+' ảnh · '+h(batch.items.join(", "))+' · '+h(batch.error||durationText(batch.seconds||0))+
+      (batch.step?' · '+h(batch.step):"")+'</li>').join("");
     const recorded=key=>{
       const driver=(row.gpuSamples||[]).map(sample=>sample[key]).filter(Number.isFinite);
       return driver.length?driver:(row.samples||[]).map(sample=>sample[key]).filter(Number.isFinite);
@@ -1012,19 +1035,24 @@ async function gpuHistory(story=app.story||"") {
     const gpuPeak=recorded("gpuPct");
     const metrics=[["CPU",average("cpuPct"),"%"],["GPU",average("gpuPct"),"%"],["RAM",average("ramUsedMiB")," MiB"],
       ["VRAM",average("vramUsedMiB")," MiB"]].filter(([,value])=>value!=null).map(([label,value,unit])=>label+" "+value+unit);
-    return '<details class="step-run-info"><summary><strong>'+h(row.gpu)+' · Chương '+h(row.chapter)+'</strong> · '+
+    return '<details class="step-run-info"><summary><strong>'+h(row.gpu)+(training?' · Train LoRA':' · Chương '+h(row.chapter))+
+      (combined?' · Dựng ảnh và LoRA':'')+'</strong> · '+
       h(labels[row.state]||row.state)+' · '+h(date(row.requestedAt))+'</summary>'+
       '<dl class="run-details">'+
       '<div><dt>Dự án</dt><dd>'+h(row.story)+'</dd></div>'+
       '<div><dt>Máy</dt><dd>'+h(row.instanceId||"—")+'</dd></div>'+
-      '<div><dt>Model tạo ảnh</dt><dd>'+h(row.model||"—")+'</dd></div>'+
+      '<div><dt>Model</dt><dd>'+h(row.model||"—")+'</dd></div>'+
       '<div><dt>Giá thuê</dt><dd>'+h(row.hourlyUsd??"—")+' USD/giờ</dd></div>'+
-      '<div><dt>ComfyUI sẵn sàng</dt><dd>'+h(date(row.readyAt))+'</dd></div>'+
+      '<div><dt>'+ (training?'Bắt đầu train':'ComfyUI sẵn sàng')+'</dt><dd>'+h(date(row.readyAt))+'</dd></div>'+
       '<div><dt>Khởi tạo</dt><dd>'+h(row.startupSeconds!=null?durationText(row.startupSeconds):"—")+'</dd></div>'+
+      (training?'<div><dt>Thời gian train</dt><dd>'+h(row.trainingSeconds!=null?durationText(row.trainingSeconds):"—")+'</dd></div>'+
+      '<div><dt>Dữ liệu train</dt><dd>'+h(row.trainImages||"—")+' ảnh · '+h(row.trainSteps||"—")+' bước</dd></div>'+
+      '<div><dt>LoRA đã lưu</dt><dd>'+h(row.trainedLora?.label||"—")+'</dd></div>':
       '<div><dt>Thời gian xử lý ảnh</dt><dd>'+h(durationText(row.renderSeconds||0))+'</dd></div>'+
+      '<div><dt>GPU chờ kết quả kiểm định</dt><dd>'+h(row.reviewIdleSeconds!=null?durationText(row.reviewIdleSeconds):"—")+'</dd></div>'+
       '<div><dt>Đã lưu</dt><dd>'+h(row.images||0)+' ảnh</dd></div>'+
       '<div><dt>Bắt đầu lượt kiểm ảnh</dt><dd>'+h(date(row.reviewStartedAt))+'</dd></div>'+
-      '<div><dt>Kết thúc lượt kiểm ảnh</dt><dd>'+h(date(row.reviewFinishedAt))+'</dd></div>'+
+      '<div><dt>Kết thúc lượt kiểm ảnh</dt><dd>'+h(date(row.reviewFinishedAt))+'</dd></div>')+
       '<div><dt>Gửi yêu cầu hủy</dt><dd>'+h(date(row.destroyStartedAt))+'</dd></div>'+
       '<div><dt>Xác nhận hủy</dt><dd>'+h(date(row.destroyConfirmedAt))+'</dd></div>'+
       '<div><dt>Thu hồi máy</dt><dd>'+h(row.destroySeconds!=null?durationText(row.destroySeconds):"—")+'</dd></div>'+
@@ -1033,6 +1061,8 @@ async function gpuHistory(story=app.story||"") {
       '<div><dt>GPU cao nhất trong các mẫu</dt><dd>'+h(gpuPeak.length?Math.round(Math.max(...gpuPeak))+"%":"—")+'</dd></div></dl>'+
       (row.error?callout(row.error,"error"):"")+(row.cleanupError?callout(row.cleanupError,"error"):"")+
       (row.reviewIssues||[]).map(message=>callout(message,"info")).join("")+
+      (trained?'<strong>LoRA đã train và lưu</strong><ul>'+trained+'</ul>':"")+
+      (loras?'<strong>LoRA chép từ host</strong><ul>'+loras+'</ul>':"")+
       (batches?'<ul>'+batches+'</ul>':"")+'</details>';
   }).join("");
   showDialog("Nhật ký GPU",'<div class="stack"><div class="actions">'+
@@ -1309,6 +1339,27 @@ function keepStepConfig(field) {
 }
 
 async function loadVastOffers() {
+  const projectForm=$('#modal [data-form="project-images"]');
+  if (modal.open && projectForm) {
+    if (!projectForm.reportValidity()) return;
+    const story=projectForm.dataset.story, settings=projectImageValues(projectForm);
+    const key=configKey("image-project","2"), defaults=app.boot.vastDefaults;
+    const range=vastPriceKey(settings,defaults), loading={range,loading:true};
+    app.vastQuotes.set(key,loading);
+    showProjectImages(story,{settings});
+    try {
+      const quotes=await action("vast/offers",vastPricing(settings,defaults));
+      if (app.vastQuotes.get(key)===loading) app.vastQuotes.set(key,{range,...quotes});
+    } catch (error) {
+      if (app.vastQuotes.get(key)===loading) app.vastQuotes.set(key,{range,error:error.message});
+    }
+    const current=$('#modal [data-form="project-images"]');
+    if (modal.open && current?.dataset.story===story) {
+      const latest=projectImageValues(current);
+      if (vastPriceKey(latest,defaults)===range) showProjectImages(story,{settings:latest});
+    }
+    return;
+  }
   const form=$('[data-form="step-config"]');
   if (!form?.reportValidity()) return;
   const key=configKey(), node=applyNode(form,currentNode());
@@ -1327,6 +1378,119 @@ async function loadVastOffers() {
   }
   if (configKey()===key && (app.edit || app.tab==="config") && app.page==="flow") render();
 }
+
+function showProjectImages(story, config) {
+  showDialog("Cấu hình ảnh của dự án",projectImageForm(story,config,vastConfig(config.settings,"image-project","2")));
+}
+
+function projectImageValues(form) {
+  const values=Object.fromEntries(new FormData(form));
+  const [model,offer]=String(values.vastChoice||"").split("|");
+  delete values.vastChoice;
+  if (values.imageProvider==="vast" && model) {
+    values.vastModel=model;
+    if (offer && vastPriceKey(values,app.boot.vastDefaults)===form.dataset.vastRange) values.vastOffer=offer;
+  }
+  return values;
+}
+
+const maskFields=["left","top","right","bottom"];
+function maskRepairDialog(image) {
+  const suggested=image.quality?.issues?.find(issue=>issue.box)?.box||[200,200,800,800];
+  showDialog("Sửa vùng · "+image.id,'<form class="stack" data-form="image-mask" data-image-id="'+h(image.id)+
+    '" data-chapter-key="'+h(chapterKey())+'" data-revision="'+h(image.imageRevision)+'">'+
+    '<div class="mask-preview"><img src="'+h(image.image)+'" alt="'+h(image.title)+'" draggable="false">'+
+    '<span class="mask-preview-box" aria-hidden="true"></span></div>'+
+    '<p class="muted">Kéo để khoanh vùng. Có thể nhập chính xác tọa độ trên thang 0–1000.</p>'+
+    '<div class="field-row">'+["Trái","Trên","Phải","Dưới"].map((label,index)=>field(label,
+      '<input name="'+maskFields[index]+'" type="number" step="1" min="0" max="1000" required value="'+
+      h(suggested[index])+'">')).join("")+'</div>'+
+    field("Chỉ dẫn sửa",'<textarea name="repair" rows="4" maxlength="24000" required>'+h(imageRepairText(app.ui,image))+'</textarea>')+
+    '<div class="actions"><button class="button primary">Chạy sửa vùng</button></div></form>');
+  updateMaskPreview($("#modal [data-form='image-mask']"));
+}
+
+function updateMaskPreview(form) {
+  const [left,top,right,bottom]=maskFields.map(key=>Number(form.elements[key].value)/10);
+  const overlay=form.querySelector(".mask-preview-box");
+  overlay.style.left=left+"%";
+  overlay.style.top=top+"%";
+  overlay.style.width=Math.max(0,right-left)+"%";
+  overlay.style.height=Math.max(0,bottom-top)+"%";
+}
+
+const executionFields={camera:"Góc máy và vật mốc",pose_action:"Tư thế và hành động",expression:"Biểu cảm",
+  lighting_mood:"Ánh sáng",in_image_text:"Chữ xuất hiện trong ảnh"};
+function imageExecutionDialog(image) {
+  const current=image.execEn||{};
+  showDialog("Chỉ dẫn EN · "+image.id,'<form class="stack" data-form="image-exec" data-id="'+h(image.id)+
+    '" data-revision="'+h(image.imageRevision)+'" data-chapter-key="'+h(chapterKey())+'">'+
+    Object.entries(executionFields).map(([key,label])=>field(label,'<textarea name="'+key+'" rows="2" maxlength="1500">'+
+      h(current[key])+'</textarea>')).join("")+
+    field("Loại khung",'<select name="render_tier">'+["A","B","C"].map(key=>option(key,key,current.render_tier||"B")).join("")+
+      '</select>')+'<div class="actions"><button class="button primary">Lưu bản EN</button>'+
+    button("Biên dịch lại từ tiếng Việt","reset-image-exec","small",image.id,(!image.execEn))+'</div></form>');
+}
+
+const languageFields={
+  glossary_vi_en:"Thuật ngữ Việt | cách gọi tiếng Anh",
+  address_matrix_vi:"Người nói → người nghe | cách xưng hô",
+  pronunciation_vi:"Từ trong phụ đề | cách đọc cho TTS",
+};
+function languageDialog(story, language) {
+  showDialog("Thuật ngữ và phát âm",'<form class="stack" data-form="series-language" data-story="'+h(story)+'">'+
+    field("Phong cách dùng cho Qwen bằng tiếng Anh",'<textarea name="canonical_style_en" rows="3" maxlength="2000">'+
+      h(language.canonical_style_en)+'</textarea>')+
+    Object.entries(languageFields).map(([key,label])=>field(label,'<textarea name="'+key+'" rows="4">'+
+      h(Object.entries(language[key]||{}).map(([name,value])=>name+" | "+value).join("\n"))+'</textarea>')).join("")+
+    '<div class="actions"><button class="button primary">Lưu hồ sơ ngôn ngữ</button></div></form>');
+}
+
+async function showLoraLibrary(story, mode="train") {
+  const data=await request("/api/lora?"+query({story}));
+  if (story!==app.story) return;
+  showDialog("Thư viện LoRA",loraLibrary(story,{...data,enableAfterUpload:app.boot.loraAutomation},mode));
+  if (live(data.job)) watchLora(story,mode,data.job,$("#lora-task"));
+}
+
+function watchLora(story, mode, job, area) {
+  window.setTimeout(async ()=>{
+    if (!modal.open || !area.isConnected || story!==app.story) return;
+    try {
+      const current=await request("/api/job?"+query({id:job.id}));
+      if (!area.isConnected || !modal.open) return;
+      if (live(current)) {
+        const status=loraTask(current);
+        if (area.innerHTML!==status) area.innerHTML=status;
+        watchLora(story,mode,job,area);
+      } else {
+        await showLoraLibrary(story,mode);
+        await refreshActiveJobs();
+      }
+    } catch (error) {
+      if (area.isConnected) area.textContent=error.message;
+    }
+  },1800);
+}
+
+let maskDrag=null;
+modal.addEventListener("pointerdown",event=>{
+  const target=event.target.closest(".mask-preview");
+  if (!target || event.button!==0) return;
+  maskDrag={target,x:event.clientX,y:event.clientY};
+  target.setPointerCapture(event.pointerId);
+});
+modal.addEventListener("pointermove",event=>{
+  if (!maskDrag) return;
+  const {target,x,y}=maskDrag, rect=target.getBoundingClientRect(), form=target.closest("form");
+  if (!form || !rect.width || !rect.height) return;
+  const toValue=(pixel,start,size)=>Math.min(1000,Math.max(0,Math.round((pixel-start)*1000/size)));
+  const values=[toValue(Math.min(x,event.clientX),rect.left,rect.width),toValue(Math.min(y,event.clientY),rect.top,rect.height),
+    toValue(Math.max(x,event.clientX),rect.left,rect.width),toValue(Math.max(y,event.clientY),rect.top,rect.height)];
+  maskFields.forEach((key,index)=>form.elements[key].value=values[index]);
+  updateMaskPreview(form);
+});
+modal.addEventListener("lostpointercapture",()=>{maskDrag=null;});
 
 function approvalDialog(id) {
   const errors=reviewIssues(app.data).filter(issue=>issue.severity==="error");
@@ -1474,24 +1638,35 @@ async function click(actionName, choice) {
       const config=app.data.automation;
       const rows=app.data.steps["2"];
       const reading=rows.find(row=>row.action==="read");
-      const gpu=rows.filter(row=>row.settings.imageProvider==="vast").map(row=>{
-        const prices=vastPricing(row.settings,app.boot.vastDefaults);
-        return '<li>'+h(row.title)+' · '+h(providerSuggestion(row).label)+' · '+
-          h(prices.vastMinRate)+'–'+h(prices.vastRate)+' USD/giờ · '+h(prices.vastMinutes)+' phút tối đa</li>';
-      }).join("");
+      const usesVast=rows.some(row=>row.settings.imageProvider==="vast");
+      const imageSettings=app.data.imageSettings;
+      const prices=vastPricing(imageSettings?.settings||{},app.boot.vastDefaults);
+      const supportsLora=app.boot.loraAutomation && !imageSettings?.needsReview &&
+        imageSettings?.settings?.imageProvider==="vast" && imageSettings.settings.vastModel==="qwen-image-edit-2511-fp8" &&
+        rows.some(row=>row.action==="create-shots" && row.settings.imageProvider==="vast");
+      const gpu=usesVast?'<p><strong>Một máy Vast.ai dùng chung</strong> · '+h(prices.vastMinRate)+'–'+
+        h(prices.vastRate)+' USD/giờ · '+h(prices.vastMinutes)+' phút cho lượt chỉ dựng</p>':"";
+      const lora=supportsLora?'<label class="inline-check"><input type="checkbox" name="autoLora" value="1"'+
+        (config.autoLora?' checked':'')+'> Tự tạo và nạp LoRA khi thiếu</label>'+
+        '<div class="stack" data-auto-lora-options'+(config.autoLora?'':' hidden')+'>'+
+        field("Giới hạn thuê chung khi cần train (phút)",'<input name="loraMinutes" type="number" min="20" max="180" step="1" required value="'+
+          h(config.loraMinutes??120)+'"'+(config.autoLora?'':' disabled')+'>')+
+        '<p class="muted">Khi cần train, Studio tự chọn một GPU từ 48 GB trong khoảng giá trên. Mức phút này gồm tạo ảnh mẫu, train và dựng '+
+        'khung. Tải thêm trọng số train khoảng 58 GB có thể tính phí lưu lượng. LoRA đã bật từ trước được dùng lại.</p></div>':"";
       showDialog("Run all with AI",'<form class="stack" data-form="run-ai-flow" data-chapter-key="'+h(chapterKey())+
         '" data-scope="'+h(app.scope)+'">'+
         '<p class="muted">'+(app.scope==="1"?"Flow 1 gọi Flow 2 cho chương đang chọn. ":"")+
-        'Flow dùng cấu hình đã lưu ở từng bước.</p>'+
+        'Flow dùng cấu hình ảnh của dự án và model AI đã lưu ở các bước.</p>'+
         (reading?'<p>Đọc hiểu · '+h(flowProviderLabel(reading))+' · '+h(reading.settings.provider==="gemini"?
           app.geminiModels.find(row=>row.id===reading.settings.geminiModel)?.name||reading.settings.geminiModel||"Đề xuất theo tài khoản":
           reading.settings.model||app.data.defaults.model||"Mặc định theo tài khoản")+'</p>':"")+
-        (gpu?'<ul class="run-config-list">'+gpu+'</ul><p class="muted">ChatGPT kiểm ảnh trước khi thu hồi máy. Ảnh đạt sẽ được tự duyệt.</p>':"")+
+        gpu+
         '<div class="field-row">'+field("Timeout mỗi lượt AI (phút)",
           '<input name="timeoutMinutes" type="number" min="1" max="1440" step="1" required value="'+h(config.timeoutMinutes)+'">')+
         field("Ngưỡng ảnh hưởng (0–10)",
           '<input name="impactLimit" type="number" min="0" max="10" step="1" required value="'+h(config.impactLimit)+'">')+'</div>'+
-        '<p class="muted">Flow đi tiếp khi hết lỗi và mọi góp ý còn lại có điểm thấp hơn ngưỡng.</p>'+
+        '<p class="muted">Kịch bản có tối đa 3 lượt kiểm định. Flow đi tiếp khi hết lỗi và hết góp ý chặn ở ngưỡng đã chọn.</p>'+
+        lora+
         '<div class="actions"><button type="submit" class="button primary">Chạy chương</button></div></form>');
       break;
     }
@@ -1672,6 +1847,28 @@ async function click(actionName, choice) {
     case "new-project": newProject(); break;
     case "new-chapter": newChapter(); break;
     case "project-style": projectStyle(); break;
+    case "project-images":
+      showProjectImages(app.story,await request("/api/vast/settings?"+query({story:app.story})));
+      break;
+    case "lora-library": await showLoraLibrary(app.story); break;
+    case "lora-mode": await showLoraLibrary(app.story,choice); break;
+    case "lora-enable":
+    case "lora-disable": {
+      const story=app.story, mode=$("[data-lora-library]")?.dataset.loraMode;
+      await action("lora/approve",{story,id:choice,enabled:actionName==="lora-enable"});
+      await showLoraLibrary(story,mode);
+      break;
+    }
+    case "cancel-lora-task": {
+      const job=await request("/api/job?"+query({id:choice}));
+      const stopping=await action("job-control",{id:job.id,story:job.story,chapter:job.chapter,mode:"cancel"});
+      const area=$("#lora-task");
+      if (area) area.innerHTML=loraTask(stopping);
+      break;
+    }
+    case "series-language":
+      languageDialog(app.story,await request("/api/series-language?"+query({story:app.story})));
+      break;
     case "trash-project": projectDelete(currentProject()); break;
     case "purge-project": projectDelete(app.trash.find(row=>row.id===choice),true); break;
     case "restore-project": {
@@ -1763,6 +1960,33 @@ async function click(actionName, choice) {
     case "select-image":
       selectImage(app.data.images.find(item=>item.id===choice));
       break;
+    case "edit-image-mask": {
+      const image=app.data.images.find(item=>item.id===choice);
+      if (image?.image) maskRepairDialog(image);
+      break;
+    }
+    case "edit-image-exec": {
+      const image=app.data.images.find(item=>item.id===choice);
+      if (image) imageExecutionDialog(image);
+      break;
+    }
+    case "reset-image-exec": {
+      const image=app.data.images.find(item=>item.id===choice);
+      if (!image) break;
+      await action("image-exec",{id:image.id,revision:image.imageRevision,execution:null});
+      modal.close();
+      await loadView();
+      notice("Chỉ dẫn EN sẽ được đồng bộ ở lượt chạy tiếp theo.");
+      break;
+    }
+    case "shot-layout-remove": {
+      const form=$("#modal [data-form='shot-layout']");
+      if (!form || form.dataset.chapterKey!==chapterKey()) break;
+      await action("shot-layout-remove",{id:form.dataset.id,revision:form.dataset.revision});
+      await loadView();
+      await click("shot-brief",form.dataset.id);
+      break;
+    }
     case "open-scene-group": {
       const node=app.data.steps["2"].find(row=>row.action==="approve-sets");
       if (!node) break;
@@ -1886,8 +2110,90 @@ async function click(actionName, choice) {
 }
 
 async function submit(form, submitter) {
-  const values=Object.fromEntries(new FormData(form));
+  const formData=new FormData(form);
+  const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
+    case "lora-train": {
+      const story=form.dataset.story;
+      if (story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện LoRA.");
+      const photos=formData.getAll("photos").filter(file=>file.size>0);
+      if (photos.length>Number(form.dataset.maxFiles)||photos.some(file=>file.size>Number(form.dataset.maxImage))||
+          photos.reduce((size,file)=>size+file.size,0)>Number(form.dataset.maxUpload)-128*1024) {
+        throw Error("Chọn tối đa 24 ảnh, mỗi ảnh tối đa 12 MiB, tổng dung lượng dưới 64 MiB.");
+      }
+      await request("/api/lora/train?"+query({story}),{body:formData});
+      await showLoraLibrary(story,"train");
+      await refreshActiveJobs();
+      break;
+    }
+    case "lora-file":
+    case "lora-vast": {
+      const story=form.dataset.story;
+      if (story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện LoRA.");
+      const [kind,character=""]=values.asset.split(":");
+      const metadata={story,kind,character,name:values.name,trigger:values.trigger,strength:values.strength};
+      if (form.dataset.form==="lora-file") {
+        const file=values.file;
+        if (!file?.size || file.size>Number(form.dataset.maxBytes)) throw Error("Chọn file LoRA tối đa 2 GiB.");
+        const saved=await request("/api/lora/upload?"+query({...metadata,filename:file.name,enable:values.enable||""}),{body:file,raw:true});
+        await showLoraLibrary(story,"file");
+        notice(saved.activationError?"Đã lưu LoRA. "+saved.activationError:
+          saved.approved?"Đã lưu và bật LoRA trên host Studio.":"Đã lưu LoRA trên host Studio.",Boolean(saved.activationError));
+      } else {
+        await action("lora/collect",{...metadata,instance:Number(values.instance),minutes:Number(values.minutes),path:values.path});
+        await showLoraLibrary(story,"vast");
+        await refreshActiveJobs();
+      }
+      break;
+    }
+    case "project-images":
+      await action("vast/settings",{story:form.dataset.story,settings:projectImageValues(form)});
+      modal.close();
+      app.edit=null;
+      await loadView();
+      notice("Đã lưu cấu hình ảnh của dự án.");
+      break;
+    case "series-language": {
+      const language={canonical_style_en:values.canonical_style_en};
+      for (const field of Object.keys(languageFields)) {
+        language[field]=Object.fromEntries(String(values[field]).split("\n").filter(line=>line.trim()).map(line=>{
+          const sep=line.indexOf("|");
+          if (sep<1) throw Error("Dùng một dấu | để ngăn hai phần trên mỗi dòng.");
+          return [line.slice(0,sep).trim(),line.slice(sep+1).trim()];
+        }));
+      }
+      await action("series-language",{story:form.dataset.story,language});
+      modal.close();
+      await loadView();
+      notice("Đã lưu hồ sơ ngôn ngữ.");
+      break;
+    }
+    case "image-exec":
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại ảnh của chương hiện tại.");
+      await action("image-exec",{id:form.dataset.id,revision:form.dataset.revision,execution:values});
+      modal.close();
+      await loadView();
+      notice("Đã lưu chỉ dẫn thực thi tiếng Anh.");
+      break;
+    case "image-mask": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại ảnh của chương hiện tại.");
+      const region=maskFields.map(key=>Number(values[key]));
+      if (region[0]>=region[2] || region[1]>=region[3]) throw Error("Khoanh vùng có chiều rộng và chiều cao.");
+      const job=await action("image-generate",{id:form.dataset.imageId,revision:form.dataset.revision,repair:values.repair,region});
+      modal.close();
+      applyJob(job);
+      break;
+    }
+    case "shot-layout": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại storyboard của chương hiện tại.");
+      const file=form.elements.file.files[0];
+      if (!file || file.size>48*1024*1024) throw Error("Chọn ảnh phác thảo tối đa 48 MB.");
+      await request("/api/upload?"+query(context({kind:"shot-layout",id:form.dataset.id,revision:form.dataset.revision,name:file.name})),
+        {body:file,raw:true});
+      await loadView();
+      await click("shot-brief",form.dataset.id);
+      break;
+    }
     case "usage-filter": app.usageFilters=values; await loadUsage(); render(); break;
     case "design-profile": {
       if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại hồ sơ.");
@@ -1927,7 +2233,9 @@ async function submit(form, submitter) {
     }
     case "run-ai-flow": {
       if (form.dataset.chapterKey!==chapterKey()||form.dataset.scope!==app.scope) throw Error("Flow đã đổi. Mở lại Run all with AI.");
-      const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit)};
+      const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit),
+        ...(app.boot.loraAutomation?{autoLora:values.autoLora==="1",
+          loraMinutes:Number(values.loraMinutes??app.data.automation.loraMinutes??120)}:{})};
       await startFlow("",{automation});
       if (form.dataset.chapterKey===chapterKey()) app.data.automation=automation;
       modal.close();
@@ -2196,6 +2504,10 @@ document.addEventListener("submit",async event=>{
 });
 document.addEventListener("change",async event=>{
   const field=event.target;
+  if (field.matches('[data-form="run-ai-flow"] [name="autoLora"]')) {
+    field.form.querySelector('[data-auto-lora-options]').hidden=!field.checked;
+    field.form.elements.loraMinutes.disabled=!field.checked;
+  }
   if (field.id==="library-episode") {app.libraryEpisode=field.value;render();}
   if (field.id==="library-mode") {app.libraryMode=field.value;render();}
   if (field.dataset.videoKey) {
@@ -2204,6 +2516,10 @@ document.addEventListener("change",async event=>{
     render();
   }
   if (field.matches(".model-select")) modelChange(field);
+  if (field.matches('[data-form="project-images"] [name="imageProvider"],[data-form="project-images"] [name="vastChoice"]')) {
+    const form=field.form;
+    showProjectImages(form.dataset.story,{settings:projectImageValues(form)});
+  }
   keepStepConfig(field);
   if (field.matches('[data-form="step-config"] [name="provider"],[data-form="step-config"] [name="imageProvider"],'+
       '[data-form="step-config"] [name="vastChoice"]')) {
@@ -2293,6 +2609,7 @@ document.addEventListener("input",event=>{
   }
   if (field.id==="script-json") scriptDraft().json=field.value;
   if (field.dataset.scriptKey) copyScriptField(field);
+  if (field.matches('[data-form="image-mask"] input[type="number"]')) updateMaskPreview(field.form);
   if(event.target.matches('[data-form="audition"] textarea')) app.ui.sample=event.target.value;
 });
 async function start() {

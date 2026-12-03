@@ -63,7 +63,7 @@ Invoke-RestMethod "$truyenStudio/api/job?id=$($truyenJob.id)" |
     Select-Object state,scope,step,message,value
 ```
 
-`timeoutMinutes` nhận số nguyên từ 1 đến 1440, `impactLimit` từ 0 đến 10. Ngưỡng so theo điều kiện **nhỏ hơn**. Ngưỡng 0 yêu cầu mọi nhận xét đã được xử lý. Với ngưỡng 10, góp ý tối đa 9 có thể đi tiếp, lỗi 10 vẫn chặn. Khi chạy mới, cấu hình được lưu cho dự án. Khi tiếp tục đúng job, Studio đọc lại cấu hình đã ghi ở đầu lượt đó.
+`timeoutMinutes` nhận số nguyên từ 1 đến 1440, `impactLimit` từ 0 đến 10. Ngưỡng so theo điều kiện **nhỏ hơn** với nhóm nhận xét có thể chặn. Lỗi nặng luôn chặn. Mục `advisory` trong báo cáo kiểm định mới để tham khảo, kể cả khi chọn ngưỡng 0. Khi chạy mới, cấu hình được lưu cho dự án. Khi tiếp tục đúng job, Studio đọc lại cấu hình đã ghi ở đầu lượt đó.
 
 Với luồng thường, `autoRepair=true` bật vòng sửa ở bước duyệt kịch bản. Dùng `repairMode` là `errors` hoặc `all` cùng đúng `reviewRevision` khi chạy nút sửa hàng loạt ở cổng duyệt. `resumeJob` dùng với lượt phù hợp còn dữ liệu và cùng phiên bản nguồn. `settings.model` và `settings.effort` có thể đi cùng một yêu cầu chạy.
 

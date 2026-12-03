@@ -1,0 +1,15 @@
+{
+  "unet_name": "qwen_image_edit_2511_fp8mixed.safetensors",
+  "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+  "vae_name": "qwen_image_vae.safetensors",
+  "steps": 24,
+  "region_steps": 20,
+  "cfg": 2.5,
+  "landscape": [1664, 928],
+  "negative_prompt": "",
+  "models": {
+    "diffusion_models/qwen_image_edit_2511_fp8mixed.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image-Edit/resolve/f68ace85e60b4a02a323e394253731947657b7d2/split_files/diffusion_models/qwen_image_edit_2511_fp8mixed.safetensors",
+    "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+    "vae/qwen_image_vae.safetensors": "https://huggingface.co/Comfy-Org/Qwen-Image/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors"
+  }
+}

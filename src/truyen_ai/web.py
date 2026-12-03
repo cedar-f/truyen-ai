@@ -9,13 +9,18 @@ import re
 import secrets
 import tempfile
 import webbrowser
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
 from .design_library import save_profile, upload_board
+from .lora_library import CHUNK_BYTES, MAX_BYTES, LoraLibrary
+from .lora_training import MAX_IMAGE_BYTES, MAX_IMAGES, MAX_UPLOAD_BYTES
 from .providers.vast import quote_vast
+from .visual_prompts import language_profile, save_language_profile
 from .studio import Studio
 from .studio_flow import FLOW_ACTIONS, text
 
@@ -31,7 +36,8 @@ STATIC = {
     "/panels.js": "panels.js", "/editors.js": "editors.js", "/usage.js": "usage.js", "/visual_design.js": "visual_design.js",
 }
 IMAGE_TYPES = {".png", ".webp", ".jpg", ".jpeg"}
-UPLOAD_TYPES = {"image": IMAGE_TYPES, "design-board": IMAGE_TYPES, "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
+UPLOAD_TYPES = {"image": IMAGE_TYPES, "design-board": IMAGE_TYPES, "shot-layout": IMAGE_TYPES,
+                "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; media-src 'self' blob:; object-src 'none'; "
@@ -213,6 +219,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             story = query.get("story", "")
             rows = studio.gpu_journal.history()
             self._json([row for row in rows if not story or row["story"] == story][:30])
+        elif route == "/api/vast/settings":
+            self._json(studio.get_image_settings(query.get("story", "")))
+        elif route == "/api/series-language":
+            self._json(language_profile(studio._story(query.get("story", ""))))
+        elif route == "/api/lora":
+            self._json(studio.lora_view(query.get("story", "")))
         elif route == "/api/gemini/account":
             self._json(studio.gemini.account(refresh=bool(query.get("refresh"))))
         elif route == "/api/gemini/models":
@@ -242,6 +254,40 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _post(self, route, query) -> None:
         studio = self.server.studio
+        if route == "/api/lora/train":
+            self.close_connection = True
+            body, images = self._lora_training_form()
+            self._json(studio.start_lora_training(query.get("story", ""), body, images))
+            return
+        if route == "/api/lora/upload":
+            self.close_connection = True
+            size = int(self.headers.get("Content-Length", "-1"))
+            filename = Path(query.get("filename", ""))
+            if not 0 < size <= MAX_BYTES or filename.suffix.lower() != ".safetensors":
+                raise StoryError("Chọn file LoRA .safetensors, tối đa 2 GiB.")
+            library = LoraLibrary(studio.store, query.get("story", ""))
+            binding = library.binding(query, filename.stem)
+
+            def chunks():
+                remaining = size
+                while remaining:
+                    block = self.rfile.read(min(remaining, CHUNK_BYTES))
+                    if not block:
+                        raise StoryError("File LoRA tải lên chưa đầy đủ.")
+                    remaining -= len(block)
+                    yield block
+
+            row = library.import_file(chunks(), binding)
+            if query.get("enable") == "1":
+                try:
+                    with studio.jobs.while_idle(library.story, include_images=True):
+                        library.approve(row["id"], True)
+                except StoryError as exc:
+                    row = {**row, "activationError": str(exc)}
+                else:
+                    row = {**row, "approved": True}
+            self._json(row)
+            return
         if route == "/api/upload":
             kind = query.get("kind")
             suffix = Path(query.get("name", "")).suffix.lower()
@@ -257,6 +303,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     with studio.jobs.while_idle(run.story_id, all_jobs=True):
                         upload_board(run, text(query.get("id", ""), 140, "Mã nhân vật"),
                                      query.get("board", ""), path, int(query.get("revision", 0)))
+                elif kind == "shot-layout":
+                    with studio.jobs.while_idle(run.story_id, include_images=True):
+                        run.save_shot_layout(text(query.get("id", ""), 100, "Mã khung"),
+                                             text(query.get("revision", ""), 64, "Phiên bản"), path)
                 else:
                     studio.upload(run, kind, query.get("id", ""), path, query.get("origin", ""),
                                   revision=query.get("revision", ""))
@@ -270,11 +320,52 @@ class StudioHandler(BaseHTTPRequestHandler):
             value = {"ok": True}
         self._json(value)
 
+    def _lora_training_form(self):
+        if self.headers.get_content_type() != "multipart/form-data":
+            raise StoryError("Mở Thư viện LoRA để gửi bộ ảnh train.")
+        header = ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode("ascii")
+        form = BytesParser(policy=email_policy).parsebytes(header + self._body(MAX_UPLOAD_BYTES))
+        if form.defects or not form.is_multipart():
+            raise StoryError("Chưa đọc được bộ ảnh train gửi từ Studio.")
+        values, images = {}, []
+        for part in form.iter_parts():
+            field = part.get_param("name", header="content-disposition")
+            content = part.get_payload(decode=True)
+            if not isinstance(content, bytes):
+                raise StoryError("Dữ liệu train phải gồm ảnh và các trường trong Studio.")
+            if field == "photos":
+                if not content and not part.get_filename():
+                    continue
+                if not 0 < len(content) <= MAX_IMAGE_BYTES or len(images) == MAX_IMAGES:
+                    raise StoryError(f"Chọn tối đa {MAX_IMAGES} ảnh train, mỗi ảnh tối đa 12 MiB.")
+                images.append(content)
+            elif field in {"character", "steps", "minutes", "autoEnable"} and field not in values and len(content) <= 512:
+                values[field] = content.decode("utf-8")
+            else:
+                raise StoryError("Có trường chưa hợp lệ trong biểu mẫu train LoRA.")
+        values["steps"] = int(values.get("steps", 0))
+        values["minutes"] = int(values.get("minutes", 0))
+        values["autoEnable"] = values.get("autoEnable") == "1"
+        return values, images
+
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
         if route == "/api/vast/offers":
             return quote_vast(body)
+        if route == "/api/vast/settings":
+            return studio.set_image_settings(story, body.get("settings", {}))
+        if route == "/api/series-language":
+            with studio.jobs.while_idle(story, include_images=True):
+                return save_language_profile(studio._story(story), body.get("language", {}))
+        if route == "/api/lora/collect":
+            return studio.start_lora_collection(story, int(body.get("chapter", 0)), body)
+        if route == "/api/lora/approve":
+            if type(body.get("enabled")) is not bool:
+                raise StoryError("Chọn bật hoặc tắt bản LoRA.")
+            with studio.jobs.while_idle(story, include_images=True):
+                LoraLibrary(studio.store, story).approve(text(body.get("id", ""), 40, "Mã LoRA"), body["enabled"])
+            return
         if route == "/api/vast/recover":
             studio.gpu_journal.recover()
             return {"ok": True}
@@ -313,9 +404,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             return studio.start_flow(story, body.get("chapter", 0), body)
         if route in {"/api/video-trash", "/api/video-restore"}:
             return {"count": studio.update_video_trash(story, body.get("videos"), restore=route == "/api/video-restore")}
-        run = self._run(body)
         if route == "/api/job-control":
-            return studio.jobs.control(story, run.number, text(body.get("id", ""), 40, "Lượt chạy"), body.get("mode", ""))
+            return studio.jobs.control(story, int(body.get("chapter", 0)),
+                                       text(body.get("id", ""), 40, "Lượt chạy"), body.get("mode", ""))
+        run = self._run(body)
         if route == "/api/chat":
             return studio.start_chat(run, body)
         if route == "/api/design-research":
@@ -361,7 +453,16 @@ class StudioHandler(BaseHTTPRequestHandler):
         if route == "/api/image-generate":
             return studio.start_image(run, text(body.get("id", ""), 100, "Mã công việc"),
                                       text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"),
-                                      repair=text(body.get("repair", ""), 24000, "Prompt sửa"))
+                                      repair=text(body.get("repair", ""), 24000, "Prompt sửa"), region=body.get("region"))
+        if route == "/api/shot-layout-remove":
+            with studio.jobs.while_idle(run.story_id, include_images=True):
+                run.save_shot_layout(text(body.get("id", ""), 100, "Mã khung"),
+                                     text(body.get("revision", ""), 64, "Phiên bản"), None)
+            return
+        if route == "/api/image-exec":
+            studio.set_image_execution(run, text(body.get("id", ""), 100, "Mã ảnh"),
+                                       text(body.get("revision", ""), 64, "Phiên bản"), body.get("execution"))
+            return
         if route in {"/api/image-audit", "/api/image-upscale"}:
             return studio.start_image_audit(run, text(body.get("id", ""), 100, "Mã công việc"),
                                             text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"),

@@ -11,24 +11,33 @@ from pathlib import Path
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from PIL import Image
 
-from truyen_ai import image_review
+from truyen_ai import image_review, lora_automation, media, script_quality
 from truyen_ai.agents import CodexTimeout
-from truyen_ai.contracts import CONTRACTS
+from truyen_ai.contracts import COMPILE_VISUALS, CONTRACTS
 from truyen_ai.image_review import REFERENCE_REVIEW_SCHEMA, REVIEW_SCHEMA
+from truyen_ai.lora_library import LoraLibrary
 from truyen_ai.media import RATE, ffmpeg, import_audio
-from truyen_ai.providers.gpu_profiles import QWEN
+from truyen_ai.providers.gpu_profiles import QWEN, QWEN_FP8
+from truyen_ai.providers.worker import ImageSession
 from truyen_ai.store import Store, StoryError, digest, json_text, read_json, write_json
 from truyen_ai.studio import Studio
+from truyen_ai.studio_jobs import StudioAgent
 from truyen_ai.studio_repairs import REPAIR_SCHEMA
+from truyen_ai.studio_script_quality import ScriptAuditor
 from truyen_ai.studio_flow import AI_ACTIONS, LEGACY_IMAGE_GATE, default_flow, ordered
 from truyen_ai.studio_state import ChapterState
 from truyen_ai.web_auth import ChatGPTLogin
 from truyen_ai.work_control import WorkStopped
+
+
+def script_finding(rule, field, quote, message, *, source="SCRIPT_LINE"):
+    return {"scene": 1, "field": field, "rule_id": rule, "evidence_source": source,
+            "evidence_quote": quote, "message": message, "fix_hint": "Sửa theo bằng chứng đã nêu."}
 
 
 class SampleCodex:
@@ -58,7 +67,7 @@ class SampleCodex:
                     "kind": "ke", "emotion": "tu-nhien", "pause_ms": 200,
                 }],
             }]}
-        elif schema == CONTRACTS["review"]:
+        elif schema in (CONTRACTS["review"], script_quality.AUDIT):
             result = {"issues": [], "events": [self.review_event], "open_threads": [], "revealed": []}
         elif schema in (REVIEW_SCHEMA, REFERENCE_REVIEW_SCHEMA):
             if not kwargs["images"]:
@@ -66,6 +75,11 @@ class SampleCodex:
             result = {"issues": [], "prompt": ""}
             if schema == REFERENCE_REVIEW_SCHEMA:
                 result["notes"] = []
+        elif schema == image_review.SCORED_REVIEW_SCHEMA:
+            if not kwargs["images"]:
+                raise AssertionError("Visual check must inspect actual images")
+            result = {"issues": [], "notes": [], "prompt": "", "edit_instruction_en": "", "suspect_asset_id": "",
+                      "repair_scope": "NONE"}
         else:
             raise AssertionError("Unknown model request")
         emit(usage={"total": {"totalTokens": 16, "inputTokens": 12, "outputTokens": 4}})
@@ -191,7 +205,8 @@ class StudioTests(unittest.TestCase):
                     Image.new("RGB", (1280, 720), "#113b53" if frame.edit else "#778891").save(raw, "PNG")
                     accept(frame.tag, raw.getvalue())
 
-            yield SimpleNamespace(profile=QWEN, row=row, remaining=lambda: 300, save=lambda **fields: row.update(fields)), render
+            rental = SimpleNamespace(profile=QWEN, row=row, remaining=lambda: 300, save=lambda **fields: row.update(fields))
+            yield ImageSession(rental, render)
             events.append("release")
 
         worker.session = session
@@ -224,6 +239,210 @@ class StudioTests(unittest.TestCase):
         self.assertEqual("error", job["state"])
         self.assertIn("Kết nối ChatGPT", job["message"])
         rent.assert_not_called()
+
+    def test_storyboard_reuses_saved_layout_after_model_change_when_inputs_match(self):
+        saved_options = {"model": "previous-model", "effort": "xhigh"}
+        current_options = {"model": "current-model", "effort": "high"}
+        scripts = self.chapter.path / "studio"
+        write_json(scripts / "runs" / "previous.json", {"defaults": saved_options,
+                    "flows": {"2": {"nodes": [{"action": "art", "settings": {}}]}}})
+        schema = CONTRACTS["scene-art-dual"]
+        result = {"openings": [{"shot": "s001", "variant": "ben", "layout": "Bến vắng", "staging": "Đặt cây phía trái.",
+                               "layout_en": "The tree is on the left."}]}
+        request = "Bố trí bến theo sơ đồ và mốc đã duyệt."
+        key = digest(json_text(["codex", schema, request, saved_options]))[:20]
+        path = scripts / "cache" / f"scene-art-s001-{key}.json"
+        write_json(path, result)
+        job = Mock()
+        agent = StudioAgent(self.project, path.parent, self.provider, current_options, "", job, 10,
+                            layout_cache_options=self.studio._layout_cache_options(self.chapter))
+        check = Mock()
+        self.assertEqual(result, agent.request("scene-art", "s001", schema, request, "Bố trí", check=check))
+        check.assert_called_once_with(result)
+        job.codex_turn.assert_not_called()
+        job.cache_hit.assert_called_once()
+
+        other = StudioAgent(self.project, path.parent, self.provider, current_options, "", job, 10)
+        self.assertEqual(result, other.request("scene-art", "s001", schema, request, "Bố trí"))
+        job.codex_turn.assert_not_called()
+        job.codex_turn.return_value = {"text": json.dumps(result)}
+        other.request("scene-art", "s001", schema, request + " Thêm mốc từ hồ sơ.", "Bố trí")
+        self.assertEqual(current_options, job.codex_turn.call_args.args[2])
+
+    def test_split_vast_branch_renders_reviews_and_repairs_on_one_lease(self):
+        self.background(step="read")
+        self.background(step="write")
+        draft = self.view()
+        script = draft["script"]
+        script["sections"][0]["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "Chàm", "props": ""}]
+        self.studio.update_script(self.chapter, script, draft["scriptRevision"])
+        self.background(step="review")
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        self.configure("voice", settings={"voiceMode": "manual"})
+        self.studio.set_image_settings(self.story, {"imageProvider": "vast", "vastRate": ".60"})
+        self.provider.status = lambda **_: {"state": "connected"}
+        original_turn = self.provider.turn
+        reviewed = []
+        events = []
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == COMPILE_VISUALS:
+                values = json.loads(prompt.split("Vietnamese inputs\n", 1)[1])
+                direction = {"camera": "Eye level", "pose_action": "Hold the same position", "expression": "Thoughtful",
+                             "lighting_mood": "Soft lateral light", "in_image_text": "", "render_tier": "B"}
+                self.assertNotIn("rent", events)
+                return {"text": json.dumps({"items": [{"id": value["id"], "exec_en": direction} for value in values]})}
+            if schema != image_review.SCORED_REVIEW_SCHEMA:
+                return original_turn(prompt, options, schema=schema, **kwargs)
+            tag = next(line for line in prompt.splitlines() if line.startswith("Mã việc ")).split()[2]
+            self.assertNotIn("release", events)
+            issue = {"code": "acting", "message": "Nét mặt chưa đúng", "severity": "warning", "impact": 4,
+                     "box": {"left": 200, "top": 200, "right": 400, "bottom": 400}}
+            issues = [issue] if tag == "s001" and tag not in reviewed else []
+            reviewed.append(tag)
+            return {"text": json.dumps({
+                "notes": [], "issues": issues, "prompt": "Sửa biểu cảm" if issues else "",
+                "edit_instruction_en": "Soften the expression." if issues else "", "suspect_asset_id": "",
+                "repair_scope": "MASK_INPAINT" if issues else "NONE",
+            })}
+
+        @contextmanager
+        def session(job, settings):
+            self.assertEqual(QWEN_FP8.id, settings["vastModel"])
+            events.append("rent")
+            row = {}
+
+            def render(frames, accept):
+                for frame in frames:
+                    events.append(("mask" if frame.region else "render", frame.tag))
+                    if frame.region:
+                        self.assertIn("Soften the expression.", frame.prompt)
+                    else:
+                        self.assertIn("Hold the same position", frame.prompt)
+                    raw = BytesIO()
+                    Image.new("RGB", (1280, 720), "#446644" if frame.region else "#554444").save(raw, "PNG")
+                    accept(frame.tag, raw.getvalue())
+
+            try:
+                rental = SimpleNamespace(profile=QWEN_FP8, row=row, remaining=lambda: 200, save=lambda **data: row.update(data))
+                yield ImageSession(rental, render)
+            finally:
+                events.append("release")
+
+        self.provider.turn = turn
+        self.studio.gpu_worker.session = session
+        result = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+        self.assertEqual("waiting", result["state"], result["message"])
+        self.assertEqual("voice", result["step"], result["message"])
+        self.assertEqual((1, 1), (events.count("rent"), events.count("release")))
+        self.assertIn(("mask", "s001"), events)
+        self.assertEqual(2, reviewed.count("s001"))
+        self.assertTrue(self.image()["repairBefore"])
+        self.assertEqual("Đã duyệt", self.image()["status"])
+        self.assertTrue({"2:create-characters", "2:create-sets", "2:create-shots", "2:gemini"}
+                        <= result["stepRuns"].keys())
+
+    def test_auto_lora_bootstraps_on_the_image_worker_then_uses_imported_weights(self):
+        from test_lora import weights
+
+        self.background(step="read")
+        self.background(step="write")
+        draft = self.view()
+        script = draft["script"]
+        script["sections"][0]["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "Chàm", "props": ""}]
+        self.studio.update_script(self.chapter, script, draft["scriptRevision"])
+        self.background(step="review")
+        self.studio.confirm(self.chapter, "2", "approve-script")
+        self.background(step="art")
+        self.configure("voice", settings={"voiceMode": "manual"})
+        self.studio.set_image_settings(self.story, {"imageProvider": "vast", "vastRate": ".60"})
+        self.provider.status = lambda **_: {"state": "connected"}
+        normal_turn, events = self.provider.turn, []
+        library = LoraLibrary(self.store, self.story)
+
+        def turn(prompt, options, *, schema, **kwargs):
+            if schema == lora_automation.CHECKS:
+                self.assertTrue(kwargs["images"][0].name.startswith("ref-"))
+                tags = [path.stem for path in kwargs["images"][1:]]
+                events.append(("checked", tags))
+                return {"text": json.dumps({"items": [{"id": tag, "usable": tag != "angle-03", "note": "Fixture"}
+                                                     for tag in tags]})}
+            if schema == COMPILE_VISUALS:
+                values = json.loads(prompt.split("Vietnamese inputs\n", 1)[1])
+                direction = {"camera": "Eye level", "pose_action": "Standing on the quay", "expression": "Calm",
+                             "lighting_mood": "Soft light", "in_image_text": "", "render_tier": "B"}
+                return {"text": json.dumps({"items": [{"id": row["id"], "exec_en": direction} for row in values]})}
+            if schema == image_review.SCORED_REVIEW_SCHEMA:
+                return {"text": json.dumps({"notes": [], "issues": [], "prompt": "", "edit_instruction_en": "",
+                                            "suspect_asset_id": "", "repair_scope": "NONE"})}
+            return normal_turn(prompt, options, schema=schema, **kwargs)
+
+        @contextmanager
+        def session(job, settings, *, training_minutes=None):
+            events.append(("rent", training_minutes))
+            row = {}
+            rental = SimpleNamespace(profile=QWEN_FP8, row=row, remaining=lambda: 700,
+                                     save=lambda **data: row.update(data), checkpoint=job.checkpoint)
+
+            def draw(frames, accept):
+                for frame in frames:
+                    if frame.tag.startswith("lora-angle-"):
+                        self.assertEqual(1, len(frame.references))
+                        tone = int(frame.tag[-2:]) * 20
+                        color = (tone, 70, 100)
+                    else:
+                        color = (200, 70, 100)
+                    events.append(("draw", frame.tag, [adapter.id for adapter in frame.loras]))
+                    raw = BytesIO()
+                    Image.new("RGB", (1280, 720), color).save(raw, "PNG")
+                    accept(frame.tag, raw.getvalue())
+
+            def train(perform):
+                return perform(None, rental)
+
+            def stage(adapter):
+                self.assertTrue(adapter.path.is_file())
+                events.append(("stage", adapter.id))
+
+            try:
+                yield ImageSession(rental, draw, train if training_minutes else None, stage)
+            finally:
+                events.append(("release",))
+
+        def train_connected(this_library, binding, folder, archive, job, ssh, rental, *, workdir):
+            self.assertTrue(archive.is_file())
+            self.assertEqual(6, binding["training"]["images"])
+            self.assertTrue(binding["training"]["automatic"])
+            events.append(("train", binding["sampleVersion"]))
+            return this_library.import_file([weights()], binding)
+
+        self.provider.turn = turn
+        self.studio.gpu_worker.session = session
+        with patch.object(lora_automation, "train_connected", side_effect=train_connected) as trainer:
+            first = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True, "autoLora": True, "loraMinutes": 90}))
+            self.assertEqual(("waiting", "voice"), (first["state"], first["step"]), first["message"])
+            trained, = library.view()["items"]
+            self.assertEqual("approved", trained["status"])
+            self.assertEqual(6, len(list((library.folder / "bootstrap").glob("*/angle-*.png"))))
+            self.assertEqual([("rent", 90)], [event for event in events if event[0] == "rent"])
+            self.assertEqual(1, events.count(("release",)))
+            self.assertLess(events.index(("train", 1)), events.index(("stage", trained["id"])))
+            self.assertLess(events.index(("stage", trained["id"])), events.index(("draw", "s001", [trained["id"]])))
+            self.assertIn(("checked", ["angle-07"]), events)
+            self.assertEqual("Đã duyệt", self.image()["status"])
+
+            binding = library.binding({"kind": "character", "character": trained["character"]}, "Imported weights")
+            imported = library.import_file([weights(data=b"\1" * 8)], binding)
+            library.approve(imported["id"], True)
+            plan = self.chapter.plan()
+            self.chapter.job(plan, "s001")["needs_regeneration"] = True
+            write_json(self.chapter.path / "image-jobs.json", plan)
+            events.clear()
+            again = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+            self.assertEqual(("waiting", "voice"), (again["state"], again["step"]), again["message"])
+            self.assertEqual([("rent", None), ("draw", "s001", [imported["id"]]), ("release",)], events)
+        trainer.assert_called_once()
 
     def finalize_artifacts(self):
         self.studio.confirm(self.chapter, "2", "approve-script")
@@ -1000,35 +1219,38 @@ class StudioTests(unittest.TestCase):
 
         self.provider.status = status
         original = self.provider.turn
-        repair_turns, deadlines, image_requests = [], [], []
+        repair_turns, deadlines, image_requests, check_rounds = [], [], [], []
         sample_note = "Dải vải nằm khác phía vòng vàng ở góc nghiêng."
 
         def turn(prompt, options, *, schema, **kwargs):
             deadlines.append(kwargs["timeout"])
-            if schema == REPAIR_SCHEMA:
-                body = json.loads(prompt.split("\n\n", 1)[1])
-                repair_turns.append([item["impact"] for item in body["issues"]])
-                shot = body["scenes"][0]
-                line = shot["lines"][0]
-                if line["text"] == "Tôi đợi ở đây.":
-                    line["text"] = "Tôi đợi ở bến."
-                else:
-                    line["pause_ms"] += 25
-                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Sửa theo báo cáo.", "revised": shot,
-                                                       "locations": []}]})}
+            if schema == script_quality.PATCH:
+                body = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])
+                issues = body["issues_to_fix"]
+                repair_turns.append([item["impact"] for item in issues])
+                issue = issues[0]
+                key = issue["field"].rsplit(".", 1)[-1]
+                line = body["scenes"][0]["lines"][0]
+                return {"text": json.dumps({"patches": [{"issue_id": issue["id"], "decision": "Giữ đúng lời kể.",
+                    "edits": [{"field": issue["field"], "before": line[key],
+                               "after": "Tôi đợi ở bến." if key == "text" else 275}]}]})}
+            if schema == script_quality.VERIFY:
+                body = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])
+                check_rounds.append("HARD_ERROR_ONLY" if "Mode HARD_ERROR_ONLY" in prompt else "VERIFY_ONLY")
+                return {"text": json.dumps({"resolved": body["patched_issue_ids"], "issues": [
+                    script_finding("TTS_UNREADABLE_OR_TOO_LONG", "location", "Bến", "Một góp ý mới ngoài chỗ đã vá."),
+                ]})}
             result = original(prompt, options, schema=schema, **kwargs)
             value = json.loads(result["text"])
             if schema == CONTRACTS["write"]:
                 value["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "", "props": ""}]
-            if schema == CONTRACTS["review"]:
-                line = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])["scenes"][0]["lines"][0]
-                value["issues"] = [{"scene": 1, "severity": "warning", "impact": 3, "message": "Nhịp kể hơi chậm."}]
-                if line["text"] == "Tôi đợi ở đây.":
-                    value["issues"].append({"scene": 1, "severity": "error", "impact": 1, "message": "Cần nêu nơi đợi."})
-                if line["pause_ms"] < 275:
-                    value["issues"].append({"scene": 1, "severity": "warning", "impact": 4,
-                                            "message": f"Chuyển cảnh chưa rõ ở nhịp {line['pause_ms']} ms."})
-            if schema == REFERENCE_REVIEW_SCHEMA:
+            if schema == script_quality.AUDIT:
+                value["issues"] = [
+                    script_finding("SOURCE_FACT_MISMATCH", "lines.1.text", "bến sông", "Cần nêu nơi đợi.", source="RAW_SOURCE"),
+                    script_finding("MISSING_BEAT_OR_EMOTION_TAG", "lines.1.pause_ms", "Tôi đợi ở đây.", "Chuyển cảnh gấp."),
+                    script_finding("STYLE_PREFERENCE", "lines.1.text", "Tôi đợi ở đây.", "Có thể trau chuốt lời kể."),
+                ]
+            if schema == image_review.SCORED_REVIEW_SCHEMA and "Mã việc ref-" in prompt:
                 value["notes"] = [sample_note]
             result["text"] = json.dumps(value)
             return result
@@ -1059,7 +1281,8 @@ class StudioTests(unittest.TestCase):
             }))
         self.assertEqual("done", job["state"], job["message"])
         self.assertEqual([False, True], status_checks[:2])
-        self.assertEqual([[10, 4], [4], [4], [4]], repair_turns)
+        self.assertEqual([[10, 4], [4]], repair_turns)
+        self.assertEqual(["VERIFY_ONLY", "HARD_ERROR_ONLY"], check_rounds)
         self.assertEqual({62 * 60}, set(deadlines))
         self.assertEqual(3, len(image_requests))
         view = self.view()
@@ -1088,9 +1311,10 @@ class StudioTests(unittest.TestCase):
 
         def turn(prompt, options, *, schema, **kwargs):
             result = original(prompt, options, schema=schema, **kwargs)
-            if schema == CONTRACTS["review"]:
+            if schema == script_quality.AUDIT:
                 value = json.loads(result["text"])
-                value["issues"] = [{**old["sections"][0]["issues"][0], "impact": 4}]
+                value["issues"] = [script_finding("MISSING_BEAT_OR_EMOTION_TAG", "lines.1.pause_ms",
+                                                 "Tôi đợi ở đây.", "Cân nhắc nhịp đọc.")]
                 result["text"] = json.dumps(value)
             return result
 
@@ -1107,25 +1331,147 @@ class StudioTests(unittest.TestCase):
         attempts = []
 
         def turn(prompt, options, *, schema, **kwargs):
-            if schema == REPAIR_SCHEMA:
-                body = json.loads(prompt.split("\n\n", 1)[1])
-                shot = body["scenes"][0]
-                attempts.append(shot["lines"][0]["text"])
-                shot["lines"][0]["text"] = f"Lời kể mới {len(attempts)}."
-                return {"text": json.dumps({"fixes": [{"scene": 1, "reason": "Thử đổi câu.", "revised": shot,
-                                                       "locations": []}]})}
+            if schema == script_quality.PATCH:
+                body = json.loads(prompt.split("\n\nDữ liệu\n", 1)[1])
+                issue = body["issues_to_fix"][0]
+                attempts.append(body["scenes"][0]["lines"][0]["pause_ms"])
+                return {"text": json.dumps({"patches": [{"issue_id": issue["id"], "decision": "Thử nhịp dài hơn.",
+                    "edits": [{"field": issue["field"], "before": 200, "after": 350}]}]})}
+            if schema == script_quality.VERIFY:
+                return {"text": json.dumps({"resolved": [], "issues": [
+                    script_finding("MISSING_BEAT_OR_EMOTION_TAG", "lines.1.pause_ms", "Tôi đợi ở đây.", "Nhịp nối vẫn thiếu."),
+                ]})}
             result = original(prompt, options, schema=schema, **kwargs)
-            if schema == CONTRACTS["review"]:
+            if schema == script_quality.AUDIT:
                 value = json.loads(result["text"])
-                value["issues"] = [{"scene": 1, "severity": "warning", "impact": 4, "message": "Chuyển cảnh còn mơ hồ."}]
+                value["issues"] = [script_finding("MISSING_BEAT_OR_EMOTION_TAG", "lines.1.pause_ms",
+                                                 "Tôi đợi ở đây.", "Chuyển cảnh còn mơ hồ.")]
                 result["text"] = json.dumps(value)
             return result
 
         self.provider.turn = turn
         job = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
         self.assertEqual(("waiting", "approve-script"), (job["state"], job["step"]), job["message"])
-        self.assertEqual(2, len(attempts))
+        self.assertEqual([200], attempts)
         self.assertFalse(self.view()["approved"])
+        self.assertEqual(200, self.chapter.script()["sections"][0]["scenes"][0]["lines"][0]["pause_ms"])
+        self.assertTrue(self.view()["review"]["qa"]["rounds"][-1]["rejected"])
+        again = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+        self.assertEqual("waiting", again["state"], again["message"])
+        self.assertEqual([200], attempts)
+
+    def test_structured_script_qa_preserves_hard_flags_and_rejects_reverts(self):
+        self.background()
+        part = self.chapter.script()["sections"][0]
+        line = part["scenes"][0]["lines"][0]
+        payload = {**part, "source": "Mây ngồi bên bến sông.", "reading_notes": {}, "address_matrix_vi": {},
+                   "continuity": []}
+        flags = script_quality.findings([
+            script_finding("SOURCE_FACT_MISMATCH", "lines.1.text", "cây cầu", "Có thể sai dữ kiện.", source="RAW_SOURCE"),
+            script_finding("STYLE_PREFERENCE", "lines.1.text", line["text"], "Đổi từ đồng nghĩa."),
+            script_finding("MISSING_BEAT_OR_EMOTION_TAG", "lines.1.pause_ms", line["text"], "Thiếu nhịp."),
+        ], payload)
+        hard, style, pause = flags
+        self.assertTrue(hard["manual_reason"])
+        self.assertEqual((1, 2, 14), script_quality.score(flags, 0))
+        response = {"resolved": [hard["id"], pause["id"]], "issues": []}
+        self.assertEqual([hard, style], script_quality.verification(flags, response, payload, {pause["id"]}, hard_only=True))
+        history = [{"unit": [part["segment_id"], 1, "lines.1"], "round": 2,
+                    "changes": {"lines.1.pause_ms": [350, 200]}}]
+        patch_value = {"patches": [{"issue_id": pause["id"], "edits": [{"field": "lines.1.pause_ms", "before": 200,
+                       "after": 350}], "decision": "Đổi nhịp."}]}
+        candidate, saved, rejected = script_quality.apply_patches(self.chapter, part, flags, patch_value, history)
+        self.assertEqual(part, candidate)
+        self.assertFalse(saved)
+        self.assertIn("lặp lại giá trị", rejected[0])
+
+    def test_script_verification_only_rechecks_changed_sections_and_keeps_other_findings(self):
+        self.background()
+        auditor = ScriptAuditor(self.chapter, Mock())
+        script = self.chapter.script()
+        scene = script["sections"][0]["scenes"][0]
+        script["sections"] = [{"segment_id": f"d{i:03d}", "scenes": [scene, scene, scene]} for i in range(1, 6)]
+        parts = [{"segment_id": part["segment_id"], "issues": []} for part in script["sections"]]
+        blocker = {"id": "d001:1:lines.1.speaker:WRONG_SPEAKER_OR_TARGET", "severity": "error"}
+        parts[0]["issues"] = [blocker]
+        patched = {"id": "d003:2:lines.1.pause_ms:MISSING_BEAT_OR_EMOTION_TAG", "severity": "warning",
+                   "scene": 2, "field": "lines.1.pause_ms"}
+        parts[2]["issues"] = [patched]
+        auditor.payload = Mock(return_value={"source": "Extrait", "reading_notes": {}, "address_matrix_vi": {},
+                                             "continuity": [], "scenes": [scene, scene, scene], "segment_id": "d003"})
+        auditor.call = Mock(return_value={"issues": [], "resolved": [patched["id"], blocker["id"]]})
+        previous = {"sections": parts, "qa": {"round": 1, "ledger": []}}
+        result, _ = auditor.verify(script, previous, {2: {2}}, [{"unit": ["d003", 2, "lines.1"], "issue_id": patched["id"]}])
+        auditor.payload.assert_called_once_with(script, 2)
+        self.assertEqual([], result["sections"][2]["issues"])
+        self.assertEqual([blocker], result["sections"][0]["issues"])
+
+    def test_image_repair_preserves_best_sample_background_and_frame(self):
+        self.background()
+        draft = self.view()
+        script = draft["script"]
+        script["sections"][0]["scenes"][0]["cast"] = [{"name": "Mây", "outfit": "Chàm", "props": ""}]
+        self.studio.update_script(self.chapter, script, draft["scriptRevision"])
+        self.studio.approve_script_manually(self.chapter, self.view()["scriptRevision"])
+        self.background(step="art")
+        base, candidate = self.data / "good.png", self.data / "worse.png"
+        Image.new("RGB", (1280, 720), "navy").save(base)
+        Image.new("RGB", (1280, 720), "orange").save(candidate)
+        runner = Mock()
+
+        def report(severity, impact, code):
+            runner.codex_turn.return_value = {"text": json.dumps({
+                "issues": [{"severity": severity, "impact": impact, "code": code, "message": "Cần kiểm tra.", "box": None}],
+                "notes": [], "prompt": "Kiểm tra chi tiết.", "edit_instruction_en": "Correct the visible detail.",
+                "suspect_asset_id": "", "repair_scope": "FULL_REGEN",
+            })}
+
+        for kind in ("reference", "background", "shot"):
+            with self.subTest(kind=kind):
+                tag = next(row["id"] for row in self.view()["images"] if row["kind"] == kind)
+                original = self.chapter.import_image(tag, base, "fixture")
+                plan = self.chapter.plan()
+                item = self.chapter.job(plan, tag)
+                report("warning", 5, "clarity")
+                image_review.inspect(self.chapter, plan, item, self.provider, runner, {}, 10, (1280, 720), scored=True)
+                quality = image_review.summary(self.chapter, plan, item, (1280, 720))
+                rejected = self.chapter.import_image(tag, candidate, "fixture", repair=image_review.guarded_repair(
+                    self.chapter, item, quality))
+                plan = self.chapter.plan()
+                item = self.chapter.job(plan, tag)
+                report("error", 10, "identity")
+                image_review.inspect(self.chapter, plan, item, self.provider, runner, {}, 10, (1280, 720), scored=True)
+                self.assertEqual(original, runner.codex_turn.call_args.kwargs["images"][-1])
+                worse = image_review.summary(self.chapter, plan, item, (1280, 720))
+                changed, hold = image_review.finish_repair(self.chapter, item, worse, runner)
+                self.assertTrue(changed)
+                self.assertIn("giữ bản tốt hơn", hold)
+                fresh = self.image(tag)
+                self.assertEqual(self.store.relative(original), fresh["file"])
+                self.assertTrue(fresh["repairRejected"].endswith(rejected.name))
+                self.assertEqual([5], [issue["impact"] for issue in fresh["quality"]["issues"]])
+                self.chapter.approve_image(tag)
+
+    def test_auto_video_validation_reuses_failure_and_checks_a_rebuilt_file(self):
+        self.background()
+        self.finalize_artifacts()
+        self.assertEqual("approve-video", self.background()["step"])
+        candidate_path = self.chapter.path / "studio" / "candidate.json"
+        candidate = read_json(candidate_path)
+        video = self.store.asset(candidate["video"])
+        old = video.stat().st_mtime_ns
+        with patch.object(media, "ffmpeg", side_effect=media.FFmpegExitError("Hỏng luồng hình.")) as decoder:
+            for _ in range(2):
+                failed = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+                self.assertEqual(("waiting", "approve-video"), (failed["state"], failed["step"]), failed["message"])
+                self.assertIn("Hỏng luồng hình", failed["message"])
+            decoder.assert_called_once()
+        self.assertFalse((self.chapter.path / "published.json").exists())
+        self.assertEqual("done", self.background(step="render")["state"])
+        self.assertNotEqual(old, video.stat().st_mtime_ns)
+        finished = self.wait_job(self.studio.start_flow(self.story, 1, {"autoAll": True}))
+        self.assertEqual("done", finished["state"], finished["message"])
+        self.assertTrue((self.chapter.path / "published.json").is_file())
 
     def test_cancelled_batch_resumes_rechecking_the_already_saved_script(self):
         self.background()

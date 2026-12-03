@@ -61,7 +61,9 @@ Dùng **Tiếp tục Flow 1** hoặc **Tiếp tục Flow 2** sau khi xử lý c�
 2. Nhập **Timeout mỗi lượt AI** tính theo phút và **Ngưỡng ảnh hưởng** từ 0 đến 10. Dự án mới mặc định 60 phút và ngưỡng 4. Với ngưỡng 4, góp ý 3 điểm cho phép đi tiếp, góp ý đúng 4 điểm còn phải sửa.
 3. Bấm **Chạy chương**. Studio lưu hai số theo dự án và giữ cấu hình cho lượt chạy. Xem **Nhật ký** của bước để đối chiếu vòng kiểm định, bản sửa và lý do đi tiếp hoặc dừng.
 
-Chế độ này tự áp dụng bản sửa cho nhận xét ở ngưỡng trở lên và kiểm định lại. Khi hết lỗi và chỉ còn góp ý dưới ngưỡng, Studio tự tạo ảnh qua nhà cung cấp đã chọn, dùng Codex kiểm tra và duyệt ảnh đủ điều kiện, rồi chạy giọng và dựng video. Studio kiểm tra kỹ thuật MP4 rồi lưu bản bàn giao của chương. Ảnh còn vấn đề sau lần sửa, lượt giọng cần nhập tay và bước xác nhận thủ công sẽ được đánh dấu để xử lý. Tiếp tục từ các kết quả đã lưu khi đầu vào sẵn sàng.
+Chế độ này dùng tối đa **3 lượt kiểm định kịch bản và 2 lượt vá**. Lượt đầu so với văn bản nguồn, dữ kiện đã đọc và hồ sơ bộ. Các lượt sau xác minh phần đã sửa và đoạn liền kề khi bản vá chạm đầu hoặc cuối đoạn. Một bản vá chỉ được lưu nếu giảm số lỗi nặng, số mục chặn hoặc tổng điểm chặn theo thứ tự đó. Lỗi nặng thiếu trích dẫn đáng tin cậy vẫn chặn duyệt để bạn xem. Góp ý thuần văn phong chỉ để tham khảo. Mở **Bản vá đã loại khi xác minh** tại bước Duyệt kịch bản để xem giá trị trước và sau.
+
+Khi kịch bản đạt, Studio chuyển sang hình, giọng và dựng video. Với mẫu nhân vật, bối cảnh và khung truyện, tối đa hai lượt sửa dùng ảnh tốt nhất đã kiểm định. Bản lặp hoặc không cải thiện trả về ảnh trước để bạn so sánh. Khi cùng ảnh còn vướng, Studio hiển thị cổng cần xem ngay cả khi bạn chạy tiếp. Bản MP4 phải qua kiểm tra kỹ thuật trước khi bàn giao. Nếu bị đánh dấu lỗi, mở bước **Dựng video** và chạy lại bước đó để tạo lại tệp. [Chi tiết kiểm định](v3.md#kiểm-định-và-giữ-bản-tốt-hơn).
 
 ### Đặt model và ngân sách theo bước
 

@@ -22,6 +22,10 @@ Tùy chọn `-VieNeu` thêm giọng Ngọc Huyền và Quỳnh Anh chạy trên 
 
 Mở `http://127.0.0.1:8767/` theo lệnh trên để dùng v3 song song với v2. Studio hiển thị hai flow, cho phép chạy toàn luồng hoặc từng bước, chỉnh kịch bản, prompt và xem các phiên bản MP4. Dùng nút **ChatGPT** để kết nối Codex và nút **Gemini** để kết nối Antigravity. Mỗi bước có cấu hình riêng. **Nhật ký GPU** theo dõi máy thuê, batch và tài nguyên.
 
+Mở **Cấu hình ảnh** ở dự án, chọn Vast.ai và lưu để dùng các bước Tạo và Duyệt riêng với một máy GPU dùng chung. Ở cùng menu, **Thuật ngữ và phát âm** lưu khối phong cách EN, từ điển Việt–Anh, xưng hô và cách đọc. Storyboard vẫn chỉnh bằng tiếng Việt. Studio đồng bộ phần EN đã đổi trước khi thuê máy. [Vận hành nhánh ảnh v3](docs/v3.md#thuê-và-dùng-gpu).
+
+Bật **Tự tạo và nạp LoRA khi thiếu** trong **Run all with AI** để Studio tạo LoRA cần dùng và dựng tiếp trên cùng máy Vast.ai. Mở **Dự án → Thư viện LoRA** để nhập file đã có hoặc train riêng. [Cách chạy LoRA tự động](docs/v3.md#tự-tạo-và-nạp-lora-trong-run-all-with-ai).
+
 Trong **Flow 2 → Run all with AI**, Studio tự sửa và kiểm định lại kịch bản, kiểm tra hình, dựng và bàn giao khi đủ đầu vào. Hộp chạy lưu timeout và ngưỡng ảnh hưởng theo dự án. Mặc định là 60 phút mỗi lượt, lỗi 10/10 và mọi góp ý còn lại phải dưới 4/10. Bố cục xuất mặc định ghép các khung cùng cảnh thành trang và hiện tắt bong bóng thoại. [Hướng dẫn Web Studio](docs/web-studio.md#chạy-và-duyệt).
 
 ## Chạy bằng PowerShell

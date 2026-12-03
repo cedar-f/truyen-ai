@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import comic
 from .contracts import EMOTIONS, NARRATIVE_MODES
+from .narration import caption_blocks, voice_text
 from .store import StoryError, digest, json_text, read_json, write_json
 from .voices import (
     DEFAULT_VOICE, LOCAL_ORIGINS, VBEE_ORIGIN, VBEE_VOICE, VIENEU_VOICES, chosen_voice, local_speech, settings,
@@ -28,6 +29,14 @@ WIDTH, HEIGHT = 1280, 720
 VIDEO_SIZES = {"720p": (WIDTH, HEIGHT), "1080p": (1920, 1080)}
 SCENE_GAP = RATE // 3
 MODE_COLORS = {"hien-tai": "#9AC5D2", "hoi-tuong": "#F4CC8E", "suy-nghi": "#CCD9B1"}
+
+
+class FFmpegExitError(StoryError):
+    """FFmpeg ran and returned a failure for the supplied input."""
+
+
+class VideoReviewError(StoryError):
+    """The current render failed the publication check."""
 
 
 def ffmpeg_executable() -> str:
@@ -60,7 +69,53 @@ def ffmpeg(*arguments, cwd=None, cancel=None) -> None:
         raise StoryError(f"FFmpeg gặp lỗi: {exc}") from exc
     check_cancelled(cancel)
     if proc.returncode:
-        raise StoryError("FFmpeg gặp lỗi:\n" + stderr.decode("utf-8", errors="replace")[-2000:])
+        raise FFmpegExitError("FFmpeg gặp lỗi:\n" + stderr.decode("utf-8", errors="replace")[-2000:])
+
+
+def video_review_key(run, candidate):
+    stamps = []
+    for field in ("video", "subtitles"):
+        try:
+            stat = run.store.asset(candidate[field]).stat()
+        except FileNotFoundError:
+            stamps.append(None)
+        else:
+            stamps.append((stat.st_size, stat.st_mtime_ns))
+    return digest(json_text([candidate, stamps]))
+
+
+def video_review_result(run, candidate):
+    path = run.path / "studio" / "video-check.json"
+    result = read_json(path) if path.is_file() else {}
+    return result if result.get("key") == video_review_key(run, candidate) else {}
+
+
+def verify_video(run, candidate, job):
+    key = video_review_key(run, candidate)
+    previous = video_review_result(run, candidate)
+    if previous:
+        if previous["error"]:
+            raise VideoReviewError(previous["error"])
+        job.log("Dùng kết quả kiểm tra kỹ thuật của bản video này.")
+        return key
+    job.log("Kiểm tra hình, tiếng và phụ đề của MP4 trước khi bàn giao.")
+    error = ""
+    subtitles = run.store.asset(candidate["subtitles"])
+    if not subtitles.is_file() or not subtitles.stat().st_size:
+        error = "Tệp SRT của bản dựng bị thiếu hoặc rỗng. Chạy lại bước Dựng video."
+    else:
+        try:
+            ffmpeg("-xerror", "-i", run.store.asset(candidate["video"]), "-map", "0:v:0", "-map", "0:a:0",
+                   "-map", "0:s:0", "-c:s", "copy", "-f", "null", "-", cancel=job.cancel)
+        except FFmpegExitError as exc:
+            error = f"Bản dựng chưa qua kiểm tra kỹ thuật. Chạy lại bước Dựng video. {exc}"
+    job.checkpoint()
+    if video_review_key(run, candidate) != key:
+        raise VideoReviewError("Tệp video hoặc phụ đề vừa thay đổi. Mở bản dựng hiện tại để kiểm tra.")
+    write_json(run.path / "studio" / "video-check.json", {"key": key, "error": error})
+    if error:
+        raise VideoReviewError(error)
+    return key
 
 
 def load_audio(run: ChapterRun) -> dict:
@@ -84,6 +139,8 @@ def match_audio(run: ChapterRun, audio: dict, line: dict) -> Path | None:
     if record and record["text_hash"] == digest(line["text"]) and record.get("speaker", line["speaker"]) == line["speaker"]:
         if (record["origin"].startswith(LOCAL_ORIGINS)
                 and record.get("emotion", "tu-nhien") != line.get("emotion", "tu-nhien")):
+            return None
+        if record.get("spoken_hash") and record["spoken_hash"] != digest(voice_text(run, line)):
             return None
         path = run.store.asset(record["file"])
         if path.is_file():
@@ -133,6 +190,8 @@ def _record_audio(run, line, target, origin, audio):
                          "file": run.store.relative(target), "origin": origin}
     if origin.startswith(LOCAL_ORIGINS):
         audio[line["id"]]["emotion"] = line.get("emotion", "tu-nhien")
+    if origin.startswith(LOCAL_ORIGINS) or origin == VBEE_ORIGIN:
+        audio[line["id"]]["spoken_hash"] = digest(voice_text(run, line))
     write_json(run.path / "audio.json", audio)
 
 
@@ -154,7 +213,7 @@ def _vbee_job(run: ChapterRun, lines: list[dict]) -> dict:
     return {
         "version": 1, "story": run.story_id, "chapter": run.number, "voice": VBEE_VOICE,
         "lines": [
-            {"id": line["id"], "speaker": line["speaker"], "text_hash": digest(line["text"]),
+            {"id": line["id"], "speaker": line["speaker"], "text_hash": digest(voice_text(run, line)),
              "text_file": f"{line['id']}.txt", "audio_name": f"{line['id']}.mp3"}
             for line in lines
         ],
@@ -168,7 +227,7 @@ def export_vbee(run: ChapterRun) -> Path:
         folder = run.path / "vbee" / digest(json_text(job))[:12]
         folder.mkdir(parents=True, exist_ok=True)
         for line in lines:
-            (folder / f"{line['id']}.txt").write_text(line["text"] + "\n", encoding="utf-8")
+            (folder / f"{line['id']}.txt").write_text(voice_text(run, line) + "\n", encoding="utf-8")
         write_json(folder / "job.json", job)
         return folder
 
@@ -243,13 +302,15 @@ def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=
             if progress:
                 progress("voice", line["id"], index, len(pending))
             log(f"Đang đọc · {line['id']} · {line['speaker']} · {voice_id}")
-            speech.speak(voice_id, line["text"], emotion, raw, explicit_model)
+            spoken = voice_text(run, line)
+            speech.speak(voice_id, spoken, emotion, raw, explicit_model)
             check_cancelled(cancel)
             tempo = 1 / EMOTIONS[emotion][1] if origin.startswith("vieneu:") else 1.0
             target = _prepare_audio(run, line, raw, tempo, cancel=cancel)
             with run.store.lock(run.story_id, timeout=3):
                 check_cancelled(cancel)
                 if (run.approved()["script_hash"] != approved_hash
+                        or voice_text(run, line) != spoken
                         or explicit_model is None and chosen_voice(settings(run.store, run.story_id), line["speaker"]) != voice_id):
                     raise StoryError("Kịch bản hoặc giọng đọc đã đổi. Chạy lại các lượt chưa có.")
                 audio = load_audio(run)
@@ -313,7 +374,7 @@ def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: s
 
 def render(
     run: ChapterRun, log=print, *, hide_thought_labels: bool = False, hide_scene_labels: bool = False,
-    publish: bool = True, resolution: str = "720p", layout: str = "comic", cancel=None, progress=None,
+    publish: bool = True, resolution: str = "720p", layout: str = "comic", cancel=None, progress=None, force=False,
 ) -> dict:
     width, height = VIDEO_SIZES[resolution]
     with run.store.lock(run.story_id):
@@ -340,7 +401,7 @@ def render(
         target = renders / output_id
         video, subtitles = target / "chuong.mp4", target / "chuong.srt"
 
-        if not (video.is_file() and subtitles.is_file()):
+        if force or not (video.is_file() and subtitles.is_file()):
             with tempfile.TemporaryDirectory(dir=renders, prefix="render-") as temporary:
                 base = Path(temporary)
                 clips, captions = [], []
@@ -372,7 +433,11 @@ def render(
                             label = " ".join(line["text"].split())
                             if line.get("kind") == "binh":
                                 label = "Lời bình · " + label
-                            captions.append(f"{len(captions)+1}\n{timestamp(position)} --> {timestamp(end)}\n{label}")
+                            blocks = caption_blocks(label)
+                            for block_index, block in enumerate(blocks):
+                                start_caption = position + (end - position) * block_index // len(blocks)
+                                end_caption = position + (end - position) * (block_index + 1) // len(blocks)
+                                captions.append(f"{len(captions)+1}\n{timestamp(start_caption)} --> {timestamp(end_caption)}\n{block}")
                             whole.writeframes(samples)
                             gap = round(RATE * line.get("pause_ms", 200) / 1000)
                             whole.writeframes(b"\0" * (gap * 2))

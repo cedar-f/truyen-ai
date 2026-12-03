@@ -1,10 +1,15 @@
 """Behavioral checks for v3 features that require no provider credentials."""
+import json
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from PIL import Image
 
+from truyen_ai import scene_art, visual_prompts
 from truyen_ai.prompt_library import image_prompt_file, prompt
+from truyen_ai.image_masks import repair_crop, stitch_crop
 from truyen_ai.providers.comfy import BatchTuner, Comfy, Frame, graph_for, qwen_graph
 from truyen_ai.providers.gpu_profiles import QWEN
 from truyen_ai.providers.vast import VastAPI, VastError, VastLimits, ranked_offers, release, utc_now
@@ -42,6 +47,42 @@ class VastTests(unittest.TestCase):
         with patch("truyen_ai.providers.vast.time.sleep"), self.assertRaises(VastError):
             release(API(), row)
         self.assertEqual("cleanup-pending", row["state"])
+
+    def test_ambiguous_creation_stays_pending_until_instance_is_visible(self):
+        class API:
+            live = []
+
+            def instances(self):
+                return self.live[:]
+
+            def destroy(self, instance):
+                self.live = [row for row in self.live if row["id"] != instance]
+
+        row = {"label": "truyen-ai-v3-abc", "requestedAt": "2020-01-01T00:00:00+00:00", "creationUncertain": True}
+        api = API()
+        with patch("truyen_ai.providers.vast.time.sleep"):
+            with self.assertRaises(VastError):
+                release(api, row)
+            self.assertEqual("cleanup-pending", row["state"])
+            api.live.append({"label": row["label"], "id": 37})
+            release(api, row)
+        self.assertEqual("destroyed", row["state"])
+
+    def test_repair_stitch_preserves_original_pixels_outside_the_mask(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "original.png"
+            original = Image.new("RGB", (150, 90), "#dfbb70")
+            original.save(path)
+            crop = repair_crop(path, (200, 200, 600, 600))
+            patch_image = BytesIO()
+            Image.new("RGB", (88, 67), "#1e4a60").save(patch_image, "PNG")
+            with Image.open(BytesIO(stitch_crop(crop, patch_image.getvalue()))) as result:
+                self.assertEqual(original.size, result.size)
+                self.assertNotEqual(original.getpixel((60, 36)), result.getpixel((60, 36)))
+                for y in range(90):
+                    for x in range(150):
+                        if not (30 <= x < 90 and 18 <= y < 54):
+                            self.assertEqual(original.getpixel((x, y)), result.getpixel((x, y)))
 
     def test_tuner_measures_baseline_and_backs_off(self):
         tuner = BatchTuner(4)
@@ -131,6 +172,60 @@ class VastTests(unittest.TestCase):
 
 
 class PromptFilesTests(unittest.TestCase):
+    def test_mixed_language_storyboard_survives_and_retries_only_invalid_execution_prompts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder))
+            store.add_story("story", "Truyện", "Manhua")
+            store.add_chapter("story", 1, "Chương 1", "Một ngôi đền trên núi.")
+            run = ChapterRun(store, "story", 1)
+            script_hash = digest("approved script")
+            shot = run.new_job("s001", "shot", "Cảnh", "Máy quay nhìn từ bậc thềm.", [])
+            reference = run.new_job("ref-one", "reference", "Mẫu", "Mẫu có gương mặt kiên định.", [])
+            group = {"id": "canh-s001", "location": "Đại Lôi Âm Tự", "variant": "", "layout": "Hai hàng cột đá.",
+                     "staging": "Giữ trục hành lang.", "layout_en": "An empty Đại Lôi Âm Tự with two rows of stone columns."}
+            plan = {"script_hash": script_hash, "style": "Manhua", "jobs": [shot, reference], "background_jobs": {},
+                    "scene_groups": {group["id"]: group}}
+            direction = {"camera": "Wide view", "pose_action": "Place the entrance on the left.", "expression": "",
+                         "lighting_mood": "Cool light", "in_image_text": "Đại Lôi Âm Tự", "render_tier": "B"}
+
+            scene_art.bind_background(run, plan, group, {})
+            background = plan["background_jobs"][group["background"]]
+            self.assertNotIn("prompt_exec", background)
+            self.assertIn("Hai hàng cột đá", background["prompt"])
+            visual_prompts.remember_native(run, plan, shot, direction, {})
+            bad = {**direction, "pose_action": group["layout_en"]}
+            visual_prompts.remember_native(run, plan, reference, bad, {})
+            self.assertNotIn("prompt_exec", reference)
+            write_json(run.path / "approved.json", {"script_hash": script_hash})
+            write_json(run.path / "image-jobs.json", plan)
+
+            job = Mock()
+            batches = []
+
+            def translate(provider, request, options, **kwargs):
+                ids = [row["id"] for row in json.loads(request.split("Vietnamese inputs\n", 1)[1])]
+                batches.append(ids)
+                if len(batches) == 2:
+                    self.assertIn("pose_action", request.split("Vietnamese inputs\n", 1)[0])
+                return {"text": json.dumps({"items": [{"id": tag, "exec_en": bad if tag == reference["id"] else direction}
+                                                     for tag in ids]})}
+
+            job.codex_turn.side_effect = translate
+            items = [shot, background, reference]
+            with self.assertRaisesRegex(StoryError, "ref-one.*pose_action"):
+                visual_prompts.compile_pending(run, None, job, {}, items, {}, 30)
+            self.assertEqual([[background["id"], reference["id"]], [reference["id"]]], batches)
+            fresh = run.plan()
+            self.assertEqual(direction, run.job(fresh, background["id"])["prompt_exec"]["exec_en"])
+            self.assertEqual(direction, run.job(fresh, shot["id"])["prompt_exec"]["exec_en"])
+            self.assertNotIn("prompt_exec", run.job(fresh, reference["id"]))
+            job.codex_turn.reset_mock()
+            job.codex_turn.side_effect = None
+            job.codex_turn.return_value = {"text": json.dumps({"items": [{"id": reference["id"], "exec_en": direction}]})}
+            visual_prompts.compile_pending(run, None, job, {}, run.image_jobs(fresh), {}, 30)
+            job.codex_turn.assert_called_once()
+            self.assertEqual(direction, run.job(run.plan(), reference["id"])["prompt_exec"]["exec_en"])
+
     def test_export_keeps_local_edits_and_is_scoped_to_script_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder))

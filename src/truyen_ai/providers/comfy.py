@@ -8,7 +8,7 @@ import secrets
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -16,7 +16,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from PIL import Image, ImageOps
 
-from .gpu_profiles import KLEIN, QWEN
+from ..image_masks import repair_crop, stitch_crop
+from ..lora_library import Adapter
+from .gpu_profiles import KLEIN, QWEN, QWEN_FP8
 from .vast import VastError
 
 FLUX = KLEIN.manifest
@@ -32,6 +34,8 @@ class Frame:
     width: int
     height: int
     edit: bool = False
+    region: tuple[int, int, int, int] | None = None
+    loras: tuple[Adapter, ...] = ()
 
     @property
     def group(self):
@@ -114,7 +118,7 @@ def graph_for(frames, uploads, seed, prefix):
     return graph
 
 
-def qwen_graph(frame, uploads, seed, prefix):
+def qwen_graph(frame, uploads, seed, prefix, profile=QWEN):
     graph = {}
 
     def node(name, **inputs):
@@ -122,13 +126,15 @@ def qwen_graph(frame, uploads, seed, prefix):
         graph[key] = {"class_type": name, "inputs": inputs}
         return [key, 0]
 
-    config = QWEN.manifest
+    config = profile.manifest
     unet = node("UNETLoader", unet_name=config["unet_name"], weight_dtype="default")
+    for lora in frame.loras:
+        unet = node("LoraLoaderModelOnly", model=unet, lora_name=lora.filename, strength_model=lora.strength)
     flow = node("ModelSamplingAuraFlow", model=unet, shift=3.1)
     model = node("CFGNorm", model=flow, strength=1.0)
     clip = node("CLIPLoader", clip_name=config["clip_name"], type="qwen_image", device="default")
     vae = node("VAELoader", vae_name=config["vae_name"])
-    editing = bool(frame.edit and uploads)
+    editing = bool(frame.edit and uploads and not frame.region)
     references = {}
     for index, name in enumerate(uploads, 1):
         image = node("LoadImage", image=name)
@@ -149,7 +155,8 @@ def qwen_graph(frame, uploads, seed, prefix):
     else:
         latent = node("EmptySD3LatentImage", width=frame.width, height=frame.height, batch_size=1)
     samples = node("KSampler", model=model, positive=positive, negative=negative, latent_image=latent, seed=seed,
-                   steps=config["steps"], cfg=4.0, sampler_name="euler", scheduler="simple",
+                   steps=config["region_steps"] if frame.region else config["steps"], cfg=config.get("cfg", 4.0),
+                   sampler_name="euler", scheduler="simple",
                    denoise=.70 if editing else 1.0)
     image = node("VAEDecode", samples=samples, vae=vae)
     node("SaveImage", images=image, filename_prefix=prefix)
@@ -185,8 +192,11 @@ class Comfy:
                 canvas = Image.new("RGB", (reference_size, reference_size), "#808080")
                 canvas.paste(image, ((reference_size - image.width) // 2, (reference_size - image.height) // 2))
                 image = canvas
-            payload = io.BytesIO()
-            image.save(payload, format="PNG")
+            return self.upload_pixels(image)
+
+    def upload_pixels(self, image):
+        payload = io.BytesIO()
+        image.save(payload, format="PNG")
         data = payload.getvalue()
         fingerprint = hashlib.sha256(data).hexdigest()[:28]
         if fingerprint not in self.uploads:
@@ -216,10 +226,22 @@ class Comfy:
     def render(self, frames):
         seed = secrets.randbits(52)
         prefix = "studio/" + uuid.uuid4().hex[:16]
-        if self.profile == QWEN:
+        uploading = time.monotonic()
+        crop = None
+        if self.profile in (QWEN, QWEN_FP8):
             frame, = frames
-            uploads = [self.upload(path, 1792, square=False) for path in frame.references]
-            graph = qwen_graph(frame, uploads, seed, prefix)
+            paths = frame.references
+            uploads = []
+            if frame.region:
+                crop = repair_crop(paths[0], frame.region)
+                pixels = crop[1].convert("RGB")
+                scale = 1024 / max(pixels.size)
+                width, height = frame_dimensions([size * scale for size in pixels.size])
+                frame = replace(frame, width=width, height=height)
+                uploads.append(self.upload_pixels(pixels.resize((width, height), Image.Resampling.LANCZOS)))
+                paths = paths[1:]
+            uploads.extend(self.upload(path, 1792, square=False) for path in paths)
+            graph = qwen_graph(frame, uploads, seed, prefix, self.profile)
         else:
             reference_size = 384 if len(frames[0].references) > 6 else 512
             uploads = [[self.upload(path, reference_size) for path in frame.references] for frame in frames]
@@ -246,11 +268,17 @@ class Comfy:
         outputs = [image for value in row.get("outputs", {}).values() for image in value.get("images", [])]
         if len(outputs) != len(frames):
             raise VastError(f"ComfyUI trả {len(outputs)} ảnh cho batch {len(frames)} khung.")
+        receiving = time.monotonic()
         images = []
         for output in outputs:
             query = urlencode({key: output[key] for key in ("filename", "subfolder", "type")})
-            images.append(self.request("/view?" + query, binary=True, timeout=20))
-        return images, {"promptId": prompt_id, "seed": seed, "seconds": round(duration, 2), "computeSeconds": compute}
+            data = self.request("/view?" + query, binary=True, timeout=20)
+            images.append(stitch_crop(crop, data) if crop else data)
+        return images, {
+            "promptId": prompt_id, "seed": seed, "seconds": round(duration, 2), "computeSeconds": compute,
+            "uploadSeconds": round(began - uploading, 2), "downloadSeconds": round(time.monotonic() - receiving, 2),
+            "loras": [lora.id for frame in frames for lora in frame.loras],
+        }
 
     def batches(self, frames, maximum, on_batch):
         pending = deque(frames)

@@ -1,0 +1,1 @@
+Write every QA note in concise Vietnamese. Wrong facts, attribution, invented commentary, or leaked English in audible text are errors. Mark misleading forms of address, translationese, and timeline tags as actionable findings. Reserve scores under four for optional details. Use the same scoring criteria on subsequent retries.

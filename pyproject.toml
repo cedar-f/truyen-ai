@@ -17,4 +17,4 @@ vieneu = ["vieneu==3.8.5"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-truyen_ai = ["web_ui/*", "prompts/flow2/*.md", "providers/workflows/*.json"]
+truyen_ai = ["web_ui/*", "prompts/flow2/*.md", "providers/workflows/*.json", "providers/workflows/*.sh"]

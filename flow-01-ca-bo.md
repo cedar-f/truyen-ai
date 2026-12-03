@@ -4,6 +4,10 @@ Trong [Studio v3](docs/v3.md), bước chọn chương vẫn gọi Flow 2 với 
 
 Flow 1 gọi [Flow 2 — Dựng một chương](flow-02-tung-chuong.md) cho từng chương của bộ đang chọn. Mã bộ và mã chương đi cùng mỗi lần gọi, bản bàn giao và các tệp được tạo.
 
+Mỗi dự án lưu một cấu hình ảnh dùng chung, khối phong cách tiếng Anh, thuật ngữ Việt–Anh, bảng xưng hô và cách phát âm. Hồ sơ nối mạch chỉ đưa các tài sản và phiên bản có liên quan vào chương đang chạy.
+
+**Thư viện LoRA** hỗ trợ train theo mẫu nhân vật đã duyệt, lưu file cuối trên host Studio và thu hồi máy Vast.ai khi kết thúc. Mỗi bản ghi gắn với model nền và phiên bản mẫu nhân vật hoặc phong cách. Lượt dựng ảnh của Flow 2 tự dùng bản đã bật cho đúng mẫu. [Cách train và quản lý LoRA](docs/v3.md#thư-viện-lora-trên-host-studio).
+
 ```mermaid
 flowchart TD
     A["Chọn bộ theo mã"] --> B["Nạp mục lục, hồ sơ tạo hình, mặt bằng và khung sự kiện"]

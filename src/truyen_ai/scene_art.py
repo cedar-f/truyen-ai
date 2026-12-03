@@ -6,6 +6,7 @@ from itertools import groupby
 from .contracts import NARRATIVE_MODES
 from .prompt_library import prompt as render_prompt
 from .store import StoryError, character_key, digest, json_text, read_json, write_json
+from .visual_prompts import language_profile, remember_native
 
 
 PANEL_COMPOSITION = render_prompt("visual-panel")
@@ -74,6 +75,8 @@ def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""
                 for row in proposed["openings"]:
                     last_opening = {field: row[field].strip()[:limit]
                                     for field, limit in (("variant", 100), ("layout", 4000), ("staging", 4000))}
+                    if row.get("layout_en"):
+                        last_opening["layout_en"] = row["layout_en"].strip()[:3000]
                     openings[row["shot"]] = last_opening
         for shot in shots:
             shot_id = shot["scene_id"]
@@ -85,6 +88,8 @@ def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""
                     "shots": [], "variant": opening.get("variant", ""), "layout": opening.get("layout", ""),
                     "staging": opening.get("staging") or opening_staging(shot),
                 }
+                if opening.get("layout_en"):
+                    result[tag]["layout_en"] = opening["layout_en"]
             result[tag]["shots"].append(shot_id)
     return result
 
@@ -162,6 +167,12 @@ def bind_background(run, plan, group, library):
         base = library.get(job["base_id"])
         if base and run.store.asset(base["file"]).is_file():
             job["base"] = base
+    if not saved and group.get("layout_en"):
+        profile = language_profile(run.store.story_dir(run.story_id))
+        remember_native(run, plan, job, {
+            "camera": "Wide establishing view of the set", "pose_action": group["layout_en"],
+            "expression": "", "lighting_mood": "", "render_tier": "B", "in_image_text": "",
+        }, profile)
     jobs[tag] = job
 
 

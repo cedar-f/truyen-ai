@@ -5,7 +5,7 @@ from urllib.parse import quote
 from . import scene_art
 from .media import load_audio, match_audio, render_output_id, render_scene_labels
 from .store import StoryError, digest, json_text, read_json
-from .studio_flow import AI_ACTIONS, IMAGE_GATES, default_flow, ordered, step_inputs, writer_key
+from .studio_flow import AI_ACTIONS, IMAGE_ACTIONS, IMAGE_CREATES, IMAGE_GATES, default_flow, ordered, step_inputs, writer_key
 from .video_trash import hidden_videos
 from .voices import LOCAL_ORIGINS, chosen_voice, settings as voice_settings
 
@@ -100,6 +100,7 @@ class ChapterState:
         extra_jobs = self.plan.get("extra_reference_jobs", {})
         for job in self.run.image_jobs(self.plan):
             request = self.run.image_request(self.plan, job)
+            repair = job.get("image_repair")
             rows.append({
                 **job, "prompt": self.run.image_prompt(self.plan, job),
                 "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job),
@@ -108,6 +109,10 @@ class ChapterState:
                 "keep": request["keep"], "change": request["change"],
                 "referenceImages": [{**ref, "image": media_url(ref["file"])}
                                     for ref in request["references"] if ref["file"] and self.run.store.asset(ref["file"]).is_file()],
+                **({"repairBefore": media_url(repair["before"])}
+                   if repair and self.run.store.asset(repair["before"]).is_file() else {}),
+                **({"image_repair": {key: value for key, value in repair.items() if key != "guard"},
+                    "repairRejected": media_url(repair.get("rejected", ""))} if repair else {}),
             })
         return rows
 
@@ -165,6 +170,12 @@ class ChapterState:
         action, config = node["action"], node["settings"]
         if action == "render":
             return self.render_matches_settings(config), "", ""
+        for kind, create in IMAGE_CREATES.items():
+            if action == create:
+                missing = set(self.run.missing_references(self.plan)) if self.plan and kind == "reference" else set()
+                ready = self.plan and all(row["status"] in {"Chờ duyệt", "Đã duyệt"} for row in self.images
+                                          if row["kind"] == kind and (kind != "reference" or row["id"] in missing))
+                return bool(ready), "", ""
         voice_ready = self.audio_ok if config.get("voiceMode") == "manual" else self.local_audio_ok
         checks = {
             "project": (True, "", ""),
@@ -208,10 +219,13 @@ class ChapterState:
             # The plan checks images separately; inserting new review gates leaves old output revisions usable.
             input_ids = set()
             pending = list(node["after"])
-            if action == IMAGE_GATES["shot"]:
+            if action in IMAGE_GATES.values():
                 while pending:
                     dep = rows[pending.pop()]
-                    if dep["action"] in {IMAGE_GATES["reference"], IMAGE_GATES["background"]}:
+                    inherited = dep["action"] in IMAGE_CREATES.values() or (
+                        action == IMAGE_GATES["shot"] and dep["action"] in IMAGE_GATES.values()
+                    )
+                    if inherited:
                         pending.extend(dep["after"])
                     else:
                         input_ids.add(dep["id"])
@@ -284,15 +298,14 @@ class ChapterState:
         return list(rows.values())
 
     def prerequisite(self, action: str, *, manual_review: bool = False) -> str:
+        if action in IMAGE_ACTIONS and not self.plan:
+            return "Chuẩn bị công việc tạo hình trước."
         requirements = {
             "write": (bool(self.reading), "Chạy Đọc hiểu trước khi viết."),
             "review": (bool(self.script), "Cần có kịch bản để kiểm định."),
             "approve-script": (self.review_ok or self.manual_approval or (manual_review and bool(self.script)),
                                "Cần kiểm định lại kịch bản."),
             "art": (self.script_ok, "Cần duyệt kịch bản trước khi chuẩn bị hình."),
-            "approve-characters": (bool(self.plan), "Chuẩn bị công việc tạo hình trước."),
-            "approve-sets": (bool(self.plan), "Chuẩn bị công việc tạo hình trước."),
-            "gemini": (bool(self.plan), "Chuẩn bị công việc tạo hình trước."),
             "voice": (self.script_ok, "Cần duyệt kịch bản trước khi tạo giọng."),
             "render": (self.images_ok and self.audio_ok, "Cần duyệt ảnh và bổ sung tiếng trước khi dựng video."),
             "approve-video": (self.draft_ok or self.published_ok, "Cần dựng video với ảnh và tiếng hiện tại."),

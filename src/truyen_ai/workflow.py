@@ -14,6 +14,7 @@ from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
+from .visual_prompts import remember_native
 
 IMAGE_WAIT_STATES = {"Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
 
@@ -396,7 +397,7 @@ class ChapterRun:
         write_json(self.path / "review.json", report)
         return report
 
-    def _review_section(self, segments, sections, index) -> dict:
+    def review_payload(self, segments, sections, index) -> dict:
         section = sections[index]
         neighbors = {"previous_scene": None, "next_scene": None}
         for key, offset in (("previous_scene", -1), ("next_scene", 1)):
@@ -411,10 +412,12 @@ class ChapterRun:
                     "location": scene["location"], "shot": scene["shot"][:1500],
                     "lines": [{"speaker": line["speaker"], "text": line["text"][:300]} for line in lines],
                 }
+        return {**self.segment_payload(segments, index), "scenes": section["scenes"], **neighbors}
+
+    def _review_section(self, segments, sections, index) -> dict:
+        section = sections[index]
         tag = section["segment_id"]
-        result = self.runner.run("review", tag, {
-            **self.segment_payload(segments, index), "scenes": section["scenes"], **neighbors,
-        })
+        result = self.runner.run("review", tag, self.review_payload(segments, sections, index))
         if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
             raise StoryError(f"Kiểm định trả sai số cảnh tại {tag}.")
         return {"segment_id": tag, **result,
@@ -637,13 +640,20 @@ class ChapterRun:
                     if tag in extra_jobs:
                         jobs.append(dict(extra_jobs[tag]))
                     else:
-                        jobs.append(self.new_job(tag, "reference", references[key]["name"], ref_prompts[key], [], key))
+                            job = self.new_job(tag, "reference", references[key]["name"], ref_prompts[key], [], key)
+                            directed = next(entry for entry in art["references"] if entry["character_id"] == key)
+                            if "exec_en" in directed:
+                                remember_native(self, plan, job, directed["exec_en"], self.runner.series)
+                            jobs.append(job)
                 prepared_refs.update(new_keys)
                 for scene in batch:
                     tag = scene["scene_id"]
                     needed = list(dict.fromkeys(c["character_id"] for c in scene["cast"]))
                     job = self.new_job(tag, "shot", scene["title"], shot_prompts[tag], needed)
                     job["group"] = by_shot[tag]
+                    directed = next(entry for entry in art["shots"] if entry["scene_id"] == tag)
+                    if "exec_en" in directed:
+                        remember_native(self, plan, job, directed["exec_en"], self.runner.series)
                     jobs.append(job)
                 if on_section:
                     on_section({
@@ -664,7 +674,13 @@ class ChapterRun:
                         approval = old["approved"] and same_style and old["prompt"] == job["prompt"]
                         if approval or same_script:
                             job.update(file=old["file"], origin=old["origin"], approved=approval)
-                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration") if key in old})
+                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration", "image_repair")
+                                        if key in old})
+                    if same_script and old and old.get("layout_file"):
+                        job["layout_file"] = old["layout_file"]
+                    if same_script and old and (execution := old.get("prompt_exec")):
+                        if execution.get("mode") == "override" or not job.get("prompt_exec"):
+                            job["prompt_exec"] = execution
             extra_jobs = {tag: job for tag, job in extra_jobs.items() if job["character_id"] not in references}
             if extra_jobs:
                 plan["extra_reference_jobs"] = extra_jobs
@@ -735,10 +751,11 @@ class ChapterRun:
     def image_plan_hash(plan: dict) -> str:
         # Extra character samples do not affect the frames or handoff for this chapter.
         fields = {key: value for key, value in plan.items() if key != "extra_reference_jobs"}
-        fields["jobs"] = [job.get("approved_sample", job) for job in plan["jobs"]]
+        fields["jobs"] = [{key: value for key, value in job.get("approved_sample", job).items() if key != "prompt_exec"}
+                          for job in plan["jobs"]]
         if "background_jobs" in fields:
-            fields["background_jobs"] = {tag: fields["background_jobs"][tag]
-                                         for tag in ChapterRun.active_background_ids(plan)}
+            fields["background_jobs"] = {tag: {key: value for key, value in fields["background_jobs"][tag].items()
+                                                if key != "prompt_exec"} for tag in ChapterRun.active_background_ids(plan)}
         return digest(json_text(fields))
 
     @staticmethod
@@ -789,6 +806,8 @@ class ChapterRun:
         if scene.get("landmarks"):
             by_id = {item["id"]: item for item in background.get("landmarks", [])}
             inputs.append([by_id.get(key) for key in scene["landmarks"]])
+        if job.get("layout_file"):
+            inputs.append(job["layout_file"])
         return digest(json_text(inputs))
 
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
@@ -801,7 +820,7 @@ class ChapterRun:
             if self.job_status(plan, earlier) in {"Chờ duyệt", "Đã duyệt"}:
                 report_file = self.path / "studio" / "image-reviews" / (earlier["id"] + ".json")
                 report = read_json(report_file) if report_file.is_file() else {}
-                flagged = (report.get("issues") and report.get("file") == earlier["file"]
+                flagged = (not earlier["approved"] and report.get("issues") and report.get("file") == earlier["file"]
                            and report.get("image_basis") == earlier["image_basis"])
                 if not flagged:
                     return earlier
@@ -937,6 +956,9 @@ class ChapterRun:
         if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
             details.append(extra)
         if job["kind"] == "shot":
+            if (layout := job.get("layout_file")) and self.store.asset(layout).is_file():
+                references.append({"name": "Phác thảo " + job["id"], "file": layout, "version": 0, "role": "layout"})
+                details.append("Dùng phác thảo để khóa góc máy, vị trí, tỷ lệ và cử chỉ. Lấy tạo hình và chất liệu từ mẫu đã duyệt.")
             scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), None)
             if scene:
                 details.append(f"Bối cảnh {scene['location']}.")
@@ -1013,7 +1035,7 @@ class ChapterRun:
         if references:
             roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
                      **design_library.BOARDS,
-                     "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh"}
+                     "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh", "layout": "Phác thảo bố cục"}
             names = []
             for ref in references:
                 version = f" · v{ref['version']}" if ref["version"] else ""
@@ -1097,8 +1119,30 @@ class ChapterRun:
             "equipment": [{"id": key, "name": profiles[key]["name"]} for key in item["references"]
                           if key in profiles and "equipment" in profiles[key].get("boards", {})],
             "selectedEquipment": scene.get("equipment_boards", []),
+            "layout": item.get("layout_file", ""),
             "revision": self.image_request(plan, item)["revision"],
         }
+
+    def save_shot_layout(self, job_id, revision, source):
+        with self.store.lock(self.story_id):
+            current = self.shot_brief(job_id)
+            if revision != current["revision"]:
+                raise StoryError("Khung vừa thay đổi. Mở lại storyboard.")
+            plan = self.plan()
+            item = self.job(plan, job_id)
+            if source is None:
+                item.pop("layout_file", None)
+            else:
+                try:
+                    with Image.open(source) as image:
+                        image.verify()
+                except (OSError, Image.DecompressionBombError) as exc:
+                    raise StoryError("Không mở được ảnh phác thảo.") from exc
+                data = source.read_bytes()
+                path = self.path / "assets" / f"layout-{job_id}-{digest(data)[:16]}{source.suffix.lower()}"
+                write_bytes(path, data)
+                item["layout_file"] = self.store.relative(path)
+            write_json(self.path / "image-jobs.json", plan)
 
     def save_shot_brief(self, job_id, revision, *, shot, panel, landmarks, recall_id, recall_mode, use_design,
                         equipment=None):
@@ -1182,7 +1226,7 @@ class ChapterRun:
             write_json(self.path / "image-jobs.json", plan)
 
     def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "",
-                     with_previous=True) -> Path:
+                     with_previous=True, repair=None) -> Path:
         with self.store.lock(self.story_id, timeout=3):
             plan = self.plan()
             job = self.job(plan, job_id)
@@ -1208,8 +1252,20 @@ class ChapterRun:
             relative = self.store.relative(target)
             if not target.exists():
                 write_bytes(target, data)
-            if job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
+            if repair or job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
                 self._keep_approved_sample(plan, job)
+                if repair and job["file"]:
+                    attempts = job.get("image_repair", {}).get("auto_attempts", 0)
+                    job["image_repair"] = {
+                        "before": job["file"], "after": relative,
+                        "original": repair.get("original") or job["file"],
+                        "auto_attempts": attempts + 1 if repair.get("automatic") else 0,
+                        "box": repair.get("box"),
+                    }
+                    if repair.get("guard"):
+                        job["image_repair"]["guard"] = repair["guard"]
+                elif not (repair is None and origin == "upscaled"):
+                    job.pop("image_repair", None)
                 authored = self.image_prompt(plan, job)
                 if authored != job["prompt"]:
                     job.update(prompt=authored, custom_prompt=True)

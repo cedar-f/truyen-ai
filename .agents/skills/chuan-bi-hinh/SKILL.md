@@ -23,5 +23,8 @@ description: Tách cụm cảnh, dựng bố cục, soạn prompt ảnh và gi�
 
 ## Khi dựng hoặc sửa ảnh bằng ComfyUI
 
+- Với profile Edit-2511 FP8 trong Studio v3, giữ mô tả tiếng Việt để duyệt và trả chỉ dẫn thực thi tiếng Anh cùng lượt làm storyboard. Chỉ dẫn EN tập trung vào bố cục, cử chỉ, góc máy, ánh sáng và vật mốc. Studio gắn vai trò Picture theo thứ tự ảnh thực tế và bổ sung phong cách từ hồ sơ bộ.
+- Khi nhận xét thuộc một vùng nhỏ, chỉ rõ ô tọa độ trên ảnh cần sửa và nội dung phải giữ. Kiểm lại đường biên sau khi ghép và đối chiếu ảnh trước–sau. Lỗi xuất phát từ mẫu đã duyệt cần kiểm lại tài sản ở đúng bước.
+
 - Ảnh bố cục ghi tư thế, vị trí, tỷ lệ và tương tác. Ảnh nền và ảnh nhận diện có vai trò riêng. Với khung có hành động giữa hai vai, ưu tiên ảnh bố cục đã duyệt hoặc bản phác đã đối chiếu với kịch bản khi có thể chuẩn bị.
 - Khi khung lệch trục, sai điểm tiếp xúc hoặc chép dáng từ mẫu nhân vật, sửa tham chiếu chi phối lỗi trước khi chạy lại đúng khung. Đọc [hướng dẫn nối khung và preset Qwen BF16](references/lien-tuc-khung.md) khi cần chuẩn bị đầu vào, xuất graph hoặc duyệt một cặp khung.

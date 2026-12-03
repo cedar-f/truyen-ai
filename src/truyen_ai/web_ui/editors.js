@@ -62,9 +62,10 @@ function sceneFields(boot,scene,showCast=false) {
         button("Xóa lượt",prefix+"delete-line","small danger",index,scene.lines.length<=1)+'</div>'+
         '<div class="field-row">'+scriptField("Người nói","speaker",line.speaker,{line:index,required:true})+
         scriptField("Loại lời","kind",line.kind,{line:index,choices:[["","Mặc định"],...Object.entries(boot.lineKinds)]})+
-        '</div>'+scriptField("Lời đọc","text",line.text,{line:index,rows:3,required:true})+
+        '</div>'+scriptField("Lời và phụ đề","text",line.text,{line:index,rows:3,required:true})+
         '<details data-preview-part="'+prefix+'scene-line-'+index+'"><summary>Người nghe, biểu cảm và khoảng nghỉ</summary><div class="stack">'+
         scriptField("Người nghe","listener",line.listener,{line:index})+
+        scriptField("Cách đọc riêng cho TTS","tts_text_vi",line.tts_text_vi,{line:index,rows:2})+
         '<div class="field-row">'+scriptField("Biểu cảm","emotion",line.emotion,{line:index,choices:[["","Mặc định"],...Object.entries(boot.emotions)]})+
         scriptField("Khoảng nghỉ (ms)","pause_ms",line.pause_ms,{line:index,number:true})+
         '</div></div></details></section>').join("")+
@@ -183,6 +184,7 @@ function comparisonMarkup(rows, editable=false) {
 function issueFields(rows,pick,issue) {
   if (!issue) return [];
   const pinned=new Set(pick.locations.filter(item=>item.issue===issue.number).map(item=>item.field));
+  if (issue.field) pinned.add(issue.field);
   if (pinned.size) return rows.filter(row=>pinned.has(row.oldKey));
   const normalize=value=>String(value).normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g," ").trim();
   const quote=issue.message.match(/^\s*(?:(?:ở\s+)?(?:cụm(?:\s+từ)?|câu|lời(?:\s+(?:đọc|thoại))?)\s+)?(?:“([^”]+)”|«([^»]+)»|"([^"]+)")/iu);

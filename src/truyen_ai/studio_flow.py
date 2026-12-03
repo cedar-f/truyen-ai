@@ -16,6 +16,9 @@ ACTIONS = {
     "review": ("Kiểm định", "So kịch bản với nguồn và hồ sơ nối mạch.", "ai"),
     "approve-script": ("Duyệt kịch bản", "Bạn xem ghi chú và chốt lời trước khi dựng hình.", "gate"),
     "art": ("Chuẩn bị tạo hình", "Lấy ảnh mẫu theo vai và chuẩn bị prompt cho từng cảnh.", "image"),
+    "create-characters": ("Tạo mẫu nhân vật", "Tạo ảnh cho các nhận diện còn thiếu.", "image"),
+    "create-sets": ("Tạo bối cảnh", "Tạo nền và góc nhìn cần dùng trong storyboard.", "image"),
+    "create-shots": ("Tạo khung truyện", "Dựng từng khung có đủ tham chiếu đã duyệt.", "image"),
     "approve-characters": ("Duyệt mẫu nhân vật", "Tạo, kiểm ảnh và chốt nhận diện cho các khung truyện.", "gate"),
     "approve-sets": ("Dựng bối cảnh", "Tạo, kiểm ảnh và chốt nền cùng biến thể của cụm cảnh.", "gate"),
     "gemini": ("Duyệt khung truyện", "Tạo hoặc nhập từng khung, kiểm tra nối cảnh và duyệt ảnh.", "gate"),
@@ -32,6 +35,9 @@ FLOW_ACTIONS = {
 }
 AI_ACTIONS = {"read", "write", "review", "art", "ai"}
 IMAGE_GATES = {"reference": "approve-characters", "background": "approve-sets", "shot": "gemini"}
+IMAGE_CREATES = {"reference": "create-characters", "background": "create-sets", "shot": "create-shots"}
+IMAGE_ACTIONS = set(IMAGE_GATES.values()) | set(IMAGE_CREATES.values())
+FLOW_ACTIONS["2"] += tuple(IMAGE_CREATES.values())
 GATES = {"approve-script", *IMAGE_GATES.values(), "approve-video", "manual"}
 MEDIA_DEPENDENCIES = {
     "approve-sets": ["art"],
@@ -54,6 +60,10 @@ CHOICES = {
     "resolution": {"720p", "1080p"},
     "comicLayout": {"comic", "plain"},
 }
+VAST_FIELDS = {
+    "vastMinRate": "min_rate", "vastRate": "rate", "vastMinutes": "minutes", "vastBatch": "batch",
+    "vastModel": "model", "vastOffer": "offer_id",
+}
 
 
 def text(value, limit: int, label: str) -> str:
@@ -75,16 +85,19 @@ def settings(value: dict) -> dict:
         if selected and selected not in choices:
             raise StoryError(f"Giá trị {field} chưa được hỗ trợ.")
         result[field] = selected or ""
-    fields = {"vastMinRate": "min_rate", "vastRate": "rate", "vastMinutes": "minutes", "vastBatch": "batch",
-              "vastModel": "model", "vastOffer": "offer_id"}
-    gpu = {key: value[key] for key in fields if key in value and value[key] not in ("", None)}
+    gpu = {key: value[key] for key in VAST_FIELDS if key in value and value[key] not in ("", None)}
     if gpu:
         from .providers.vast import VastLimits
         limits = VastLimits.from_settings(gpu)
-        for key, attr in fields.items():
+        for key, attr in VAST_FIELDS.items():
             if key in gpu:
                 result[key] = str(getattr(limits, attr))
     return {key: entry for key, entry in result.items() if entry}
+
+
+def image_step(node: dict, project_settings: dict) -> dict:
+    provider = project_settings.get("imageProvider") or node["settings"].get("imageProvider", "codex")
+    return {**node, "settings": {**node["settings"], "imageProvider": provider}}
 
 
 def step_inputs(node: dict) -> dict:
@@ -112,7 +125,7 @@ def writer_key(writer: dict) -> str:
 
 
 def default_flow(scope: str) -> dict:
-    actions = FLOW_ACTIONS[scope][:-2]
+    actions = tuple(action for action in FLOW_ACTIONS[scope] if action not in {"ai", "manual", *IMAGE_CREATES.values()})
     return {"nodes": [
         {
             "id": key, "action": key, "title": ACTIONS[key][0], "description": ACTIONS[key][1],
@@ -222,6 +235,46 @@ def split_media_dependencies(document: dict) -> None:
                     nodes[action]["after"] = [nodes[old_links[action]]["id"]]
 
 
+def split_image_steps(document: dict) -> None:
+    nodes = document["nodes"]
+    by_action = {node["action"]: node for node in nodes}
+    ids = {node["id"] for node in nodes}
+    inserted = set()
+    for kind, gate_action in IMAGE_GATES.items():
+        gate = by_action.get(gate_action)
+        action = IMAGE_CREATES[kind]
+        if gate is None or action in by_action:
+            continue
+        tag = action
+        number = 2
+        while tag in ids:
+            tag = f"{action}-{number}"
+            number += 1
+        ids.add(tag)
+        inserted.add(kind)
+        title, description, _ = ACTIONS[action]
+        nodes.insert(nodes.index(gate), {
+            "id": tag, "action": action, "title": title, "description": description,
+            "prompt": gate["prompt"], "after": gate["after"], "settings": {},
+        })
+        gate["after"] = [tag]
+        if gate["title"] == ACTIONS[gate_action][0] and gate_action == "approve-sets":
+            gate["title"] = "Duyệt bối cảnh"
+        if gate["description"] == ACTIONS[gate_action][1]:
+            gate["description"] = {
+                "reference": "Kiểm nhận diện, ngoại trang, tỷ lệ và đạo cụ trước khi dùng mẫu.",
+                "background": "Kiểm vật mốc, ánh sáng và góc nhìn trước khi dùng nền.",
+                "shot": "Kiểm hình, bố cục và tính liên tục với các khung cùng cảnh.",
+            }[kind]
+    # Put the two independently runnable creation steps before their review steps.
+    sample, setting = (next((node for node in nodes if node["action"] == IMAGE_CREATES[kind]), None)
+                       for kind in ("reference", "background"))
+    review = by_action.get(IMAGE_GATES["reference"])
+    if {"reference", "background"} <= inserted and sample["after"] == setting["after"]:
+        nodes.remove(setting)
+        nodes.insert(nodes.index(review), setting)
+
+
 def load_flow(folder: Path, scope: str) -> dict:
     if scope not in FLOW_ACTIONS:
         raise StoryError("Chọn Flow 1 hoặc Flow 2.")
@@ -231,18 +284,21 @@ def load_flow(folder: Path, scope: str) -> dict:
         document = checked(scope, saved)
         if scope == "2":
             saved_format = saved.get("format")
-            if saved_format not in (2, 3, 4):
+            if saved_format not in (2, 3, 4, 5):
                 gate = prepend_image_gate(document, IMAGE_GATES["reference"])
                 if gate:
                     for index, field in enumerate(("title", "description")):
                         if gate[field] == LEGACY_IMAGE_GATE[index]:
                             gate[field] = ACTIONS[gate["action"]][index]
-            if saved_format not in (3, 4):
+            if saved_format not in (3, 4, 5):
                 prepend_image_gate(document, IMAGE_GATES["background"])
-            if saved_format != 4:
+            if saved_format not in (4, 5):
                 split_media_dependencies(document)
     else:
         document = default_flow(scope)
+    image_settings = folder / "studio" / "image-settings.json"
+    if scope == "2" and image_settings.is_file() and read_json(image_settings).get("imageProvider") == "vast":
+        split_image_steps(document)
     return {**document, "version": version(document)}
 
 
@@ -253,7 +309,7 @@ def save_flow(folder: Path, scope: str, value: dict) -> dict:
         raise StoryError("Flow đã thay đổi trong cửa sổ khác. Nạp lại trước khi lưu.")
     saved = {**deepcopy(document), "version": revision}
     path = folder / "studio"
-    stored = {**saved, "format": 4}
+    stored = {**saved, "format": 5}
     write_json(path / "versions" / f"flow-{scope}-{revision}.json", stored)
     write_json(path / f"flow-{scope}.json", stored)
     return saved
