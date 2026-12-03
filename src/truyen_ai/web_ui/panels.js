@@ -24,9 +24,10 @@ export function statusIcon(state, label = states[state] || "Bản nháp", inButt
     (inButton?"":' tabindex="0"')+'><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" '+
     'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+shape+'</svg></span>';
 }
-const artStatus = {"Đã duyệt":"done","Chờ duyệt":"waiting","Cần tạo lại":"waiting","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ ảnh":"ready"};
+const artStatus = {"Đã duyệt":"done","Chờ duyệt":"waiting","Cần tạo lại":"waiting","Chờ mẫu":"blocked",
+  "Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
 export const imageStatus = item => statusIcon(artStatus[item.status], item.status);
-export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh"].includes(item.status);
+export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc"].includes(item.status);
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
 export const button = (label, action, extra = "", value = "", disabled = false) =>
   '<button type="button" class="button '+h(extra)+'" data-action="'+h(action)+'" data-value="'+h(value)+'"'+(disabled?" disabled":"")+'>'+h(label)+'</button>';
@@ -58,6 +59,16 @@ export function modelFields(models, picked, prefix, inherited = {}) {
     (effort && !model?.efforts.includes(effort) ? option(effort, effort+" · không khả dụng", effort) : "")+
     (model?.efforts || []).map(value => option(value, effortNames[value] ?? value, effort)).join("")+'</select>';
   return '<div class="field-row">'+field("Model Codex",modelSelect)+field("Mức suy luận",effortSelect)+'</div>';
+}
+
+export function stepSuggestion(recommendation, models) {
+  if (!recommendation) return null;
+  const model=recommendation.models?.map(id=>models.find(item=>item.id===id)).find(Boolean) ||
+    (recommendation.models ? models.find(item=>item.default) : null);
+  const effort=model?.efforts.includes(recommendation.effort) ? recommendation.effort : model?.effort;
+  const label=model ? model.name+(effort?" · "+(effortNames[effort]||effort):"") :
+    (recommendation.label || recommendation.models?.[0] || "");
+  return {label, model:model?.id, effort, reason:recommendation.reason};
 }
 
 export function videoPlayer(video) {
@@ -303,6 +314,10 @@ function imageStudio(data, ui, kind) {
   const count=required.filter(item=>item.status==="Đã duyệt").length+reused.length;
   const total=required.length+reused.length;
   const locked=imageLocked(job);
+  const lockMessage={"Chờ mẫu":"Duyệt mẫu nhân vật để mở khung này.",
+    "Chờ bối cảnh":backgrounds?"Duyệt ảnh chuẩn gốc trước khi tạo biến thể này.":"Duyệt ảnh chuẩn bối cảnh để mở khung này.",
+    "Chờ chọn hồi tưởng":"Mở storyboard để chọn khung gốc của hồi tưởng.",
+    "Chờ vật mốc":"Mở storyboard để đối chiếu vật mốc với mặt bằng của cảnh."};
   const mode=ui.imageMode??"codex";
   const draft=ui.imagePrompts?.get(job.id)?.value??job.prompt;
   const origins={"codex-imagegen":"Codex ImageGen","imagegen":"ImageGen","gemini-apps":"Gemini","nhap-tep":"Tệp nhập",
@@ -312,7 +327,8 @@ function imageStudio(data, ui, kind) {
     '<img src="'+h(job.image)+'" alt="'+h(job.title)+'"></a><figcaption>'+
     h(origins[job.origin]||"Ảnh của cảnh")+
     '<span>Mở ảnh kích thước gốc</span></figcaption></figure>':"";
-  const roleLabels={character:"Mẫu nhân vật",background:"Ảnh chuẩn bối cảnh",previous:"Khung trước cùng cảnh",base:"Bối cảnh gốc"};
+  const roleLabels={character:"Mẫu nhân vật",background:"Ảnh chuẩn bối cảnh",previous:"Khung trước cùng cảnh",base:"Bối cảnh gốc",
+    event:"Khung hồi tưởng gốc",scale:"Ảnh so tỷ lệ",equipment:"Ảnh mẫu đạo cụ"};
   const references=job.referenceImages.map(ref=>imageTile(ref.image,
     (roleLabels[ref.role]||"Ảnh tham chiếu")+" · "+ref.name+(ref.version?" · v"+ref.version:""))).join("");
   const modes='<div class="tabs image-modes" aria-label="Cách tạo ảnh">'+
@@ -352,6 +368,9 @@ function imageStudio(data, ui, kind) {
     '</strong>'+imageStatus(job)+'</div>'+
     '<div class="actions">'+button("Chạy tất cả","image-run-all","small primary",kind,true)+
     button("Duyệt tất cả","image-approve-all","small",kind,true)+
+    (samples?button("Hồ sơ tạo hình","design-library","small"):
+      backgrounds?button("Vật mốc mặt bằng","background-landmarks","small",job.id):
+        job.group?button("Storyboard và khung nguồn","shot-brief","small",job.id):"")+
     (flags.length?button("Khung cần xem ("+flags.length+")","next-flagged-image","small",kind):"")+'</div>'+
     '<p class="muted" id="image-batch-note" hidden></p>'+
     '<div class="stack" id="image-job-progress" aria-live="polite"></div>'+
@@ -359,8 +378,7 @@ function imageStudio(data, ui, kind) {
     (addSample?'<div class="actions">'+addSample+'</div>':"")+
     (job.extraReference?'<p class="muted">Mẫu bổ sung. Duyệt ảnh để lưu vào hồ sơ bộ truyện.</p>':"")+
     (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
-    gallery+(locked?callout(backgrounds?"Duyệt ảnh chuẩn gốc trước khi tạo biến thể này.":
-      job.status==="Chờ mẫu"?"Duyệt mẫu nhân vật để mở khung này.":"Duyệt ảnh chuẩn bối cảnh để mở khung này."):"")+
+    gallery+(locked?callout(lockMessage[job.status]):"")+
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
     preview+qualityPanel(ui,job)+(job.image&&canApprove?'<div class="actions">'+
     button("Duyệt ảnh","approve-image","small primary",job.id,job.status==="Đã duyệt")+'</div>':"")+
@@ -370,14 +388,16 @@ function imageStudio(data, ui, kind) {
 
 function artOverview(data) {
   const partial=batchOverview(data,"art");
-  if (!data.images.length) return partial||empty("Chưa có công việc hình ảnh","Chạy bước này để chuẩn bị mẫu và prompt cho từng khung.");
+  const research=data.designCast?.length?'<div class="actions">'+button("Hồ sơ tạo hình","design-library","small")+
+    button("Tra cứu vai còn thiếu","research-design","small")+'</div>':"";
+  if (!data.images.length) return research+(partial||empty("Chưa có công việc hình ảnh","Chạy bước này để chuẩn bị mẫu và prompt cho từng khung."));
   const targets=data.steps["2"];
   const samples=targets.find(row=>row.action==="approve-characters");
   const backgrounds=targets.find(row=>row.action==="approve-sets");
   const frames=targets.find(row=>row.action==="gemini");
   const newSamples=data.images.filter(job=>job.kind==="reference").length;
   const shots=data.images.filter(job=>job.kind==="shot").length;
-  return partial+'<p>'+h(newSamples+" việc mẫu nhân vật · "+data.sceneGroups.length+" cụm cảnh · "+shots+" khung truyện")+'</p><div class="actions">'+
+  return research+partial+'<p>'+h(newSamples+" việc mẫu nhân vật · "+data.sceneGroups.length+" cụm cảnh · "+shots+" khung truyện")+'</p><div class="actions">'+
     (samples?button("Mở mẫu nhân vật","node","small",samples.id):"")+
     (backgrounds?button("Mở bối cảnh","node","small",backgrounds.id):"")+
     (frames?button("Mở khung truyện","node","small",frames.id):"")+'</div>';
@@ -445,9 +465,10 @@ export function stepStudio(boot,data,ui,node,repairs="",selectedIssue="") {
   }
 }
 
-export function stepForm(data, models, node, scope, editing) {
+export function stepForm(data, models, node, scope, editing, suggestion) {
   const art = node.action === "art";
-  const canUseAI = ["read","write","review","ai","approve-characters","approve-sets","gemini"].includes(node.action) || art;
+  const imageAI=["approve-characters","approve-sets","gemini"].includes(node.action);
+  const canUseAI = ["read","write","review","ai","approve-script"].includes(node.action) || imageAI || art;
   const list = data.flows[scope].nodes;
   const settings = node.settings || {};
   return '<form class="stack" data-form="step-config">'+
@@ -457,8 +478,19 @@ export function stepForm(data, models, node, scope, editing) {
     field(art?"Chỉ dẫn tạo hình":"Prompt của bước",'<textarea id="config-prompt" name="prompt" rows="4" maxlength="18000">'+h(node.prompt)+'</textarea>')+
     (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("","Tự động dùng Codex khi đã kết nối",settings.artMode||"")+
       option("local","Từ kịch bản trên máy",settings.artMode)+
-      option("codex","Codex soạn prompt",settings.artMode)+'</select>') : "")+
+      option("codex","Codex soạn prompt",settings.artMode)+'</select>')+
+      field("Nguồn tạo hình",'<select name="researchMode">'+option("","Theo cách chuẩn bị đã chọn",settings.researchMode||"")+
+        option("web","Tra cứu web các vai còn thiếu",settings.researchMode)+
+        option("saved","Dùng hồ sơ đã lưu",settings.researchMode)+'</select>') : "")+
     (canUseAI ? modelFields(models,settings,"step",data.defaults) : "")+
+    (imageAI?collapsible("Model duyệt ảnh",modelFields(models,{model:settings.auditModel,effort:settings.auditEffort},
+      "audit",{...data.defaults,...settings})):"")+
+    (node.action==="read"?field("Số đoạn đọc cùng lúc",'<select name="readWorkers">'+
+      option("","Mặc định theo kết nối",settings.readWorkers||"")+option("1","1 · Tuần tự",settings.readWorkers)+
+      option("2","2 · Song song",settings.readWorkers)+'</select>'):"")+
+    (suggestion?'<div class="suggestion-line"><span class="suggest-tag">Suggest</span><div><strong>'+h(suggestion.label)+
+      '</strong><p class="muted">'+h(suggestion.reason)+'</p></div>'+
+      (canUseAI&&suggestion.model?button("Điền đề xuất","suggest-model","small"):"")+'</div>':"")+
     (node.action==="voice" ? field("Cách lấy giọng",'<select name="voiceMode">'+option("local","Tạo trên máy",settings.voiceMode||"local")+
       option("manual","Chờ nhập tệp (Vbee hoặc nguồn khác)",settings.voiceMode)+'</select>') : "")+
     (node.action==="render" ? field("Bố cục video",'<select name="comicLayout">'+option("comic","Trang truyện ghép khung",settings.comicLayout||"comic")+

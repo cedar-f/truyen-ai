@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from uuid import uuid4
 
-from .agents import SKILLS, retry_timeout
+from .agents import SKILLS, CodexTimeout, retry_timeout
 from .contracts import CONTRACTS, validate
 from .store import StoryError, digest, json_text, read_json, write_json
 from .web_auth import USAGE_FIELDS
@@ -16,14 +16,15 @@ from .work_control import WorkStopped, check_cancelled
 
 
 class StudioJobs:
-    def __init__(self):
+    def __init__(self, ledger=None):
         self.lock = threading.Condition()
+        self.ledger = ledger
         self.jobs = {}
         self.active = {}
 
     def start(self, story: str, chapter: int, kind: str, perform, *, scope="2", step="", summary=None,
               surface="", request_text="", source_revision="", chat_id="", review_revision="", image_batch="",
-              image_id="") -> dict:
+              image_id="", parent_job="") -> dict:
         key = (story, kind)
         if kind == "chat":
             key += (chapter, chat_id)
@@ -32,8 +33,10 @@ class StudioJobs:
         with self.lock:
             if key in self.active:
                 raise StoryError("Dự án này đang có công việc cùng loại.")
-            job = StudioJob(story, chapter, kind, scope, step, self.lock)
+            job = StudioJob(story, chapter, kind, scope, step, self.lock, self.ledger)
             job.data.update(surface=surface, requestText=request_text, sourceRevision=source_revision, chatId=chat_id)
+            if parent_job:
+                job.data["parentJob"] = parent_job
             if review_revision:
                 job.data["reviewRevision"] = review_revision
             if image_batch:
@@ -67,6 +70,9 @@ class StudioJobs:
             with self.lock:
                 job.data["ended"] = time.time()
                 try:
+                    if self.ledger and job.data["kind"] != "flow" and not job.data["stepRuns"]:
+                        attempt = job._usage_attempt_locked()
+                        self.ledger.finish(attempt, job.data["state"], job.data["ended"])
                     if summary:
                         write_json(summary, job.data)
                 except OSError as exc:
@@ -84,7 +90,7 @@ class StudioJobs:
         with self.lock:
             busy = any(key[0] == story for key in self.active) if all_jobs else (story, "flow") in self.active
             if include_images:
-                busy = busy or (story, "image") in self.active
+                busy = busy or any((story, kind) in self.active for kind in ("image", "research"))
             if busy:
                 raise StoryError("Chờ công việc đang chạy dừng hoặc hoàn tất để chỉnh dữ liệu.")
             yield
@@ -146,12 +152,27 @@ class StudioJobs:
             if mode == "cancel":
                 job.cancel.set()
                 job.update(stopRequested=mode)
+                for child_id in self.active.values():
+                    child = self.jobs[child_id]
+                    if child.data.get("parentJob") == job.id:
+                        child.cancel.set()
+                        child.update(stopRequested=mode)
             elif mode == "pause" and job.data.get("stepAction") == "write":
                 if not job.cancel.is_set():
                     job.update(stopRequested=mode)
             else:
                 raise StoryError("Lượt này cần đang ở bước Biên kịch để dừng sau đoạn.")
             return deepcopy(job.data)
+
+    def wait_for(self, tag, parent):
+        with self.lock:
+            self.lock.wait_for(lambda: self.jobs[tag].data["ended"] is not None or parent.cancel.is_set())
+            parent.checkpoint()
+            return deepcopy(self.jobs[tag].data)
+
+    def active_job(self, story, kind):
+        with self.lock:
+            return self.active.get((story, kind), "")
 
     def latest(self, story: str, kind: str, chapter: int | None = None, *, chat_id=None) -> dict | None:
         with self.lock:
@@ -165,9 +186,11 @@ class StudioJobs:
 
 
 class StudioJob:
-    def __init__(self, story, chapter, kind, scope, step, lock):
+    def __init__(self, story, chapter, kind, scope, step, lock, ledger=None):
         self.id = uuid4().hex[:16]
         self.lock = lock
+        self.ledger = ledger
+        self.usage_attempt = None
         self.cancel = threading.Event()
         self.data = {
             "id": self.id, "story": story, "chapter": chapter, "kind": kind, "scope": scope, "rootScope": scope, "step": step,
@@ -218,11 +241,15 @@ class StudioJob:
         with self.lock:
             tag = step["id"]
             self.data.update(step=tag, scope=scope, stepAction=step.get("action"), message="", model=None, answer="", value=None)
-            self.data["stepRuns"][f"{scope}:{tag}"] = {
+            started = time.time()
+            report = {
                 "job": self.id, "mark": step["mark"], "flowVersion": flow_version,
-                "state": "running", "started": time.time(), "ended": None,
+                "state": "running", "started": started, "ended": None,
                 "models": [], "usage": {}, "logs": [], "message": "",
             }
+            if self.ledger:
+                report["usageAttempt"] = self.ledger.start(self.data, scope, tag, step.get("title", tag), started)
+            self.data["stepRuns"][f"{scope}:{tag}"] = report
             self.changed_locked()
 
     def finish_step(self, scope, tag, state, message="") -> dict:
@@ -230,6 +257,8 @@ class StudioJob:
             key = f"{scope}:{tag}"
             step = self.data["stepRuns"][key]
             step.update(state=state, ended=time.time(), message=message)
+            if attempt := step.get("usageAttempt"):
+                self.ledger.finish(attempt, state, step["ended"])
             if state == "done":
                 self.data["completed"].append(key)
             self.changed_locked()
@@ -255,8 +284,25 @@ class StudioJob:
         if step and step["ended"] is None and model not in step["models"]:
             step["models"].append(model)
 
-    def stream(self, initial_totals=None):
+    def _usage_attempt_locked(self):
+        if step := self._step_locked():
+            return step.get("usageAttempt")
+        kind = self.data["kind"]
+        if self.ledger and not self.usage_attempt and kind != "flow":
+            title = {"chat": "Chat AI", "repair": "Sửa kịch bản", "image": "Xử lý ảnh", "audition": "Nghe thử giọng",
+                     "research": "Nghiên cứu tạo hình"}
+            self.usage_attempt = self.ledger.start(self.data, self.data["scope"], kind,
+                                                   title.get(kind, kind), self.data["started"])
+        return self.usage_attempt
+
+    def cache_hit(self):
+        with self.lock:
+            if attempt := self._usage_attempt_locked():
+                self.ledger.saved(attempt)
+
+    def stream(self, initial_totals=None, observe=None):
         previous_totals = initial_totals or {}
+        consumed = {}
 
         def emit(*, delta="", usage=None, model=None):
             nonlocal previous_totals
@@ -272,26 +318,64 @@ class StudioJob:
                     for key in USAGE_FIELDS:
                         increment = max(0, total.get(key, 0) - previous_totals.get(key, 0))
                         aggregate[key] = aggregate.get(key, 0) + increment
+                        consumed[key] = consumed.get(key, 0) + increment
                         if step and step["ended"] is None:
                             step["usage"][key] = step["usage"].get(key, 0) + increment
-                    previous_totals = total
+                    previous_totals = {key: max(total.get(key, 0), previous_totals.get(key, 0)) for key in USAGE_FIELDS}
                     self.data["context"] = {
                         "used": (usage.get("last") or {}).get("totalTokens"), "size": usage.get("modelContextWindow"),
                     }
+                if observe and (usage is not None or model):
+                    observe(consumed, model, previous_totals)
                 if delta or model or usage is not None:
                     self.changed_locked()
         return emit
 
+    def model_call(self, provider, options, operation, invoke, *, totals=None, on_totals=None):
+        with self.lock:
+            attempt = self._usage_attempt_locked()
+        identity = getattr(provider, "usage_account", None)
+        key = self.ledger.start_call(attempt, identity() if identity else {}, options, operation) if attempt else None
+
+        def observe(usage, model, last_totals):
+            if on_totals:
+                on_totals(last_totals)
+            if key:
+                self.ledger.observe(key, usage, model)
+
+        state = "error"
+        try:
+            result = invoke(self.stream(totals, observe))
+            if key and result.get("model"):
+                # The streaming response already recorded usage. This also handles a final reroute with no delta.
+                self.ledger.set_call_model(key, result["model"])
+            state = "done"
+            return result
+        except WorkStopped as exc:
+            state = exc.state
+            raise
+        except CodexTimeout:
+            state = "timeout"
+            raise
+        finally:
+            if key:
+                self.ledger.finish_call(key, state)
+
     def codex_turn(self, provider, prompt, options, *, label="Codex", totals=None, **params):
-        if params.get("thread_id"):
-            emit = self.stream(totals)
-        else:
-            emit = None
+        continuing = bool(params.get("thread_id"))
+        previous = totals if continuing else None
+
+        def save_totals(value):
+            nonlocal previous
+            previous = value
 
         def execute():
             self.checkpoint()
             self.set_model(options.get("model"))
-            turn = provider.turn(prompt, options, emit=emit or self.stream(totals), cancel=self.cancel, **params)
+            turn = self.model_call(
+                provider, options, label, lambda emit: provider.turn(prompt, options, emit=emit, cancel=self.cancel, **params),
+                totals=previous, on_totals=save_totals if continuing else None,
+            )
             self.checkpoint()
             self.set_model(turn.get("model"))
             return turn
@@ -339,6 +423,8 @@ class StudioAgent:
         validate(result, schema, role)
         if check:
             check(result)
-        if not path.is_file():
+        if path.is_file():
+            self.job.cache_hit()
+        else:
             write_json(path, result)
         return result

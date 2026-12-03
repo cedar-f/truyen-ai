@@ -17,14 +17,16 @@ flowchart TD
     Z -->|Duyệt| T
 
     T --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
-    T --> F["Chuẩn bị tạo hình, chia cụm cảnh và điền sẵn prompt"]
+    T --> F["Nạp hồ sơ có nguồn, chia cụm và lập storyboard"]
     F --> J["Kế thừa hoặc duyệt mẫu nhân vật"]
     F --> G{"Cụm cảnh có bối cảnh đã duyệt?"}
     G -->|Có| H["Dùng ảnh chuẩn và phiên bản tương ứng"]
     G -->|Chưa có| I["Dựng và duyệt ảnh chuẩn bối cảnh mới"]
-    J --> K["Tạo khung với ảnh chuẩn, mẫu nhân vật và khung trước phù hợp"]
-    H --> K
-    I --> K
+    J --> Y{"Cách gắn nguồn của khung"}
+    H --> Y
+    I --> Y
+    Y -->|Chiếu lại sự kiện| L
+    Y -->|Tạo khung từ mẫu và nguồn đã chọn| K["Sinh ảnh với góc máy, vật mốc và đạo cụ của khung"]
     K --> P{"Kiểm tra độ nét và liên kết"}
     P -->|Cần xem lại| Q["Hiện vấn đề và prompt sửa trong Studio"]
     Q -->|Áp dụng prompt sửa| K
@@ -62,6 +64,8 @@ flowchart TD
 Nếu dùng **Run all with AI**, bước thiếu đầu vào thủ công vẫn dừng để xử lý. Sau khi nhập hoặc duyệt xong, tiếp tục lượt chạy từ kết quả đã lưu. [Theo dõi và hủy công việc](docs/web-studio.md#xem-từng-kết-quả-và-dừng-công-việc).
 
 ## Dựng bối cảnh và kiểm tra khung truyện
+
+Trong Studio v2, chọn hồ sơ tạo hình và vật mốc ở storyboard trước khi sinh khung. Khi kể lại một sự kiện đã duyệt, chọn dùng ảnh gốc hoặc vẽ góc khác từ cùng khung nguồn. Flow có thể tạo giọng độc lập trong lúc xử lý ảnh. [Cấu hình và quy trình v2](docs/v2.md).
 
 1. **Chuẩn bị tạo hình.** Studio gom các khung liền nhau theo địa điểm, mạch thời gian và lớp kể. Khi dùng Codex, AI đọc theo nhóm tối đa sáu khung để đề xuất thêm mốc tách, bố cục, ánh sáng và biến thể. Prompt nền, mẫu nhân vật và từng khung được điền sẵn. Chọn **Từ kịch bản trên máy** tại **Cấu hình bước** nếu muốn chuẩn bị prompt cục bộ.
 2. **Duyệt mẫu nhân vật.** Chương kế thừa ảnh nhận diện đã duyệt. Mẫu mới chốt khuôn mặt, tỷ lệ và góc nhìn. Ngoại trang và đạo cụ lấy từ đúng thời điểm trong kịch bản.

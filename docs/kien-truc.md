@@ -152,7 +152,19 @@ Thùng rác video ghi dấu theo số tập và mã bản xuất. Danh sách vid
 
 ## Sản xuất hình và giọng
 
-Mỗi cảnh kịch bản có một khung tĩnh. Các khung cùng cụm chia sẻ bối cảnh, còn mỗi khung quy định góc máy và diễn xuất riêng. `comic.page_groups` ghép tối đa ba khung liền nhau theo địa điểm, `timeline`, lớp kể và cụm. Khung đang phát được làm nổi. Kết xuất đang dùng `SHOW_BALLOONS=False`. `COMIC_VERSION` tham gia khóa bản xuất để Studio dựng lại khi thuật toán ghép ảnh thay đổi. [Bố cục trang](../src/truyen_ai/comic.py).
+Mỗi cảnh kịch bản có một khung tĩnh. Các khung cùng cụm chia sẻ bối cảnh, còn mỗi khung quy định góc máy và diễn xuất riêng. `comic.page_groups` ghép tối đa ba khung liền nhau theo địa điểm, `timeline`, lớp kể và cụm. `comic.page_boxes` chọn kích thước ô theo storyboard. Khung đang phát được làm nổi. Kết xuất đang dùng `SHOW_BALLOONS=False`. `COMIC_VERSION` tham gia khóa bản xuất để Studio dựng lại khi thuật toán ghép ảnh thay đổi. [Bố cục trang](../src/truyen_ai/comic.py).
+
+### Dữ liệu bổ sung trong v2
+
+| Tệp hoặc bảng | Nhiệm vụ |
+| --- | --- |
+| `character-designs.json`, `design-versions/` và `design-assets/` | Hồ sơ theo mã nhân vật, dữ kiện tham khảo, ảnh so tỷ lệ và ảnh đạo cụ. Phiên bản ảnh được giữ theo hash tệp. |
+| `design-source-drafts.json` | Kết quả tra cứu đang chờ đối chiếu nguồn. |
+| `backgrounds.json` | Phiên bản nền và vật mốc trên mặt bằng. Các nền tiếp tục dùng lại theo bộ. |
+| `image-jobs.json` | Vai trò của ô, mã vật mốc được chọn, liên kết hồi tưởng và phiên bản hồ sơ được áp dụng. `shot_basis` xác định khung cần mở lại. |
+| `usage_attempts` và `usage_calls` | SQLite ghi từng lần chạy bước và các lượt gọi con. Có thể lọc tài khoản hoặc model theo lượt gọi. |
+
+Studio tra chỉ mục FTS5 tạm trên các khung đã duyệt của chương trước trong cùng bộ. Liên kết đã chọn lưu với đường dẫn ảnh bất biến. Job đọc hiểu có thể dùng tối đa hai lượt đồng thời và lưu kết quả theo mã đoạn. Nhánh giọng chạy độc lập với nhánh duyệt hình khi đủ kịch bản. App so hash kịch bản và cấu hình giọng trước khi ghi từng lượt âm thanh. Khi ghép video, Studio chờ cả hai đầu vào. [Hướng dẫn v2](v2.md).
 
 Studio có thể tạo ảnh qua Codex hoặc xuất ZIP để dùng công cụ khác. Giọng cục bộ dùng Piper hoặc VieNeu. Có thể gán giọng cho cả bộ và ghi đè theo vai. Với Vbee, app xuất lời theo mã rồi ánh xạ các tệp âm thanh vào đúng lượt. `media.render` ghép tiếng đã có và SRT theo phút giây thực tế của từng lượt, rồi mã hóa các đoạn video tĩnh bằng FFmpeg. [Ghép hình, tiếng và phụ đề](../src/truyen_ai/media.py).
 

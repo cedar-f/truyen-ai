@@ -112,7 +112,7 @@ def convert_audio(source: Path, output: Path, tempo: float = 1.0, *, cancel=None
     pcm(output)
 
 
-def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: dict, tempo: float = 1.0, *, cancel=None) -> Path:
+def _prepare_audio(run: ChapterRun, line: dict, source: Path, tempo: float = 1.0, *, cancel=None) -> Path:
     source_bytes = source.read_bytes()
     if tempo != 1.0:
         source_bytes += f"\0tempo={tempo:.6f}".encode("ascii")
@@ -125,17 +125,25 @@ def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: d
             output = Path(temp) / "converted.wav"
             convert_audio(source, output, tempo, cancel=cancel)
             output.replace(target)
-    audio[line["id"]] = {
-        "text_hash": text_hash, "speaker": line["speaker"], "file": run.store.relative(target), "origin": origin,
-    }
+    return target
+
+
+def _record_audio(run, line, target, origin, audio):
+    audio[line["id"]] = {"text_hash": digest(line["text"]), "speaker": line["speaker"],
+                         "file": run.store.relative(target), "origin": origin}
     if origin.startswith(LOCAL_ORIGINS):
         audio[line["id"]]["emotion"] = line.get("emotion", "tu-nhien")
     write_json(run.path / "audio.json", audio)
+
+
+def _save_audio(run: ChapterRun, line: dict, source: Path, origin: str, audio: dict, tempo: float = 1.0, *, cancel=None) -> Path:
+    target = _prepare_audio(run, line, source, tempo, cancel=cancel)
+    _record_audio(run, line, target, origin, audio)
     return target
 
 
 def import_audio(run: ChapterRun, line_id: str, source: Path, *, origin: str = "nhap-tep") -> Path:
-    with run.store.lock(run.story_id):
+    with run.store.lock(run.story_id, timeout=3):
         line = next((item for item in audio_lines(run) if item["id"] == line_id), None)
         if line is None:
             raise StoryError(f"Không tìm thấy lượt lời {line_id}.")
@@ -208,7 +216,8 @@ def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=
     explicit_model = model.resolve() if model else None
     if explicit_model and not explicit_model.is_file():
         raise StoryError(f"Không tìm thấy model {explicit_model}.")
-    with run.store.lock(run.story_id):
+    with run.store.lock(run.story_id, timeout=3):
+        approved_hash = run.approved()["script_hash"]
         audio = load_audio(run)
         choices = settings(run.store, run.story_id)
         pending = []
@@ -223,23 +232,34 @@ def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=
                 continue
             pending.append((line, voice_id, desired_origin))
 
-        if not pending:
-            return 0
-        with local_speech(run.store.project) as speech, tempfile.TemporaryDirectory(dir=run.path, prefix="voice-") as temp:
-            raw = Path(temp) / "utterance.wav"
-            for index, (line, voice_id, origin) in enumerate(pending):
+    if not pending:
+        return 0
+    written = 0
+    with local_speech(run.store.project) as speech, tempfile.TemporaryDirectory(dir=run.path, prefix="voice-") as temp:
+        raw = Path(temp) / "utterance.wav"
+        for index, (line, voice_id, origin) in enumerate(pending):
+            check_cancelled(cancel)
+            emotion = line.get("emotion", "tu-nhien")
+            if progress:
+                progress("voice", line["id"], index, len(pending))
+            log(f"Đang đọc · {line['id']} · {line['speaker']} · {voice_id}")
+            speech.speak(voice_id, line["text"], emotion, raw, explicit_model)
+            check_cancelled(cancel)
+            tempo = 1 / EMOTIONS[emotion][1] if origin.startswith("vieneu:") else 1.0
+            target = _prepare_audio(run, line, raw, tempo, cancel=cancel)
+            with run.store.lock(run.story_id, timeout=3):
                 check_cancelled(cancel)
-                emotion = line.get("emotion", "tu-nhien")
-                if progress:
-                    progress("voice", line["id"], index, len(pending))
-                log(f"Đang đọc · {line['id']} · {line['speaker']} · {voice_id}")
-                speech.speak(voice_id, line["text"], emotion, raw, explicit_model)
-                check_cancelled(cancel)
-                tempo = 1 / EMOTIONS[emotion][1] if origin.startswith("vieneu:") else 1.0
-                _save_audio(run, line, raw, origin, audio, tempo, cancel=cancel)
-                if progress:
-                    progress("voice", line["id"], index + 1, len(pending), saved=True)
-        return len(pending)
+                if (run.approved()["script_hash"] != approved_hash
+                        or explicit_model is None and chosen_voice(settings(run.store, run.story_id), line["speaker"]) != voice_id):
+                    raise StoryError("Kịch bản hoặc giọng đọc đã đổi. Chạy lại các lượt chưa có.")
+                audio = load_audio(run)
+                loaded = audio.get(line["id"], {})
+                if not match_audio(run, audio, line) or loaded.get("origin") != origin and loaded.get("origin", "").startswith(LOCAL_ORIGINS):
+                    _record_audio(run, line, target, origin, audio)
+                    written += 1
+            if progress:
+                progress("voice", line["id"], index + 1, len(pending), saved=True)
+    return written
 
 
 def timestamp(samples: int) -> str:

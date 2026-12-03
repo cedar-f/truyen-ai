@@ -95,6 +95,8 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 
 ## Dựng và duyệt hình
 
+Xem [hướng dẫn Studio v2](v2.md) để thiết lập nguồn tạo hình, mặt bằng, storyboard, model đề xuất và nhật ký token.
+
 1. **Chuẩn bị tạo hình** tạo các cụm và điền prompt từ kịch bản đã duyệt. Ở **Cấu hình bước**, tùy chọn tự động dùng Codex nếu đã kết nối. Chọn **Codex soạn prompt** để yêu cầu AI phân cụm và soạn bố cục. Chọn **Từ kịch bản trên máy** để gom khung theo địa điểm, mạch thời gian và lớp kể. Cấu hình của dự án đang làm được giữ khi cập nhật app.
 2. **Duyệt mẫu nhân vật** xử lý các mẫu còn thiếu. Dùng **Thêm mẫu nhân vật** để tạo mẫu bổ sung cho bộ khi cần.
 3. **Dựng bối cảnh** mở từng cụm cảnh. Trong **Bố trí và biến thể**, chỉnh vị trí, ánh sáng, trục nhìn hoặc chọn biến thể cùng địa điểm. Để trống biến thể để dùng bối cảnh gốc. **Tách cụm** đặt lại nhịp mở từ một khung sau trong cùng địa điểm. Tạo hoặc nhập ảnh chuẩn rồi bấm **Duyệt ảnh** để lưu vào thư viện dùng lại ở **Flow 1 → Hồ sơ bộ truyện**.

@@ -928,8 +928,10 @@ class StudioTests(unittest.TestCase):
 
         picture = BytesIO()
         Image.new("RGB", (1280, 720), "#255c5d").save(picture, format="PNG")
+        voice_started = Event()
 
         def generate(prompt, options, references, **kwargs):
+            self.assertTrue(voice_started.wait(3), "Voice should start while the first image is being created")
             deadlines.append(kwargs["timeout"])
             image_requests.append(prompt)
             return {"image": picture.getvalue(), "model": options["model"]}
@@ -940,7 +942,11 @@ class StudioTests(unittest.TestCase):
             file.writeframes(b"\0" * (RATE // 2))
         self.provider.turn = turn
         self.provider.generate_image = generate
-        with patch("truyen_ai.studio.synthesize", side_effect=lambda run, **kw: import_audio(run, "s001-l01", speech)):
+        def speak(run, **kwargs):
+            voice_started.set()
+            return import_audio(run, "s001-l01", speech)
+
+        with patch("truyen_ai.studio.synthesize", side_effect=speak):
             job = self.wait_job(self.studio.start_flow(self.story, 1, {
                 "autoAll": True, "timeoutMinutes": 62, "impactLimit": 4,
             }))
@@ -950,6 +956,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual({62 * 60}, set(deadlines))
         self.assertEqual(3, len(image_requests))
         view = self.view()
+        self.assertEqual("done", view["voiceJob"]["state"])
         self.assertEqual({"timeoutMinutes": 62, "impactLimit": 4}, view["automation"])
         self.assertEqual(4, view["approvalImpactLimit"])
         self.assertEqual([3], [issue["impact"] for issue in view["review"]["sections"][0]["issues"]])
@@ -961,6 +968,7 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(self.store.asset(published["video"]).is_file())
 
     def test_run_all_with_ai_rechecks_legacy_suggestions_before_the_image_gate(self):
+        self.configure("voice", settings={"voiceMode": "manual"})
         self.background()
         path = self.chapter.path / "review.json"
         old = read_json(path)

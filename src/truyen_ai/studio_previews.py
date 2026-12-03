@@ -49,6 +49,8 @@ class BatchPreview:
 
     def append(self, part, total):
         self.state["sections"].append(part)
+        if self.action == "read":
+            self.state["sections"].sort(key=lambda section: int(section["segment_id"][1:]))
         self.state["total"] = total
         write_json(self.path, self.state)
         self.job.progress(self.action, part["segment_id"], len(self.state["sections"]), total, saved=True)

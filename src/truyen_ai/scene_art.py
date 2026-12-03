@@ -13,10 +13,10 @@ PANEL_COMPOSITION = (
     "Vẽ một khung ảnh riêng, không chia ô và không vẽ chữ, nhãn hay bong bóng vào ảnh gốc."
 )
 NARRATION_CAMERAS = (
-    "Mở bằng trung rộng để thấy tư thế, tay và dấu mốc bối cảnh.",
-    "Chuyển sang góc ba phần tư, thấy khuôn mặt và cử chỉ tay theo nhịp nói.",
-    "Dùng trung cảnh từ bên cạnh hoặc qua vai, vẫn nhận ra bối cảnh và hướng nhìn.",
-    "Đổi về trung rộng từ phía chuyển động, nhấn vào dáng người hoặc cử chỉ ở nhịp chốt.",
+    "Mở bằng trung rộng để thấy tư thế, bàn chân và dấu mốc bối cảnh.",
+    "Chuyển sang góc ba phần tư. Lấy biểu cảm hoặc hướng mắt đúng câu đang kể.",
+    "Chọn góc bên hoặc qua vai. Dùng bàn tay, vật mốc hoặc người nghe trong kịch bản để chuyển nhịp.",
+    "Đổi về trung rộng từ phía chuyển động. Nhấn dáng người hoặc cử chỉ ở nhịp chốt.",
 )
 
 
@@ -27,7 +27,7 @@ def vary_narration_camera(scenes, background_by_shot):
         if scene.get("narrative_mode", "hien-tai") != "hien-tai" or len(scene["cast"]) != 1:
             continue
         subject = scene["cast"][0]["character_id"]
-        if any(line.get("kind") == "thoai" and character_key(line["speaker"]) == subject for line in scene["lines"]):
+        if any(line.get("kind") in {"thoai", "ke"} and character_key(line["speaker"]) == subject for line in scene["lines"]):
             groups[(background_by_shot[scene["scene_id"]], subject)].append(scene)
 
     for moments in groups.values():
@@ -145,6 +145,8 @@ def approve_background(run, job, style):
     if old.get("file") != job["file"] or old.get("prompt") != job["prompt"]:
         version += 1
     entry = {key: job[key] for key in ("id", "location", "variant", "file", "prompt", "origin")}
+    if job.get("landmarks"):
+        entry["landmarks"] = job["landmarks"]
     library[job["id"]] = {**entry, "style": style, "version": version}
     write_json(library_file(run), library)
     return version
@@ -165,6 +167,8 @@ def bind_background(run, plan, group, library):
     saved = library.get(tag)
     if saved and run.store.asset(saved["file"]).is_file():
         job.update(**{key: saved[key] for key in ("file", "prompt", "origin", "version")}, approved=True)
+        if saved.get("landmarks"):
+            job["landmarks"] = saved["landmarks"]
     elif group["variant"]:
         job["base_id"] = background_id(identity, "", style)
         base = library.get(job["base_id"])

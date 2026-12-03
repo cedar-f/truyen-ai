@@ -340,3 +340,29 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 .image-quality.flagged{border-color:#efd39f;background:#fffaf0}
 .image-issues{padding-left:18px;margin:0;color:#754407;font-size:13px;overflow-wrap:anywhere}
 @media(max-width:620px){.scene-comparison{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.suggest-tag{display:inline-block;vertical-align:middle;padding:1px 5px;border-radius:5px;background:var(--accent-bg);color:var(--accent-deep);font-size:10px;font-weight:650;line-height:1.5}
+.suggestion-line{display:flex;align-items:flex-start;gap:9px;padding:9px;border:1px solid var(--soft);border-radius:8px}
+.suggestion-line div{flex:1;min-width:0}
+.usage-panel{min-width:0;overflow:hidden}
+.usage-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;padding:16px}
+.usage-filters .actions{align-self:end}
+.usage-totals{display:flex;flex-wrap:wrap;gap:12px 28px;padding:13px 16px;background:var(--page);border-block:1px solid var(--soft)}
+.usage-totals div{display:grid;gap:1px}
+.usage-totals span,.usage-table small{color:var(--muted);font-size:12px}
+.usage-totals strong{font-size:18px;font-variant-numeric:tabular-nums}
+.usage-scroll{overflow:auto}
+.usage-table{width:100%;border-collapse:collapse;text-align:left;min-width:740px}
+.usage-table :is(th,td){padding:9px 12px;border-bottom:1px solid var(--soft);vertical-align:top}
+.usage-table th{font-size:12px;color:var(--muted)}
+.usage-table td{font-size:13px}
+.usage-table small{display:block}
+.usage-number{font-variant-numeric:tabular-nums;text-align:right}
+.usage-pagination{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;color:var(--muted)}
+.usage-call{padding:10px;border:1px solid var(--soft);border-radius:8px}
+.design-card{padding:12px;border:1px solid var(--soft);border-radius:8px;min-width:0}
+.design-card legend{padding:0 5px;font-weight:630}
+.design-facts{display:grid;gap:7px;margin:0}
+.design-facts dt{font-weight:630}
+.design-facts dd{margin:0;color:var(--muted)}
+.design-sources{padding-left:19px;margin:0;overflow-wrap:anywhere}
+.recall-thumb{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:6px;background:var(--page)}

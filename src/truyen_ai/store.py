@@ -112,12 +112,12 @@ class Store:
             db.close()
 
     @contextmanager
-    def lock(self, story_id: str):
+    def lock(self, story_id: str, *, timeout=0):
         self.story(story_id)
         folder = self.story_dir(story_id)
         folder.mkdir(parents=True, exist_ok=True)
         try:
-            with FileLock(folder / ".workflow.lock", timeout=0):
+            with FileLock(folder / ".workflow.lock", timeout=timeout):
                 self.story(story_id)
                 yield
         except Timeout as exc:

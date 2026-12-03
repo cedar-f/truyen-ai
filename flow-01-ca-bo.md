@@ -4,13 +4,13 @@ Flow 1 gọi [Flow 2 — Dựng một chương](flow-02-tung-chuong.md) cho từ
 
 ```mermaid
 flowchart TD
-    A["Chọn bộ theo mã"] --> B["Nạp mục lục, mẫu nhân vật và thư viện bối cảnh"]
+    A["Chọn bộ theo mã"] --> B["Nạp mục lục, hồ sơ tạo hình, mặt bằng và khung sự kiện"]
     B --> C{"Còn chương chưa xuất?"}
     C -->|Có| D["Chọn chương đầu tiên còn chờ"]
     D --> E["Gọi Flow 2 cho chương đó"]
     E -->|Cần duyệt hoặc nhập tệp| F["Hoàn tất việc đang chờ"]
     F -->|Chạy lại Flow 1| C
-    E -->|Đã xuất| G["Ghi bản bàn giao, mẫu và bối cảnh đã duyệt"]
+    E -->|Đã xuất| G["Ghi bản bàn giao và nguồn hình đã duyệt"]
     G -->|Chạy lại Flow 1| C
     C -->|Hết mục lục| H["Kết thúc lượt xử lý"]
 ```
@@ -34,6 +34,8 @@ Dùng `-Manifest` để tạo bộ hoặc nhập nhiều chương từ tệp TXT
 Flow 1 PowerShell dùng `next` dựa trên trạng thái xuất của chương và gọi Flow 2 một chương mỗi lần. Nếu còn việc chờ, lần chạy sau chọn lại chương đó. Sau khi xem bản vừa xuất, chạy lại Flow 1 để đi tiếp. Mỗi lần đổi `-Story`, app lấy văn bản, tiến độ và hồ sơ theo mã bộ được chọn. Dùng `-Data` khi làm việc trên bản sao hoặc thư mục dữ liệu ngoài repo.
 
 ## Hồ sơ chuẩn của mỗi bộ
+
+Với Studio v2, hồ sơ của bộ còn lưu nguồn nghiên cứu tạo hình, ảnh so tỷ lệ, ảnh mẫu đạo cụ và phiên bản mặt bằng. Ở hồi tưởng, nguồn đã chọn trỏ đến đúng chương, khung và tệp ảnh. [Cách khai thác hồ sơ trong Studio v2](docs/v2.md#flow-1--hồ-sơ-dùng-lại).
 
 - **Văn bản và mạch truyện.** Lưu bản văn đã chọn, mã chương và đoạn nguồn, tên riêng, bí danh, các sự kiện theo thời điểm xảy ra, chương tiết lộ và tuyến còn dang dở.
 - **Tạo hình và ngoại trang.** Lưu bộ ảnh nhận diện có phiên bản cho từng nhân vật, mẫu trang phục theo giai đoạn, đạo cụ và phong cách tranh.

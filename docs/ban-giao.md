@@ -4,6 +4,8 @@ Truyện AI Studio chuyển truyện chữ thành video truyện tranh có lời
 
 ## Hồ sơ của một lần bàn giao
 
+Với bản v2, đối chiếu hồ sơ tạo hình, vật mốc, liên kết hồi tưởng và tab **Nhật ký token** sau khi khôi phục dữ liệu. [Hướng dẫn v2](v2.md).
+
 | Hạng mục | Thông tin cần giao và cách xác nhận |
 | --- | --- |
 | Mã nguồn | Địa chỉ repo hoặc tên tệp Git bundle, nhánh, mã commit đầy đủ và ngày bàn giao. Đối chiếu bằng `git rev-parse HEAD` trên máy nhận. |

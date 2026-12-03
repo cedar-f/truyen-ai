@@ -7,10 +7,11 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import image_review, scene_art
+from . import design_library, image_review, scene_art
 from .agents import retry_timeout
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .media import VIDEO_SIZES, export_vbee, ffmpeg, import_audio, preview, render, synthesize
+from .model_suggestions import MODEL_SUGGESTIONS
 from .store import StoryError, digest, json_text, write_bytes, write_json
 from .studio_chats import ChapterChats
 from .studio_flow import ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_GATES, load_flow, save_flow, settings, step_inputs, text, writer_key
@@ -18,11 +19,12 @@ from .studio_jobs import StudioAgent, StudioJobs
 from .studio_previews import PREVIEW_STEPS, BatchPreview, batch_previews, edit_writing_preview
 from .studio_repairs import REPAIR_PROMPT, REPAIR_SCHEMA, repair_comparisons, repair_targets, revised_script, suggest_repairs
 from .studio_state import ChapterState, load, media_url
+from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
 from .work_control import WorkStopped
-from .workflow import ChapterRun
+from .workflow import IMAGE_WAIT_STATES, ChapterRun
 
 AI_TIMEOUT_MINUTES = 60
 REPAIR_STALL_ROUNDS = 2
@@ -42,7 +44,8 @@ class Studio:
     def __init__(self, store, config, provider=None):
         self.store = store
         self.timeout = AI_TIMEOUT_MINUTES * 60 if config.timeout is None else config.timeout
-        self.jobs = StudioJobs()
+        self.usage = UsageLedger(store)
+        self.jobs = StudioJobs(self.usage)
         self.provider = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
 
     def _story(self, story: str) -> Path:
@@ -61,6 +64,25 @@ class Studio:
             return job.data["automation"]["timeoutMinutes"] * 60
         saved = load(self.store.story_dir(run.story_id) / "studio" / "automation.json", {})
         return saved["timeoutMinutes"] * 60 if "timeoutMinutes" in saved else self.timeout
+
+    def _research(self, run, job, *, keys=None, refresh=False):
+        if not getattr(self.provider, "supports_web_research", False):
+            raise StoryError("Nhà cung cấp đang kết nối chưa có tra cứu web trong Studio.")
+        models = self.provider.model_list()
+        preferred = next((item for key in MODEL_SUGGESTIONS["read"]["models"] for item in models if item["id"] == key), None)
+        options = self.provider.options(preferred["id"] if preferred else "",
+                                        "medium" if preferred and "medium" in preferred["efforts"] else "")
+        return design_library.research(run, job, self.provider, options, self._ai_timeout(run, job), keys=keys, refresh=refresh)
+
+    def start_research(self, run, character="", *, refresh=False):
+        with self.jobs.while_idle(run.story_id, all_jobs=True):
+            run.approved()
+
+            def perform(job):
+                result = self._research(run, job, keys=[character] if character else None, refresh=refresh)
+                job.update(message=f"Đã có hồ sơ cho {len(result)} nhân vật.", value={"profiles": len(result)})
+
+            return self.jobs.start(run.story_id, run.number, "research", perform, step="art")
 
     def _flows(self, story: str) -> dict:
         folder = self.store.story_dir(story)
@@ -85,6 +107,7 @@ class Studio:
             "actions": {key: {"title": row[0], "description": row[1], "kind": row[2]}
                         for key, row in ACTIONS.items()},
             "flowActions": FLOW_ACTIONS,
+            "modelSuggestions": MODEL_SUGGESTIONS,
             "voices": [{"id": key, "name": voice_label(key)} for key in available_voices(self.store.project)],
             "auditionText": AUDITION_TEXT, "lineKinds": LINE_KINDS, "narrativeModes": NARRATIVE_MODES,
             "emotions": {key: label for key, (label, _) in EMOTIONS.items()},
@@ -144,13 +167,19 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "backgrounds": backgrounds, "videoSize": target,
+            "designProfiles": design_library.profiles(run),
+            "designDrafts": design_library.source_drafts(run),
+            "designFields": design_library.DESIGN_FIELDS,
+            "designCast": [{"id": item["id"], "name": item["name"]} for item in design_library.chapter_cast(run).values()]
+            if snapshot.script_ok else [],
+            "researchJob": self.jobs.latest(story, "research", chapter),
             "chapterReferences": [{**ref, "image": media_url(ref["file"])}
                                   for ref in (snapshot.plan or {}).get("references", {}).values()
                                   if ref["file"] and self.store.asset(ref["file"]).is_file()],
             "lines": snapshot.lines, "voices": snapshot.voices, "videos": snapshot.versions(),
             "handoff": (snapshot.published or {}).get("handoff"),
             "candidateRevision": snapshot.candidate_revision, "references": references,
-            "flowJob": flow_job, "imageJob": image_job,
+            "flowJob": flow_job, "imageJob": image_job, "voiceJob": self.jobs.latest(story, "voice", chapter),
             "chats": chats, "chatId": selected_id, "chatJob": chat_job, "chat": messages,
         }
 
@@ -311,6 +340,7 @@ class Studio:
                              issue_number: int | None = None, guidance: str = "", scene_draft=None) -> dict | None:
         with self.jobs.while_idle(run.story_id):
             state, targets, rows, defaults = self._repair_state(run, revision)
+            approval = next(row for row in rows if row["action"] == "approve-script")
             selected = None
             if scene_id:
                 selected = next((target for target in targets if target["id"] == scene_id), None)
@@ -338,7 +368,7 @@ class Studio:
                 return None
 
             review = next((row for row in rows if row["action"] == "review"), None)
-            choices = model_choices(defaults, review["settings"] if review else {})
+            choices = model_choices(defaults, review["settings"] if review else {}, approval["settings"])
             draft = scene_draft if scene_draft is not None else repairs["suggestions"].get(scene_id, {}).get("revised")
 
             def perform(job):
@@ -349,7 +379,7 @@ class Studio:
 
             return self.jobs.start(
                 run.story_id, run.number, "repair", perform,
-                step=next(row["id"] for row in rows if row["action"] == "approve-script"), review_revision=revision,
+                step=approval["id"], review_revision=revision,
             )
 
     def _generate_script_repairs(self, run, state, job, options, pending, path, repairs, *,
@@ -562,9 +592,37 @@ class Studio:
         )
         return snapshot.nodes(scope, flows[scope], defaults, chapter_done=chapter_done)
 
+    def _start_parallel_voice(self, run, job, rows, flow_version):
+        with self.jobs.lock:
+            if active := self.jobs.active_job(run.story_id, "voice"):
+                return active if self.jobs.get(active)["chapter"] == run.number else ""
+            step = next((row for row in rows if row["action"] == "voice" and row["status"] == "ready"
+                         and row["settings"].get("voiceMode") != "manual"), None)
+            if step is None:
+                return ""
+
+            def perform(child):
+                child.begin_step("2", step, flow_version)
+                try:
+                    synthesize(run, log=child.log, cancel=child.cancel, progress=child.progress)
+                    child.checkpoint()
+                    self.record(run, "2", step, child.id)
+                except WorkStopped as exc:
+                    self._finish_step(run, child, "2", step["id"], exc.state, str(exc))
+                    raise
+                except Exception as exc:
+                    self._finish_step(run, child, "2", step["id"], "error", str(exc))
+                    raise
+                self._finish_step(run, child, "2", step["id"], "done")
+                child.result_saved()
+
+            return self.jobs.start(run.story_id, run.number, "voice", perform, step=step["id"],
+                                   source_revision=job.data["sourceRevision"], parent_job=job.id)["id"]
+
     def _execute(self, run, job, scope, target, instruction, requested, *,
                  auto_repair=False, repair_mode="", review_revision="", auto_all=False) -> bool:
         attempted = set()
+        voice_job = ""
         impact_limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT) if auto_all else None
         while True:
             job.checkpoint()
@@ -594,6 +652,23 @@ class Studio:
                     if step is None:
                         return True
             tag, action = step["id"], step["action"]
+            if auto_all and scope == "2" and not target and action in IMAGE_KIND_BY_GATE and not voice_job:
+                voice_job = self._start_parallel_voice(run, job, rows, versions["2"])
+                if voice_job:
+                    job.log("Tạo giọng song song với nhánh hình ảnh.")
+            if scope == "2" and action in {"voice", "render"}:
+                active = voice_job or self.jobs.active_job(run.story_id, "voice")
+                if active and self.jobs.get(active)["chapter"] == run.number:
+                    sound = self.jobs.wait_for(active, job)
+                    voice_job = ""
+                    if sound["state"] != "done":
+                        job.update(state="waiting" if sound["state"] != "error" else "error",
+                                   step=sound["step"], scope="2", stepAction="voice",
+                                   message=sound["message"] or "Giọng đọc chưa hoàn tất. Chạy tiếp các lượt còn thiếu.")
+                        return False
+                    if target and action == "voice":
+                        return True
+                    continue
             if action in GATES and step["status"] == "done" and not (auto_all and action == "approve-script"):
                 return True
             if action == "approve-script" and (repair_mode or ((auto_repair or auto_all) and not target)):
@@ -652,9 +727,9 @@ class Studio:
             if target:
                 return True
 
-    def _batch_script_fixes(self, run, state, job, review_step, defaults, requested, mode, guidance, *, impact_limit):
+    def _batch_script_fixes(self, run, state, job, review_step, approval_step, defaults, requested, mode, guidance, *, impact_limit):
         targets = repair_targets(state.script, state.review, errors_only=mode == "errors", impact_limit=impact_limit)
-        choices = model_choices(defaults, review_step["settings"], requested)
+        choices = model_choices(defaults, review_step["settings"], approval_step["settings"], requested)
         options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
         key = digest(json_text([REPAIR_PROMPT, REPAIR_SCHEMA, mode, options, guidance, impact_limit]))[:16]
         path = self._repair_file(state).with_name(f"{state.review_revision}-batch-{key}.json")
@@ -745,7 +820,7 @@ class Studio:
                     mode_label = "lỗi" if mode == "errors" else "lỗi và góp ý"
                     job.log(f"AI đang sửa {mode_label} theo báo cáo hiện tại.")
                     guidance = "\n".join(filter(None, (step.get("prompt"), instruction)))
-                    fixes, stage = self._batch_script_fixes(run, state, job, review, defaults, requested, mode, guidance,
+                    fixes, stage = self._batch_script_fixes(run, state, job, review, step, defaults, requested, mode, guidance,
                                                            impact_limit=impact_limit)
                     if not fixes:
                         message = summary + " AI chưa đưa ra bản sửa cho các nhận xét còn lại."
@@ -794,14 +869,14 @@ class Studio:
 
     def _save_step_run(self, run, scope, tag, report):
         path = run.path / "studio" / "step-runs.json"
-        with self.store.lock(run.story_id):
+        with self.store.lock(run.story_id, timeout=3):
             records = load(path, {})
             records[f"{scope}:{tag}"] = report
             write_json(path, records)
 
     def record(self, run, scope, step, job_id, *, usage=None, result=None, model=None) -> None:
         path = run.path / "studio" / "steps.json"
-        with self.jobs.lock, self.store.lock(run.story_id):
+        with self.jobs.lock, self.store.lock(run.story_id, timeout=3):
             records = load(path, {})
             if step["action"] == "write":
                 records.pop("manual-script", None)
@@ -828,14 +903,20 @@ class Studio:
         if action in PREVIEW_STEPS:
             batch = BatchPreview(run, action, state.script_hash, job)
             if action == "read":
-                run.read_source(on_section=batch.append)
+                workers = int(conf.get("readWorkers", "2" if getattr(self.provider, "supports_parallel_turns", False) else "1"))
+                run.read_source(on_section=batch.append, workers=workers)
             elif action == "write":
                 run.write_script(on_section=batch.append, edits=batch.state["edits"], checkpoint=job.checkpoint)
             elif action == "review":
                 run.review(on_section=batch.append)
             else:
+                prepare_web = conf.get("researchMode", "web" if art_codex else "saved") == "web"
+                profiles = design_library.profiles(run)
+                if prepare_web and getattr(self.provider, "supports_web_research", False):
+                    profiles = self._research(run, job)
                 run.prepare(local_prompts=not art_codex, instructions=guidance if not art_codex else "",
-                            regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint)
+                            regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint,
+                            profiles=profiles)
             batch.complete()
         elif action == "voice":
             if conf.get("voiceMode") != "manual":
@@ -1030,8 +1111,8 @@ class Studio:
 
     @staticmethod
     def _image_inputs(run, plan, item, revision):
-        if run.job_status(plan, item) in {"Chờ mẫu", "Chờ bối cảnh"}:
-            raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi tạo khung này.")
+        if run.job_status(plan, item) in IMAGE_WAIT_STATES:
+            raise StoryError("Kiểm tra storyboard, mẫu nhân vật hoặc vật mốc trước khi tạo khung này.")
         request = run.image_request(plan, item)
         if revision != request["revision"]:
             raise StoryError("Cảnh, prompt hoặc ảnh tham chiếu vừa thay đổi. Nạp lại trước khi tạo.")
@@ -1068,15 +1149,23 @@ class Studio:
         return self.jobs.start(run.story_id, run.number, "image", record_image_step, step=node["id"],
                                source_revision=digest(run.source()), image_batch=batch, image_id=tag)
 
-    def _generate_image(self, run, job, tag, request, references, options, target, *, repair="", audit=True) -> str:
+    def _audit_options(self, node, options):
+        settings = node["settings"]
+        model, effort = settings.get("auditModel"), settings.get("auditEffort")
+        return self.provider.options(model or options.get("model", ""), effort or "") if model or effort else options
+
+    def _generate_image(self, run, job, tag, request, references, options, target, *,
+                        repair="", audit=True, audit_options=None) -> str:
         job.log(f"Đang tạo ảnh bằng Codex · {tag}")
         prompt = request["prompt"]
         if repair:
             prompt += "\n\nChỉnh trực tiếp khung cần sửa đã đính kèm\n" + repair
         def generate():
             job.checkpoint()
-            return self.provider.generate_image(prompt, options, list(dict.fromkeys(references)),
-                                                emit=job.stream(), timeout=self._ai_timeout(run, job), cancel=job.cancel)
+            return job.model_call(self.provider, options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
+                prompt, options, list(dict.fromkeys(references)), emit=emit, timeout=self._ai_timeout(run, job),
+                cancel=job.cancel,
+            ))
 
         result = retry_timeout(generate, job.log, f"Tạo ảnh {tag}")
         job.checkpoint()
@@ -1093,7 +1182,7 @@ class Studio:
                 output = current.import_image(tag, source, "codex-imagegen", expected_revision=request["revision"])
         job.result_saved()
         if audit:
-            self._audit_image(current, job, tag, options, target)
+            self._audit_image(current, job, tag, audit_options or options, target)
         return media_url(self.store.relative(output))
 
     def _audit_image(self, run, job, tag, options, target):
@@ -1102,6 +1191,17 @@ class Studio:
         if item.get("group"):
             return image_review.inspect(run, plan, item, self.provider, job, options, self._ai_timeout(run, job), target)
         return {}
+
+    @staticmethod
+    def _resize_image(run, job, item, revision, target):
+        tag = item["id"]
+        job.log(f"Tăng kích thước ảnh · {tag}")
+        with tempfile.TemporaryDirectory(prefix="truyen-ai-upscale-") as folder:
+            output = Path(folder) / "upscaled.png"
+            image_review.upscale(run.store.asset(item["file"]), output, target)
+            job.checkpoint()
+            run.import_image(tag, output, "upscaled", expected_revision=revision)
+        job.result_saved()
 
     def _auto_image_gate(self, run, state, step, defaults, flow, job, requested):
         plan = self._require_image_plan(state)
@@ -1125,6 +1225,7 @@ class Studio:
             return f"{message} {account['notice']}" if account.get("notice") else message
         choices = model_choices(defaults, step["settings"], requested)
         options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+        audit_options = self._audit_options(step, options)
         job.configure_model(options)
         target = self._video_size(flow)
         for index, tag in enumerate(tags):
@@ -1133,9 +1234,14 @@ class Studio:
             plan = run.plan()
             item = run.job(plan, tag)
             status = run.job_status(plan, item)
-            if status in {"Chờ mẫu", "Chờ bối cảnh"}:
-                return f"{tag} đang {status.lower()}. Duyệt đầu vào rồi chạy tiếp."
+            if status in IMAGE_WAIT_STATES:
+                return f"{tag} đang {status.lower()}. Xem storyboard hoặc duyệt đầu vào rồi chạy tiếp."
             if status in {"Chờ ảnh", "Cần tạo lại"}:
+                if kind == "shot" and run.reuse_recall(tag):
+                    job.cache_hit()
+                    job.log(f"Dùng lại khung hồi tưởng đã duyệt · {tag}")
+                    job.progress("image", "", index + 1, len(tags), saved=True)
+                    continue
                 revision = run.image_request(plan, item)["revision"]
                 request, references = self._image_inputs(run, plan, item, revision)
                 self._generate_image(run, job, tag, request, references, options, target, audit=False)
@@ -1143,8 +1249,13 @@ class Studio:
                 plan = run.plan()
                 item = run.job(plan, tag)
                 quality = image_review.summary(run, plan, item, target)
+                if quality and quality["canUpscale"] and not quality["checked"] and not attempt:
+                    self._resize_image(run, job, item, run.image_request(plan, item)["revision"], target)
+                    plan = run.plan()
+                    item = run.job(plan, tag)
+                    quality = image_review.summary(run, plan, item, target)
                 if not quality or not quality["checked"]:
-                    report = image_review.inspect(run, plan, item, self.provider, job, options,
+                    report = image_review.inspect(run, plan, item, self.provider, job, audit_options,
                                                   self._ai_timeout(run, job), target)
                     if report.get("error"):
                         return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
@@ -1161,11 +1272,7 @@ class Studio:
                     return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
                 source = run.store.asset(item["file"])
                 if quality["canUpscale"]:
-                    with tempfile.TemporaryDirectory(prefix="truyen-ai-upscale-") as folder:
-                        output = Path(folder) / "upscaled.png"
-                        image_review.upscale(source, output, target)
-                        job.checkpoint()
-                        run.import_image(tag, output, "upscaled", expected_revision=revision)
+                    self._resize_image(run, job, item, revision, target)
                 else:
                     request, references = self._image_inputs(run, plan, item, revision)
                     request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
@@ -1191,7 +1298,8 @@ class Studio:
             def perform(job):
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
                 job.configure_model(options)
-                image = self._generate_image(run, job, tag, request, references, options, target, repair=repair)
+                image = self._generate_image(run, job, tag, request, references, options, target, repair=repair,
+                                             audit_options=self._audit_options(node, options))
                 job.update(value={"image": image})
                 return f"Đã nhận ảnh {tag}. Mở ảnh để duyệt."
 
@@ -1211,6 +1319,7 @@ class Studio:
                 job.update(value=progress)
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
                 job.configure_model(options)
+                audit_options = self._audit_options(node, options)
                 for item in items:
                     job.checkpoint()
                     tag = item["id"]
@@ -1226,7 +1335,7 @@ class Studio:
                         raise StoryError(f"Công việc {tag} vừa thay đổi. Kiểm tra rồi chạy các ảnh còn thiếu.")
                     revision = current.image_request(fresh_plan, fresh_item)["revision"]
                     request, references = self._image_inputs(current, fresh_plan, fresh_item, revision)
-                    self._generate_image(current, job, tag, request, references, options, target)
+                    self._generate_image(current, job, tag, request, references, options, target, audit_options=audit_options)
                     progress = {**progress, "completed": progress["completed"] + 1, "current": ""}
                     job.update(value=progress)
                     job.result_saved()
@@ -1256,22 +1365,16 @@ class Studio:
             if not item.get("group") or run.job_status(plan, item) not in {"Chờ duyệt", "Đã duyệt"}:
                 raise StoryError("Mở một khung hiện tại đã có ảnh để kiểm tra.")
             self._image_inputs(run, plan, item, revision)
-            flow, node, choices = self._image_step(run, "shot")
+            flow, node, choices = self._image_step(run, item["kind"])
             target = self._video_size(flow)
             if upscale and not (image_review.summary(run, plan, item, target) or {}).get("canUpscale"):
                 raise StoryError("Chỉ tăng kích thước cho khung đang thiếu điểm ảnh và không có cảnh báo khác.")
-            source = run.store.asset(item["file"])
-
             def perform(job):
                 if upscale:
-                    job.log(f"Tăng kích thước ảnh · {tag}")
-                    with tempfile.TemporaryDirectory(prefix="truyen-ai-upscale-") as folder:
-                        path = Path(folder) / "upscaled.png"
-                        image_review.upscale(source, path, target)
-                        job.checkpoint()
-                        run.import_image(tag, path, "upscaled", expected_revision=revision)
+                    self._resize_image(run, job, item, revision, target)
                     return f"Đã tăng kích thước {tag}. Mở ảnh để duyệt."
                 options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+                options = self._audit_options(node, options)
                 job.configure_model(options)
                 report = self._audit_image(run, job, tag, options, target)
                 if report.get("error"):

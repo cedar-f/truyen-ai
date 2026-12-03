@@ -4,14 +4,17 @@ from __future__ import annotations
 import re
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import scene_art
+from . import design_library, scene_art
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
+
+IMAGE_WAIT_STATES = {"Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
 
 
 def split_source(source: str, limit: int) -> list[str]:
@@ -62,6 +65,20 @@ def adjacent_context(text: str, *, start: bool, budget: int = 240) -> str:
         excerpt = text[:budget].rsplit(" ", 1)[0]
         return excerpt + "…"
     return "…" + text[-budget:].split(" ", 1)[-1]
+
+
+def focused_continuity(reports, excerpt):
+    words = set(design_library.search_text(excerpt).split())
+    result = []
+    for index, report in enumerate(reports):
+        summary = {"chapter": report["chapter"]}
+        for key in ("events", "open_threads", "revealed"):
+            entries = report[key]
+            ranked = sorted(entries, key=lambda row: len(words.intersection(
+                word for word in design_library.search_text(row["text"]).split() if len(word) >= 3)), reverse=True)
+            summary[key] = ranked[:3 if index == 0 else 2]
+        result.append(summary)
+    return result
 
 
 def prompts_from_script(request: dict) -> dict:
@@ -116,7 +133,7 @@ class ChapterRun:
             "source": excerpt,
             "previous_context": adjacent_context(segments[index - 1], start=False) if index else "",
             "next_context": adjacent_context(segments[index + 1], start=True) if index + 1 < len(segments) else "",
-            "continuity": continuity["reports"],
+            "continuity": focused_continuity(continuity["reports"], excerpt),
             "relevant_states": continuity["relevant_states"],
         }
 
@@ -210,9 +227,13 @@ class ChapterRun:
                         raise StoryError(f"{tag} có {len(scenes)} cảnh, cần từ 1 đến {scene_limit}.")
                     self.validate_scenes(scenes, tag)
 
+                context = design_library.search_text(" ".join((base["source"], base["previous_context"],
+                                                              base["next_context"], json_text(facts))))
+                relevant_names = [name for name in canonical if f" {design_library.search_text(name)} " in f" {context} "]
+                relevant_names.extend(person["name"] for person in previous_scene.get("cast", []))
                 script = self.runner.run("write", tag, {
                     **base, "facts": facts, "previous_scene": previous_scene,
-                    "scene_limit": scene_limit, "existing_names": canonical,
+                    "scene_limit": scene_limit, "existing_names": list(dict.fromkeys(relevant_names)),
                 }, check=check)
                 check(script)
                 scenes = script["scenes"]
@@ -243,17 +264,35 @@ class ChapterRun:
                 write_json(path, self._write_sections(segments))
             return self._review()
 
-    def read_source(self, limit: int = 1600, scene_limit: int = 4, *, on_section=None) -> dict:
+    def read_source(self, limit: int = 1600, scene_limit: int = 4, *, on_section=None, workers=1) -> dict:
         with self.store.lock(self.story_id):
             segments = self._chunk_source(limit, scene_limit)
-            sections = []
-            for index in range(len(segments)):
-                base = self.segment_payload(segments, index)
+            payloads = [self.segment_payload(segments, index) for index in range(len(segments))]
+
+            def read(base):
                 tag = base["segment_id"]
-                part = {"segment_id": tag, "facts": self.runner.run("read", tag, base)}
+                return {"segment_id": tag, "facts": self.runner.run("read", tag, base)}
+
+            sections = []
+
+            def save(part):
                 sections.append(part)
                 if on_section:
                     on_section(part, len(segments))
+
+            if workers == 1 or len(payloads) < 2:
+                for base in payloads:
+                    save(read(base))
+            else:
+                with ThreadPoolExecutor(max_workers=min(workers, 2)) as executor:
+                    futures = [executor.submit(read, base) for base in payloads]
+                    try:
+                        for pending in as_completed(futures):
+                            save(pending.result())
+                    finally:
+                        for pending in futures:
+                            pending.cancel()
+            sections.sort(key=lambda part: int(part["segment_id"][1:]))
             record = {"segments_hash": digest(json_text(segments)), "sections": sections}
             write_json(self.path / "reading.json", record)
             return record
@@ -452,7 +491,7 @@ class ChapterRun:
         return result
 
     def prepare(self, local_prompts: bool = False, *, instructions: str = "", regenerate: bool = False,
-                on_section=None, checkpoint=None) -> dict:
+                on_section=None, checkpoint=None, profiles=None) -> dict:
         with self.store.lock(self.story_id):
             approved = self.approved()
             plan_path = self.path / "image-jobs.json"
@@ -470,10 +509,13 @@ class ChapterRun:
                 for scene in scenes:
                     if override := overrides.get(scene["scene_id"]):
                         scene.update(shot=override, shot_override=override)
+            if profiles is not None:
+                design_library.bind_scene_briefs(self, scenes, previous_plan if same_script else {})
             previous = self.store.continuity(self.story_id, self.number)
             states = {(row["character_id"], row["timeline"]): row for row in previous["all_states"]}
             known = self.store.references(self.story_id)
             references, jobs = {}, []
+            aliases = design_library.character_aliases(profiles or {})
             locations = {state["timeline"]: state["location"] for state in states.values() if state.get("location")}
             for scene in scenes:
                 timeline = slug(scene["timeline"]) or "hien-tai"
@@ -481,7 +523,9 @@ class ChapterRun:
                 locations[timeline] = scene["location"]
                 for cast in scene["cast"]:
                     name = cast["name"].strip()
-                    key = character_key(name)
+                    raw = character_key(name)
+                    key = aliases.get(raw, raw)
+                    reference_name = profiles[key]["name"] if key != raw else name
                     before = states.get((key, timeline), {})
                     state = {
                         "character_id": key, "name": name, "timeline": timeline, "location": scene["location"],
@@ -490,7 +534,7 @@ class ChapterRun:
                     }
                     cast.update(state)
                     states[(key, timeline)] = state
-                    references[key] = known.get(key, {"character_id": key, "name": name, "version": 0, "file": "", "origin": ""})
+                    references[key] = known.get(key, {"character_id": key, "name": reference_name, "version": 0, "file": "", "origin": ""})
 
             library = scene_art.background_library(self)
             old_groups = (previous_plan or {}).get("scene_groups", {})
@@ -508,6 +552,10 @@ class ChapterRun:
                 "scene_groups": groups,
                 "background_jobs": dict((previous_plan or {}).get("background_jobs", {})) if same_script and same_style else {},
             }
+            if profiles:
+                plan["character_designs"] = {key: profiles[key] for key in references if key in profiles}
+                for scene in scenes:
+                    scene.setdefault("design_active", any(cast["character_id"] in profiles for cast in scene["cast"]))
             by_shot = {}
             for group in groups.values():
                 scene_art.bind_background(self, plan, group, library)
@@ -689,10 +737,24 @@ class ChapterRun:
         group = plan["scene_groups"][job["group"]]
         background = plan["background_jobs"][group["background"]]
         files = [plan["references"][key]["file"] for key in job["references"]]
-        return digest(json_text([
+        inputs = [
             group["id"], group["staging"], background["id"], background["file"], background["version"],
             background["prompt"], files, job["prompt"],
-        ]))
+        ]
+        scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), {})
+        active = scene.get("design_active")
+        if active:
+            profiles = plan.get("character_designs", {})
+            inputs.append([profiles[key]["version"] for key in job["references"] if key in profiles])
+        if scene.get("equipment_boards"):
+            inputs.append(scene["equipment_boards"])
+        recall = design_library.selected_recall(scene)
+        if recall:
+            inputs.append((recall["revision"], scene["recall"]["mode"]))
+        if scene.get("landmarks"):
+            by_id = {item["id"]: item for item in background.get("landmarks", [])}
+            inputs.append([by_id.get(key) for key in scene["landmarks"]])
+        return digest(json_text(inputs))
 
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
         if not job.get("group"):
@@ -743,8 +805,14 @@ class ChapterRun:
                 and (not job["file"] or job.get("needs_regeneration")) and self.background_base(plan, job) is None):
             return "Chờ bối cảnh"
         if job.get("group"):
+            scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), {})
+            memory = scene.get("recall", {})
+            if memory.get("needsReview") and not memory.get("mode"):
+                return "Chờ chọn hồi tưởng"
             group = plan["scene_groups"][job["group"]]
             background = plan["background_jobs"][group["background"]]
+            if set(scene.get("landmarks", [])) - {item["id"] for item in background.get("landmarks", [])}:
+                return "Chờ vật mốc"
             if not background["approved"] or not background["file"] or not self.store.asset(background["file"]).is_file():
                 return "Chờ bối cảnh"
         if job["file"] and self.store.asset(job["file"]).is_file():
@@ -795,9 +863,19 @@ class ChapterRun:
                 "Tạo một ảnh mẫu nhân vật nằm ngang. Thể hiện chính diện, góc ba phần tư, góc nghiêng và toàn thân "
                 "với cùng khuôn mặt, tỷ lệ cơ thể, ngoại trang và đạo cụ. Nền đơn giản, ánh sáng rõ."
             )
+            profile = plan.get("character_designs", {}).get(job["character_id"])
+            if profile:
+                details.append("Hồ sơ tạo hình v" + str(profile["version"]) + "\n" +
+                               design_library.design_text(profile) +
+                               "\nTạo thiết kế riêng. Cho thấy toàn thân trên một đường chân rõ và tách hình đạo cụ quan trọng khi cần.")
+                references.extend({"name": profile["name"] + " · " + design_library.BOARDS[board],
+                                   "file": file, "version": profile["version"], "role": board}
+                                  for board, file in profile.get("boards", {}).items() if self.store.asset(file).is_file())
         elif job["kind"] == "background":
             details.append("Tạo một ảnh toàn cảnh thiết lập không gian ngang 16:9, nền rõ từng lớp. "
                            "Lưu ảnh này làm mẫu bối cảnh để giữ vị trí các dấu mốc khi đổi góc máy.")
+            if job.get("landmarks"):
+                details.append("Mặt bằng đã lưu\n" + "\n".join(f"{row['label']} · {row['position']}" for row in job["landmarks"]))
             if base := self.background_base(plan, job):
                 references.append(self.background_ref(base, "base"))
         else:
@@ -820,6 +898,25 @@ class ChapterRun:
                 ]
                 if cast:
                     details.append("Vai trong khung\n" + "\n".join(cast))
+                if scene.get("design_active"):
+                    profiles = plan.get("character_designs", {})
+                    clues = [profiles[key]["name"] + " · " +
+                             " · ".join(profiles[key][field] for field in ("scale", "acting", "equipment") if profiles[key].get(field))
+                             for key in job["references"] if key in profiles]
+                    if clues:
+                        details.append("Hồ sơ để giữ tạo hình\n" + "\n".join(clues) +
+                                       "\nChỉ vẽ đạo cụ được dùng ở cảnh này. So tỷ lệ người trên cùng mặt phẳng.")
+                    scale_added = False
+                    for key in job["references"]:
+                        profile = profiles.get(key, {})
+                        for board, file in profile.get("boards", {}).items():
+                            requested = (board == "scale" and not scale_added and
+                                         (len(scene["cast"]) > 1 or scene.get("panel_role") == "wide")) or (
+                                             board == "equipment" and key in scene.get("equipment_boards", []))
+                            if requested and self.store.asset(file).is_file():
+                                references.append({"name": profile["name"] + " · " + design_library.BOARDS[board],
+                                                   "file": file, "version": profile["version"], "role": board})
+                                scale_added |= board == "scale"
                 mode = scene.get("narrative_mode")
                 if mode in NARRATIVE_MODES:
                     details.append("Lớp kể của hình " + NARRATIVE_MODES[mode].lower() +
@@ -836,12 +933,24 @@ class ChapterRun:
                     keep = "\n".join(filter(None, (
                         f"Giữ mặt bằng và dấu mốc của ảnh chuẩn {background['title']}. "
                         "Đổi góc nhìn theo cỡ cảnh, giữ trục nhân vật và hướng nhìn trừ khi kịch bản đổi vị trí.",
-                        group["staging"], scene_art.mode_note(group),
+                        "" if scene.get("landmarks") else group["staging"], scene_art.mode_note(group),
                     )))
                     acting = self.acting(scene)
                     change = scene["shot"] + (f"\nSắc thái thoại để tham khảo {acting}. "
                                               "Ưu tiên diễn biến được mô tả trong khung." if acting else "")
                     details.extend(["Chi tiết cần giữ\n" + keep, "Thay đổi ở khung này\n" + change])
+                    recall = design_library.selected_recall(scene)
+                    if recall and scene["recall"].get("mode") == "redraw":
+                        references.append({**recall, "name": f"Chương {recall['chapter']} · {recall['scene']} · {recall['title']}",
+                                           "version": recall["revision"][:8], "role": "event"})
+                        details.append("Hồi tưởng lại từ khung nguồn đã đính kèm. Giữ đúng không gian, vật mốc và trạng thái "
+                                       "nhân vật của sự kiện. Chỉ đổi góc máy hoặc biểu cảm theo storyboard.")
+                    selected = set(scene.get("landmarks", []))
+                    if selected:
+                        points = [f"{item['label']} · {item['position']}" for item in background.get("landmarks", [])
+                                  if item["id"] in selected]
+                        details.append("Vật mốc đã xác nhận cho khung, ưu tiên hơn mô tả bố trí cũ\n" + "\n".join(points) +
+                                       "\nGiữ vị trí trên mặt bằng. Giữ vùng trống và các vật bị khuất theo góc máy.")
                     if background["approved"] and self.store.asset(background["file"]).is_file():
                         references.append(self.background_ref(background))
                     earlier = self.previous_shot(plan, job) if with_previous else None
@@ -849,7 +958,8 @@ class ChapterRun:
                         references.append({"name": earlier["id"] + " · " + earlier["title"],
                                            "file": earlier["file"], "version": 0, "role": "previous"})
         if references:
-            roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh",
+            roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
+                     **design_library.BOARDS,
                      "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh"}
             names = []
             for ref in references:
@@ -875,7 +985,7 @@ class ChapterRun:
         with self.store.lock(self.story_id):
             plan = self.plan()
             job = self.job(plan, job_id)
-            if self.job_status(plan, job) in {"Chờ mẫu", "Chờ bối cảnh"}:
+            if self.job_status(plan, job) in IMAGE_WAIT_STATES:
                 raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi xuất bộ tệp của khung.")
             request = self.image_request(plan, job)
             references = request["references"]
@@ -912,11 +1022,109 @@ class ChapterRun:
                     job["needs_regeneration"] = True
                 write_json(self.path / "image-jobs.json", plan)
 
-    def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "") -> Path:
+    def shot_brief(self, job_id):
+        plan = self.plan()
+        item = self.job(plan, job_id)
+        scene = next((row for row in plan["scenes"] if row["scene_id"] == job_id), None)
+        if not scene or not item.get("group"):
+            raise StoryError("Chuẩn bị hình và bối cảnh theo Flow 2 trước khi lập storyboard.")
+        background = plan["background_jobs"][plan["scene_groups"][item["group"]]["background"]]
+        memory = scene.get("recall") or design_library.recall_options(self, [scene]).get(job_id, {})
+        profiles = design_library.profiles(self)
+        return {
+            "scene": job_id, "title": scene["title"], "shot": scene["shot"],
+            "panel": scene.get("panel_role", design_library.inferred_panel(scene["shot"])),
+            "landmarks": background.get("landmarks", []), "selectedLandmarks": scene.get("landmarks", []),
+            "recall": memory, "useDesign": scene.get("design_active", False),
+            "equipment": [{"id": key, "name": profiles[key]["name"]} for key in item["references"]
+                          if key in profiles and "equipment" in profiles[key].get("boards", {})],
+            "selectedEquipment": scene.get("equipment_boards", []),
+            "revision": self.image_request(plan, item)["revision"],
+        }
+
+    def save_shot_brief(self, job_id, revision, *, shot, panel, landmarks, recall_id, recall_mode, use_design,
+                        equipment=None):
+        if panel not in {"wide", "regular", "detail"} or recall_mode not in {"", "redraw", "reuse", "independent"}:
+            raise StoryError("Chọn tỷ lệ ô và cách thể hiện hồi tưởng hợp lệ.")
+        with self.store.lock(self.story_id):
+            current = self.shot_brief(job_id)
+            if revision != current["revision"]:
+                raise StoryError("Khung hoặc mẫu đã đổi. Mở lại storyboard trước khi lưu.")
+            known = {row["id"] for row in current["landmarks"]}
+            if not isinstance(landmarks, list) or any(not isinstance(key, str) or key not in known for key in landmarks):
+                raise StoryError("Vật mốc tương tác phải thuộc mặt bằng đã lưu. Kiểm tra Dựng bối cảnh.")
+            boards = {row["id"] for row in current["equipment"]}
+            if equipment is not None and (not isinstance(equipment, list) or
+                    any(not isinstance(key, str) or key not in boards for key in equipment)):
+                raise StoryError("Chọn ảnh đạo cụ thuộc nhân vật trong khung.")
+            memory = current["recall"]
+            source = next((row for row in memory.get("options", []) if row["id"] == recall_id), None)
+            if recall_mode in {"redraw", "reuse"} and not source:
+                raise StoryError("Chọn khung nguồn của hồi tưởng.")
+            plan = self.plan()
+            item = self.job(plan, job_id)
+            scene = next(row for row in plan["scenes"] if row["scene_id"] == job_id)
+            scene.update(panel_role=panel, landmarks=list(dict.fromkeys(landmarks)), design_active=use_design)
+            if equipment is not None:
+                scene["equipment_boards"] = list(dict.fromkeys(equipment)) if use_design else []
+            if shot != scene["shot"]:
+                scene.update(shot=shot, shot_override=shot)
+                item.update(prompt=shot, custom_prompt=True)
+            if memory:
+                scene["recall"] = {**memory, "selected": source["id"] if source else "", "mode": recall_mode}
+            if use_design:
+                known_profiles = design_library.profiles(self)
+                active = plan.setdefault("character_designs", {})
+                active.update({key: known_profiles[key] for key in item["references"] if key in known_profiles})
+            write_json(self.path / "image-jobs.json", plan)
+        if source and recall_mode == "reuse":
+            self.reuse_recall(job_id)
+
+    def reuse_recall(self, job_id):
+        plan = self.plan()
+        scene = next(row for row in plan["scenes"] if row["scene_id"] == job_id)
+        if scene.get("recall", {}).get("mode") != "reuse":
+            return False
+        source = design_library.selected_recall(scene)
+        if not source or not self.store.asset(source["file"]).is_file():
+            raise StoryError("Ảnh hồi tưởng đã duyệt không còn ở đường dẫn đã lưu.")
+        item = self.job(plan, job_id)
+        saved = self.import_image(job_id, self.store.asset(source["file"]), "hoi-tuong-da-duyet",
+                                  expected_revision=self.image_request(plan, item)["revision"])
+        fresh = self.plan()
+        current = self.job(fresh, job_id)
+        if self.store.asset(current["file"]) != saved or self.job_status(fresh, current) != "Chờ duyệt":
+            raise StoryError("Ảnh hồi tưởng vừa thay đổi. Mở khung để chọn lại nguồn.")
+        self.approve_image(job_id, expected_revision=self.image_request(fresh, current)["revision"])
+        return True
+
+    def save_landmarks(self, tag, revision, lines):
         with self.store.lock(self.story_id):
             plan = self.plan()
+            job = self.job(plan, tag)
+            if job["kind"] != "background" or self.image_request(plan, job)["revision"] != revision:
+                raise StoryError("Bối cảnh đã đổi. Mở lại trước khi lưu vật mốc.")
+            entries = {}
+            for line in lines.splitlines():
+                label, separator, position = map(str.strip, line.partition("|"))
+                if not label:
+                    continue
+                key = slug(label)
+                if not separator or not position or not key or key in entries:
+                    raise StoryError("Mỗi dòng gồm tên vật mốc riêng và vị trí, cách nhau bằng ký tự |.")
+                entries[key] = {"id": key, "label": label[:120], "position": position[:500]}
+            job["landmarks"] = list(entries.values())
+            library = scene_art.background_library(self)
+            if tag in library:
+                library[tag]["landmarks"] = job["landmarks"]
+                write_json(scene_art.library_file(self), library)
+            write_json(self.path / "image-jobs.json", plan)
+
+    def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "") -> Path:
+        with self.store.lock(self.story_id, timeout=3):
+            plan = self.plan()
             job = self.job(plan, job_id)
-            if self.job_status(plan, job) in {"Chờ mẫu", "Chờ bối cảnh"}:
+            if self.job_status(plan, job) in IMAGE_WAIT_STATES:
                 raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi nhập khung.")
             if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision or
                                       digest(json_text(self.script())) != plan["script_hash"]):
@@ -950,7 +1158,7 @@ class ChapterRun:
             return target
 
     def approve_image(self, job_id: str, *, expected_revision="") -> None:
-        with self.store.lock(self.story_id):
+        with self.store.lock(self.story_id, timeout=3):
             plan = self.plan()
             job = self.job(plan, job_id)
             if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision

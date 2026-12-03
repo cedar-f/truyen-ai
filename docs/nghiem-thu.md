@@ -2,6 +2,8 @@
 
 Dùng tài liệu này để kiểm tra bản cài, cấu hình và dữ liệu trước khi tiếp quản. Có ba phần kiểm tra độc lập gồm kiểm thử bằng dữ liệu giả lập, nghiệm thu thao tác trên Studio và đối chiếu sản phẩm đã xuất. Ghi rõ phần nào đã thực hiện trên máy nhận.
 
+Với Studio v2, dùng thêm [kiểm tra hồ sơ tạo hình và nhật ký token](v2.md#kiểm-tra-sau-khi-cài) và [đối chiếu bản xem Chương 2](doi-chieu-chuong-02-v2.md).
+
 ## Kiểm thử bản cài trong thư mục riêng
 
 Chạy từ thư mục repo sau khi cài runtime. Ví dụ tạo thư mục trống dưới thư mục tạm để `doctor` và `list` làm việc riêng với dữ liệu sản xuất.

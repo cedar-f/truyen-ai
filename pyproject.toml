@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "truyen-ai"
-version = "0.1.0"
+version = "2.0.0"
 description = "Xuong dung video truyen tranh tu van ban"
 requires-python = ">=3.12,<3.15"
 dependencies = ["filelock>=3.16,<4", "imageio-ffmpeg>=0.6,<1", "jsonschema>=4.23,<5", "Pillow>=11,<14"]

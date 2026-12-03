@@ -1,0 +1,88 @@
+import {h, button, field, option, empty, callout} from "/panels.js";
+
+export function designLibrary(data, job) {
+  const cards=data.designCast.map(person=>{
+    const profile=data.designProfiles[person.id];
+    const draft=data.designDrafts?.[person.id];
+    return '<article class="design-card stack"><div class="media-title"><h3>'+h(person.name)+'</h3>'+
+      (profile?'<span class="muted">v'+profile.version+'</span>':'<span class="muted">Chưa có hồ sơ</span>')+'</div>'+
+      (profile?'<dl class="design-facts">'+Object.entries(data.designFields).filter(([key])=>profile[key]).map(([key,label])=>
+        '<div><dt>'+h(label)+'</dt><dd>'+h(profile[key])+'</dd></div>').join("")+'</dl>'+
+        (profile.aliases?.length?'<p class="muted">Tên gọi · '+h(profile.aliases.join(", "))+'</p>':"")+
+        '<ul class="design-sources">'+profile.sources.map(source=>'<li><a href="'+h(source.url)+'" target="_blank" rel="noopener noreferrer">'+
+          h(source.title)+'</a><p class="muted">'+h(source.fact)+'</p></li>').join("")+'</ul>':"")+
+      (draft?callout("Có bản nháp cần xác nhận nguồn.","info"):"")+
+      '<div class="actions">'+button(draft?"Xác nhận nguồn":profile?"Sửa hồ sơ":"Nhập nguồn đã kiểm tra","edit-design-profile","small",person.id)+
+      button("Tra cứu web","research-design","small",person.id,job?.ended===null)+
+      (profile?button("Ảnh so dáng và đạo cụ","design-boards","small",person.id):"")+'</div></article>';
+  }).join("");
+  const report=job?.message?callout(job.message,job.state==="error"?"error":"info"):"";
+  return report+(cards?'<div class="stack">'+cards+'</div>':
+    empty("Chưa có vai để thiết kế","Duyệt kịch bản để lấy danh sách nhân vật của chương."));
+}
+
+export function designProfileForm(data, id, contextKey) {
+  const saved=data.designProfiles[id]||{};
+  const profile=data.designDrafts?.[id]||saved;
+  const sources=profile.sources || [];
+  return '<form class="stack" data-form="design-profile" data-id="'+h(id)+'" data-version="'+(saved.version||0)+
+    '" data-chapter-key="'+h(contextKey)+'">'+Object.entries(data.designFields).map(([key,label])=>
+    field(label,'<textarea name="'+h(key)+'" rows="2" maxlength="800">'+h(profile[key])+'</textarea>')).join("")+
+    field("Bí danh đã xác nhận, mỗi dòng một tên",'<textarea name="aliases" rows="2" maxlength="2600">'+
+      h((saved.aliases||[]).join("\n"))+'</textarea>')+
+    '<h3>Nguồn công khai đã kiểm tra</h3>'+Array.from({length:Math.max(3,sources.length)},(_,index)=>{
+      const source=sources[index]||{};
+      return '<div class="design-card stack">'+field("Tên nguồn",'<input name="title" maxlength="180" value="'+h(source.title)+'">')+
+        field("Đường dẫn",'<input name="url" type="url" maxlength="1800" value="'+h(source.url)+'">')+
+        field("Dữ kiện dùng làm tham khảo",'<textarea name="fact" rows="2" maxlength="1200">'+h(source.fact)+'</textarea>')+'</div>';
+    }).join("")+'<div class="actions"><button class="button primary">Lưu phiên bản</button></div></form>';
+}
+
+export function shotBriefForm(brief, contextKey) {
+  const memory=brief.recall || {};
+  const candidates=memory.options || [];
+  const checked = condition => condition ? " checked" : "";
+  const selectSource=field("Khung gốc",
+    '<select name="recallId">'+option("","Chọn nguồn",memory.selected)+candidates.map(row=>
+      option(row.id,"Chương "+row.chapter+" · "+row.scene+" · "+row.title,memory.selected)).join("")+'</select>');
+  return '<form class="stack" data-form="shot-brief" data-id="'+h(brief.scene)+'" data-revision="'+h(brief.revision)+
+    '" data-chapter-key="'+h(contextKey)+'">'+
+    field("Góc máy và hành động",'<textarea name="shot" rows="5" maxlength="6000" required>'+h(brief.shot)+'</textarea>')+
+    field("Vai trò ô trong trang",'<select name="panel">'+[["regular","Ô thường"],["wide","Ô rộng"],["detail","Ô đặc tả"]].map(
+      ([id,name])=>option(id,name,brief.panel)).join("")+'</select>')+
+    '<label class="inline-check"><input name="useDesign" type="checkbox"'+checked(brief.useDesign)+'> Dùng hồ sơ tạo hình cho khung</label>'+
+    (brief.equipment?.length?'<fieldset class="design-card stack"><legend>Đạo cụ thực sự xuất hiện</legend>'+
+      brief.equipment.map(person=>'<label class="inline-check"><input type="checkbox" name="equipment" value="'+h(person.id)+'"'+
+        checked(brief.selectedEquipment.includes(person.id))+'> Mẫu đạo cụ của '+h(person.name)+'</label>').join("")+'</fieldset>':"")+
+    (brief.landmarks.length?'<fieldset class="design-card stack"><legend>Vật mốc thấy hoặc tương tác</legend>'+
+      brief.landmarks.map(point=>'<label class="inline-check" title="'+h(point.position)+'"><input name="landmark" type="checkbox" value="'+
+        h(point.id)+'"'+checked(brief.selectedLandmarks.includes(point.id))+'> '+h(point.label)+'</label>').join("")+'</fieldset>':"")+
+    (candidates.length?'<section class="design-card stack"><h3>Tham chiếu hồi tưởng</h3>'+selectSource+
+      field("Cách dùng",'<select name="recallMode">'+[["","Chờ xác nhận"],["reuse","Dùng lại ảnh đã duyệt"],["redraw","Vẽ góc mới từ ảnh gốc"],
+        ["independent","Dựng cảnh độc lập"]].map(([id,label])=>option(id,label,memory.mode)).join("")+'</select>')+
+      '<div class="image-grid">'+candidates.map(row=>'<a href="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
+        '" target="_blank" rel="noopener"><img class="recall-thumb" src="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
+        '" alt="'+h(row.title)+'"><small>Chương '+row.chapter+' · '+h(row.scene)+'</small></a>').join("")+'</div></section>':"")+
+    '<div class="actions"><button class="button primary">Lưu storyboard</button></div></form>';
+}
+
+export function landmarksForm(job, contextKey) {
+  const text=(job.landmarks||[]).map(row=>row.label+" | "+row.position).join("\n");
+  return '<form class="stack" data-form="background-landmarks" data-id="'+h(job.id)+'" data-revision="'+h(job.imageRevision)+
+    '" data-chapter-key="'+h(contextKey)+'">'+field("Vật mốc và vị trí trên mặt bằng",
+      '<textarea name="landmarks" rows="7" maxlength="18000" placeholder="Cổng đá | Sát bậc phía tây">'+h(text)+'</textarea>')+
+    '<p class="muted">Nhập mỗi vật mốc trên một dòng. Dùng ký tự | giữa tên và vị trí.</p>'+
+    '<div class="actions"><button class="button primary">Lưu mặt bằng</button></div></form>';
+}
+
+export function designBoardsForm(profile, id, contextKey) {
+  return '<div class="stack">'+[["scale","Ảnh so tỷ lệ"],["equipment","Ảnh mẫu vũ khí hoặc đạo cụ"]].map(([board,label])=>{
+    const path=profile.boards?.[board];
+    const url=path?"/media/"+path.split("/").map(encodeURIComponent).join("/"):"";
+    return '<form class="design-card stack" data-form="design-board" data-board="'+board+'" data-revision="'+profile.version+
+      '" data-id="'+h(id)+'" data-chapter-key="'+h(contextKey)+'"><h3>'+h(label)+'</h3>'+
+      (url?'<a href="'+h(url)+'" target="_blank" rel="noopener"><img class="recall-thumb" src="'+h(url)+'" alt="'+h(label)+'"></a>':"")+
+      field("Ảnh đã duyệt",'<input name="file" type="file" accept=".png,.jpeg,.jpg,.webp" required>')+
+      '<div class="actions"><button class="button primary">Gắn ảnh vào hồ sơ</button></div></form>';
+  }).join("")+'</div>';
+}

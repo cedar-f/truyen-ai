@@ -46,6 +46,8 @@ KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 CHOICES = {
     "provider": {"codex"},
     "artMode": {"local", "codex"},
+    "researchMode": {"saved", "web"},
+    "readWorkers": {"1", "2"},
     "voiceMode": {"local", "manual"},
     "sceneLabels": {"hide", "show"},
     "resolution": {"720p", "1080p"},
@@ -62,7 +64,7 @@ def text(value, limit: int, label: str) -> str:
 def settings(value: dict) -> dict:
     if not isinstance(value, dict):
         raise StoryError("Cấu hình bước cần là một đối tượng.")
-    result = {field: text(value.get(field, ""), 100, field) for field in ("model", "effort")}
+    result = {field: text(value.get(field, ""), 100, field) for field in ("model", "effort", "auditModel", "auditEffort")}
     for field, choices in CHOICES.items():
         selected = value.get(field, "")
         if selected and selected not in choices:
@@ -80,6 +82,8 @@ def step_inputs(node: dict) -> dict:
     if action in options:
         key, fallback = options[action]
         inputs[key] = node["settings"].get(key, fallback)
+    if action == "art" and node["settings"].get("researchMode"):
+        inputs["researchMode"] = node["settings"]["researchMode"]
     if action == "render" and node["settings"].get("resolution") == "1080p":
         inputs["resolution"] = "1080p"
     if action == "render" and node["settings"].get("comicLayout") == "plain":

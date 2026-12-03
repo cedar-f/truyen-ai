@@ -5,6 +5,7 @@ import math
 from PIL import Image, ImageOps
 
 from .contracts import TEXT, array, obj, validate
+from .design_library import BOARDS
 from .store import StoryError, digest, json_text, read_json, write_json
 
 REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
@@ -82,6 +83,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
     roles = {"background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
+             "event": "Khung hồi tưởng gốc", **BOARDS,
              "base": "Ảnh gốc của biến thể bối cảnh"}
     attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]
     attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
@@ -104,7 +106,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
     schema = REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
     try:
         turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
-                              schema=schema, images=paths, timeout=timeout, totals=job.snapshot_usage())
+                              schema=schema, images=paths, timeout=timeout)
         result = json.loads(turn["text"])
         validate(result, schema, "Kiểm tra ảnh")
         issues = [{"code": row["code"], "message": row["message"].strip()[:400]}
@@ -120,7 +122,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target):
     except (StoryError, ValueError, OSError) as exc:
         job.log(f"Chưa kiểm tra được {item['id']} · {exc}")
         report = {"error": str(exc)}
-    with run.store.lock(run.story_id):
+    with run.store.lock(run.story_id, timeout=3):
         job.checkpoint()
         fresh_plan = run.plan()
         fresh = run.job(fresh_plan, item["id"])

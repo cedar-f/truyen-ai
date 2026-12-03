@@ -11,11 +11,12 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from .design_library import inferred_panel
 from .store import StoryError, character_key, slug
 from .work_control import check_cancelled
 
 
-COMIC_VERSION = "comic-v3"
+COMIC_VERSION = "comic-v4"
 SHOW_BALLOONS = False
 PAPER = "#D8CBB6"
 INK = "#27252A"
@@ -109,6 +110,33 @@ def _wrap(text, font, width):
     return rows
 
 
+def page_boxes(scenes, size, margin, gutter, bottom):
+    width, _ = size
+    right = width - margin
+    roles = [row.get("panel_role") or inferred_panel(row.get("shot", "")) for row in scenes]
+    if len(scenes) == 3 and roles[0] == "wide":
+        y = margin + round((bottom - margin) * .57)
+        x = width // 2
+        return [(margin, margin, right, y - gutter // 2),
+                (margin, y + gutter // 2, x - gutter // 2, bottom),
+                (x + gutter // 2, y + gutter // 2, right, bottom)]
+    if len(scenes) == 3 and roles[-1] == "wide":
+        y = margin + round((bottom - margin) * .43)
+        x = width // 2
+        return [(margin, margin, x - gutter // 2, y - gutter // 2),
+                (x + gutter // 2, margin, right, y - gutter // 2),
+                (margin, y + gutter // 2, right, bottom)]
+    if len(scenes) == 2:
+        fraction = .65 if roles[0] == "wide" else .35 if roles[1] == "wide" else .50
+        middle = round(width * fraction)
+        return [(margin, margin, middle - gutter // 2, bottom),
+                (middle + gutter // 2, margin, right, bottom)]
+    middle, split = round(width * .55), (margin + bottom) // 2
+    return [(margin, margin, middle - gutter // 2, bottom),
+            (middle + gutter // 2, margin, right, split - gutter // 2),
+            (middle + gutter // 2, split + gutter // 2, right, bottom)]
+
+
 def _comic_base(scenes, sources, active, size, dialogue_height):
     width, height = size
     unit = height / 720
@@ -133,14 +161,7 @@ def _comic_base(scenes, sources, active, size, dialogue_height):
         image.paste(art, (x, y))
         return image, box
 
-    middle = round(width * (0.55 if len(scenes) == 3 else 0.50))
-    split = (margin + bottom) // 2
-    boxes = [(margin, margin, middle - gutter // 2, bottom)]
-    if len(scenes) == 2:
-        boxes.append((middle + gutter // 2, margin, right, bottom))
-    else:
-        boxes.extend(((middle + gutter // 2, margin, right, split - gutter // 2),
-                      (middle + gutter // 2, split + gutter // 2, right, bottom)))
+    boxes = page_boxes(scenes, size, margin, gutter, bottom)
     image = Image.new("RGB", size, PAPER)
     pen = ImageDraw.Draw(image)
     active_box = boxes[0]
@@ -151,7 +172,7 @@ def _comic_base(scenes, sources, active, size, dialogue_height):
         with Image.open(sources[tag]) as original:
             original = ImageOps.exif_transpose(original).convert("RGB")
             # Keep every actor and the full composition of wide shots when fitting a panel.
-            if len(scene.get("cast", [])) > 1 or re.search(
+            if scene.get("panel_role") == "wide" or len(scene.get("cast", [])) > 1 or re.search(
                 r"\b(?:toàn cảnh|toàn thân|sau vai|qua vai|over.the.shoulder)\b", scene.get("shot", "").lower()
             ):
                 panel = ImageOps.pad(original, span, Image.Resampling.LANCZOS, color="#25262C")

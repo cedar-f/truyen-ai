@@ -1,8 +1,10 @@
-# Truyện AI
+# Truyện AI Studio v2
 
 Ứng dụng Windows để chuyển truyện chữ thành video truyện tranh có lời đọc. Mỗi bộ có văn bản, tiến độ, thư viện bối cảnh và mẫu nhân vật riêng. Web Studio dùng Codex để đọc, viết, kiểm định, chuẩn bị prompt và tạo ảnh. Bạn cũng có thể xuất prompt cùng ảnh tham chiếu để dùng công cụ khác.
 
 **Tiếp quản dự án** · [Bắt đầu từ tài liệu bàn giao](docs/ban-giao.md). Để mở lại công việc đang làm trên máy khác, chuyển bản sao `data/` cùng mã nguồn. [Cách sao lưu và khôi phục](docs/van-hanh.md#sao-lưu-và-khôi-phục-dữ-liệu).
+
+**Tạo hình và vận hành v2** · [Hồ sơ có nguồn, storyboard, đề xuất model và nhật ký token](docs/v2.md).
 
 ## Mở app
 

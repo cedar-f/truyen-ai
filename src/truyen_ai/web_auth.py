@@ -22,6 +22,9 @@ MAX_GENERATED_IMAGE = 48 * 1024 * 1024
 
 
 class ChatGPTLogin:
+    supports_web_research = True
+    supports_parallel_turns = True
+
     def __init__(self, executable: str, scratch: Path | None = None):
         self.executable = executable
         self.scratch = scratch
@@ -144,6 +147,11 @@ class ChatGPTLogin:
                 if refresh or time.monotonic() - self.account_at > 8:
                     account = self._request("account/read", {"refreshToken": False}).get("account") or {}
                     self.active_account = {"method": account.get("type"), "plan": account.get("planType")}
+                    address = (account.get("email") or "").strip().casefold()
+                    if "@" in address:
+                        name, domain = address.rsplit("@", 1)
+                        key = digest(address)[:16]
+                        self.active_account.update(accountId=key, accountLabel=f"{name[:1]}***@{domain} · {key[:5]}")
                     self.account_at = time.monotonic()
                 with self.guard:
                     method = self.active_account.get("method")
@@ -151,6 +159,12 @@ class ChatGPTLogin:
                     return {**self.active_account, "state": state, "notice": self.notice}
             except (OSError, StoryError) as exc:
                 return {"state": "unavailable", "notice": str(exc)}
+
+    def usage_account(self):
+        account = self.status()
+        if account.get("accountId"):
+            return {"id": account["accountId"], "label": account["accountLabel"]}
+        return {"id": "unknown", "label": "Tài khoản chưa xác định"}
 
     def login(self) -> str:
         with self.lifecycle:
@@ -278,7 +292,7 @@ class ChatGPTLogin:
 
     def turn(self, text: str, options: dict, *, thread_id: str = "", schema=None,
              emit=lambda **kw: None, timeout: int = 180, keep: bool = False,
-             images=(), expect_image: bool = False, cancel=None) -> dict:
+             images=(), expect_image: bool = False, cancel=None, research: bool = False) -> dict:
         check_cancelled(cancel)
         self._start()
         config = {"cwd": str(self.scratch), "approvalPolicy": "never", "sandbox": "read-only"}
@@ -288,7 +302,7 @@ class ChatGPTLogin:
             self._request("thread/resume", {**config, "threadId": thread_id, "excludeTurns": True})
         if not thread_id:
             response = self._request("thread/start", {
-                **config, "ephemeral": not keep, "config": {"web_search": "disabled"},
+                **config, "ephemeral": not keep, "config": {"web_search": "live" if research else "disabled"},
             })
             thread_id = response["thread"]["id"]
         with self.guard:
@@ -299,7 +313,7 @@ class ChatGPTLogin:
             queue = self.turns[thread_id] = Queue()
         try:
             return self._run_turn(queue, thread_id, text, options, schema, emit, timeout,
-                                  images=images, expect_image=expect_image, cancel=cancel)
+                                  images=images, expect_image=expect_image, cancel=cancel, research=research)
         finally:
             with self.guard:
                 self.turns.pop(thread_id, None)
@@ -310,7 +324,7 @@ class ChatGPTLogin:
                     pass
 
     def _run_turn(self, queue, thread_id, text, options, schema, emit, timeout, *,
-                  images=(), expect_image=False, cancel=None) -> dict:
+                  images=(), expect_image=False, cancel=None, research=False) -> dict:
         params = {
             "threadId": thread_id,
             "input": [{"type": "text", "text": text}, *({"type": "localImage", "path": str(path)} for path in images)],
@@ -326,6 +340,7 @@ class ChatGPTLogin:
         interrupted = False
         answer, usage, actual_model = "", {}, options.get("model")
         image_item = None
+        web_pages = set()
         while True:
             remaining = deadline - time.monotonic()
             cancelled = cancel is not None and cancel.is_set()
@@ -358,6 +373,10 @@ class ChatGPTLogin:
                     answer = item.get("text", answer)
                 elif expect_image and item.get("type") == "imageGeneration":
                     image_item = item
+                elif research and item.get("type") == "webSearch":
+                    action = item.get("action") or {}
+                    if action.get("url"):
+                        web_pages.add(action["url"])
             elif method == "thread/tokenUsage/updated":
                 usage = details.get("tokenUsage") or {}
                 emit(usage=usage)
@@ -387,6 +406,12 @@ class ChatGPTLogin:
                                    if it.get("type") == "agentMessage"), "")
                 if not answer:
                     raise StoryError("Codex chưa trả nội dung.")
+                if research:
+                    for item in final.get("items", []):
+                        action = item.get("action") or {}
+                        if item.get("type") == "webSearch" and action.get("url"):
+                            web_pages.add(action["url"])
+                    result["webPages"] = sorted(web_pages)
                 return {**result, "text": answer}
 
     def close(self) -> None:

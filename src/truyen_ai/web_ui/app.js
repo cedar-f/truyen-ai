@@ -1,8 +1,10 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
-  localDate, durationText, stepLog, stepStudio, stepForm, usageHTML, reviewIssues, reviewIssueList,
+  localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
   imageLocked, imageRepairText, keepImageRepair} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
+import {usagePage, usageCalls} from "/usage.js";
+import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
 
 const $ = selector => document.querySelector(selector);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -57,6 +59,7 @@ const app = {
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
   videoTrash:[], libraryEpisode:"", libraryOrder:"desc", libraryMode:"all", librarySelected:new Set(),
   flowJob:null, repairJob:null, imageJob:null, auditionJob:null, selectedSample:null,
+  usage:null, usageFilters:{}, usageEpoch:0, researchJob:null, voiceJob:null,
 };
 let toastTimer = 0;
 let channel = null;
@@ -126,13 +129,14 @@ function stepRun(node) {
   }
   const saved=node.lastRun;
   const timestamp=run=>run?.ended??run?.started??0;
-  const image=app.imageJob?.stepRuns?.[key];
-  if (image && timestamp(image)>=timestamp(latest)) latest=image;
+  for (const job of [app.imageJob,app.voiceJob]) {
+    const auxiliary=job?.stepRuns?.[key];
+    if (auxiliary && timestamp(auxiliary)>=timestamp(latest)) latest=auxiliary;
+  }
   return latest && timestamp(latest)>=timestamp(saved)?latest:saved;
 }
 function visibleState(node) {
-  const image=app.imageJob;
-  if (live(image) && image.scope===app.scope && image.step===node.id) return "running";
+  if ([app.imageJob,app.voiceJob].some(job=>live(job)&&job.scope===app.scope&&job.step===node.id)) return "running";
   const actual=app.flowJob;
   const run=stepRun(node);
   if (live(actual) && !actual.stepRuns && actual.scope===app.scope && actual.step===node.id) return "running";
@@ -158,6 +162,8 @@ async function loadView(preserve = true) {
     app.imageJob=laterJob(app.imageJob,data.imageJob);
     if (app.repairJob?.reviewRevision!==data.reviewRevision || !data.scriptRepairs) app.repairJob=null;
     app.repairJob=laterJob(app.repairJob,data.repairJob);
+    app.researchJob=laterJob(app.researchJob,data.researchJob);
+    app.voiceJob=laterJob(app.voiceJob,data.voiceJob);
     syncRepairDraft(data);
     app.chatId=data.chatId??"";
     if (data.chatJob) app.chatJobs.set(data.chatId,laterJob(currentChatJob(),data.chatJob));
@@ -201,6 +207,8 @@ function resetChapterView() {
   channelKey="";
   app.ui={}; app.chatId=""; app.chatJobs.clear();
   app.flowJob=null; app.repairJob=null; app.imageJob=null; app.auditionJob=null; app.selectedSample=null;
+  app.researchJob=null;
+  app.voiceJob=null;
 }
 async function showPage(page) {
   app.page=page;
@@ -218,14 +226,30 @@ async function showPage(page) {
     const visible=new Set(versions.map(videoKey));
     app.librarySelected=new Set([...app.librarySelected].filter(key=>visible.has(key)));
   }
+  if (page==="usage") await loadUsage();
   render();
+}
+
+async function loadUsage(page=1) {
+  const epoch=++app.usageEpoch;
+  const {fromDate,toDate,...selected}=app.usageFilters;
+  const filters=Object.fromEntries(Object.entries(selected).filter(([,value])=>value));
+  if (fromDate) filters.from=new Date(fromDate+"T00:00:00").getTime()/1000;
+  if (toDate) {
+    const until=new Date(toDate+"T00:00:00");
+    until.setDate(until.getDate()+1);
+    filters.until=until.getTime()/1000;
+  }
+  const data=await request("/api/usage?"+query({...filters,page}));
+  if (epoch===app.usageEpoch && app.page==="usage") app.usage=data;
 }
 
 function renderActiveJobs() {
   $("#jobs-count").textContent=app.activeJobs.length?String(app.activeJobs.length):"";
   const area=$("#active-jobs-list");
   if (!area) return;
-  const labels={flow:"Quy trình",image:"Hình ảnh",chat:"Chat Codex",repair:"Sửa kịch bản",audition:"Nghe thử"};
+  const labels={flow:"Quy trình",image:"Hình ảnh",chat:"Chat Codex",repair:"Sửa kịch bản",audition:"Nghe thử",
+    voice:"Giọng đọc",research:"Nghiên cứu tạo hình"};
   const rows=app.activeJobs.map(job=>{
     const project=app.boot.projects.find(row=>row.id===job.story);
     const step=app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
@@ -293,12 +317,14 @@ function presentFlow() {
   const nodes=rows.map((row,index)=>{
     const view=editing?"":visibleState(row);
     const kind=app.boot.actions[row.action]?.kind || "";
+    const suggestion=stepSuggestion(app.boot.modelSuggestions?.[row.action],app.models);
     const adjacent=index>0&&row.after.length===1&&row.after[0]===rows[index-1].id;
     const after=row.after.length && (!adjacent || editing)
       ? "Sau "+row.after.map(id=>rows.find(item=>item.id===id)?.title||id).join(", ") : "";
     return '<li class="flow-entry'+(adjacent?" flow-linked":"")+'"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
       '" data-action="node" data-value="'+h(row.id)+'"><span class="node-icon '+h(kind)+'" aria-hidden="true">'+h(nodeIcons[row.action]||"·")+
-      '</span><span><span class="node-title">'+h(row.title)+'</span><span class="node-detail">'+h(after||row.note||row.description)+'</span></span>'+
+      '</span><span><span class="node-title">'+h(row.title)+(suggestion?' <span class="suggest-tag" title="'+h(suggestion.label)+'">Suggest</span>':"")+
+      '</span><span class="node-detail">'+h(after||row.note||row.description)+'</span></span>'+
       (editing?'<small>'+String(index+1).padStart(2,"0")+'</small>':statusIcon(view,undefined,true))+'</button></li>';
   }).join("");
   const pipeline='<section class="panel"><header class="panel-head"><div><h2>'+ (editing?"Chỉnh quy trình":"Sơ đồ quy trình")+'</h2>'+
@@ -335,7 +361,8 @@ function presentFlow() {
         '<button type="button" class="'+(app.tab===tag?"selected":"")+'" data-action="tab" data-value="'+tag+
         '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
-        configured?stepForm(currentData,app.models,draft?.value??node,app.scope,editing):
+        configured?stepForm(currentData,app.models,draft?.value??node,app.scope,editing,
+          stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models)):
         '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);
@@ -485,6 +512,9 @@ function render() {
     oldMessages.scrollTop:null;
   if (app.page==="trash") {
     box.innerHTML=presentTrash();
+  } else if (app.page==="usage") {
+    box.innerHTML=pageHeader("Nhật ký token","Theo dõi thời lượng và token theo lượt chạy",
+      button("Làm mới","usage-refresh"))+usagePage(app.usage,app.usageFilters,app.boot.projects);
   } else if (!app.story) {
     box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở hai flow sản xuất.")+button("Thêm dự án","new-project","primary");
   } else if (app.page==="library") {
@@ -977,7 +1007,8 @@ function applyJob(job, auditionRequested=false) {
   if (!app.data || job.story!==app.story || job.chapter!==app.chapter) return;
   if (["flow","image"].includes(job.kind) && job.sourceRevision && job.sourceRevision!==app.data.sourceRevision) return;
   if (job.kind==="repair" && job.reviewRevision!==app.data.reviewRevision) return;
-  const key={flow:"flowJob",audition:"auditionJob",repair:"repairJob",image:"imageJob"}[job.kind];
+  const key={flow:"flowJob",audition:"auditionJob",repair:"repairJob",image:"imageJob",
+    research:"researchJob",voice:"voiceJob"}[job.kind];
   if (!key && job.kind!=="chat") return;
   const previous=key?app[key]:app.chatJobs.get(job.chatId);
   const current=laterJob(previous,job);
@@ -996,6 +1027,9 @@ function applyJob(job, auditionRequested=false) {
     return;
   }
   if (!live(job)) {
+    if (job.kind==="research" && previous?.id===job.id && live(previous)) {
+      notice(job.message||"Đã lưu hồ sơ tạo hình.",job.state==="error");
+    }
     if (job.kind==="flow" && app.page==="flow" && !app.edit && app.tab==="studio" && ["waiting","error"].includes(job.state)) {
       openJobStep(job,true);
       render();
@@ -1026,7 +1060,8 @@ function modelValue(prefix) {
 function modelChange(select) {
   const prefix=select.dataset.prefix, field=$("#"+prefix+"-effort");
   if (!field) return;
-  const inherited=prefix==="project"?"":app.data?.defaults?.model;
+  const inherited=prefix==="project"?"":prefix==="audit" ? $("#step-model")?.value || app.data?.defaults?.model :
+    app.data?.defaults?.model;
   const chosen=app.models.find(item=>item.id===(select.value||inherited))||app.models.find(item=>item.default);
   const names={none:"Không",minimal:"Tối thiểu",low:"Thấp",medium:"Vừa",high:"Cao",xhigh:"Rất cao",max:"Tối đa",ultra:"Ultra"};
   field.innerHTML=option("","Mặc định theo model","")+(chosen?.efforts||[]).map(level=>option(level,names[level]||level,"")).join("");
@@ -1035,7 +1070,11 @@ function modelChange(select) {
 function applyNode(form, node) {
   const data=new FormData(form);
   const choices=modelValue("step");
-  for (const key of ["artMode","voiceMode","sceneLabels","resolution","comicLayout"]) {
+  if (form.querySelector("#audit-model")) {
+    const audit=modelValue("audit");
+    Object.assign(choices,{auditModel:audit.model,auditEffort:audit.effort});
+  }
+  for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout"]) {
     if (data.has(key)) choices[key]=data.get(key);
   }
   for (const [key,value] of Object.entries(choices)) if (!value) delete choices[key];
@@ -1210,6 +1249,56 @@ async function click(actionName, choice) {
     case "project": if(choice!==app.story) await selectProject(choice); break;
     case "chapter": if(Number(choice)!==app.chapter) await selectChapter(choice); break;
     case "page": await showPage(choice); break;
+    case "usage-refresh": await loadUsage(app.usage?.page||1); render(); break;
+    case "usage-reset": app.usageFilters={}; await loadUsage(); render(); break;
+    case "usage-page": await loadUsage(Number(choice)); render(); break;
+    case "usage-calls": {
+      const calls=await request("/api/usage-calls?"+query({id:choice}));
+      showDialog("Lượt gọi model",usageCalls(calls));
+      break;
+    }
+    case "design-library":
+      showDialog("Hồ sơ tạo hình",designLibrary(app.data,app.researchJob));
+      break;
+    case "edit-design-profile": {
+      const person=app.data.designCast.find(row=>row.id===choice);
+      if (person) showDialog(person.name,designProfileForm(app.data,choice,chapterKey()));
+      break;
+    }
+    case "design-boards": {
+      const profile=app.data.designProfiles[choice];
+      if (profile) showDialog(profile.name,designBoardsForm(profile,choice,chapterKey()));
+      break;
+    }
+    case "research-design": {
+      const job=await action("design-research",{character:choice,refresh:!!choice});
+      applyJob(job);
+      if (modal.open) modal.close();
+      notice("Đã bắt đầu tra cứu tạo hình. Theo dõi trong Tác vụ.");
+      await refreshActiveJobs();
+      break;
+    }
+    case "background-landmarks": {
+      const job=app.data.images.find(row=>row.id===choice);
+      if (job) showDialog("Mặt bằng · "+job.title,landmarksForm(job,chapterKey()));
+      break;
+    }
+    case "shot-brief": {
+      const origin=chapterKey();
+      const brief=await request("/api/shot-brief?"+query(context({id:choice})));
+      if (origin===chapterKey()) showDialog("Storyboard · "+brief.scene+" · "+brief.title,shotBriefForm(brief,origin));
+      break;
+    }
+    case "suggest-model": {
+      const suggestion=stepSuggestion(app.boot.modelSuggestions?.[currentNode()?.action],app.models);
+      const model=$("#step-model");
+      if (!suggestion?.model || !model) break;
+      model.value=suggestion.model;
+      modelChange(model);
+      $("#step-effort").value=suggestion.effort||"";
+      keepStepConfig(model);
+      break;
+    }
     case "panel":
       if (!app.data || app.edit || !Object.hasOwn(panelNames,choice)) break;
       app.page="flow"; app.panel=choice;
@@ -1617,6 +1706,43 @@ async function click(actionName, choice) {
 async function submit(form, submitter) {
   const values=Object.fromEntries(new FormData(form));
   switch(form.dataset.form) {
+    case "usage-filter": app.usageFilters=values; await loadUsage(); render(); break;
+    case "design-profile": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại hồ sơ.");
+      const fields=new FormData(form);
+      const profile=Object.fromEntries(Object.keys(app.data.designFields).map(key=>[key,fields.get(key)]));
+      profile.aliases=String(fields.get("aliases")||"").split("\n").map(value=>value.trim()).filter(Boolean);
+      const urls=fields.getAll("url");
+      profile.sources=fields.getAll("title").map((title,index)=>({title,url:urls[index],fact:fields.getAll("fact")[index]}))
+        .filter(row=>row.title||row.url||row.fact);
+      await action("design-profile",{character:form.dataset.id,version:Number(form.dataset.version),profile});
+      await loadView();
+      showDialog("Hồ sơ tạo hình",designLibrary(app.data,app.researchJob));
+      break;
+    }
+    case "design-board": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại hồ sơ.");
+      const file=form.elements.file.files[0];
+      if (!file || file.size>48*1024*1024) throw Error("Chọn ảnh mẫu tối đa 48 MB.");
+      await request("/api/upload?"+query(context({kind:"design-board",id:form.dataset.id,board:form.dataset.board,
+        revision:form.dataset.revision,name:file.name})),{body:file,raw:true});
+      await loadView();
+      const profile=app.data.designProfiles[form.dataset.id];
+      if (profile) showDialog(profile.name,designBoardsForm(profile,form.dataset.id,chapterKey()));
+      break;
+    }
+    case "background-landmarks":
+    case "shot-brief": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại studio của khung.");
+      const isShot=form.dataset.form==="shot-brief";
+      await action(form.dataset.form,{...values,id:form.dataset.id,revision:form.dataset.revision,
+        ...(isShot?{landmarks:new FormData(form).getAll("landmark"),equipment:new FormData(form).getAll("equipment"),
+          useDesign:!!values.useDesign}:{})});
+      modal.close();
+      await loadView();
+      notice(isShot?"Đã lưu storyboard.":"Đã lưu mặt bằng.");
+      break;
+    }
     case "run-ai-flow": {
       if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã thay đổi. Mở lại Run all with AI.");
       const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit)};

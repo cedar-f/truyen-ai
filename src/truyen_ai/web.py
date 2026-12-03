@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
+from .design_library import save_profile, upload_board
 from .studio import Studio
 from .studio_flow import FLOW_ACTIONS, text
 
@@ -26,9 +27,10 @@ MEDIA_TYPES = {
 }
 STATIC = {
     "/": "index.html", "/app.css": "app.css", "/app.js": "app.js",
-    "/panels.js": "panels.js", "/editors.js": "editors.js",
+    "/panels.js": "panels.js", "/editors.js": "editors.js", "/usage.js": "usage.js", "/visual_design.js": "visual_design.js",
 }
-UPLOAD_TYPES = {"image": {".png", ".webp", ".jpg", ".jpeg"}, "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
+IMAGE_TYPES = {".png", ".webp", ".jpg", ".jpeg"}
+UPLOAD_TYPES = {"image": IMAGE_TYPES, "design-board": IMAGE_TYPES, "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; media-src 'self' blob:; object-src 'none'; "
@@ -192,6 +194,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json(studio.trashed_videos())
         elif route == "/api/active-jobs":
             self._json(studio.jobs.running())
+        elif route == "/api/usage":
+            self._json(studio.usage.list(query))
+        elif route == "/api/usage-calls":
+            self._json(studio.usage.calls(query.get("id", "")))
+        elif route == "/api/shot-brief":
+            self._json(self._run(query).shot_brief(query.get("id", "")))
         elif route == "/api/view":
             self._json(studio.view(query.get("story", ""), int(query.get("chapter", 0)), query.get("chatId", "")))
         elif route == "/api/library":
@@ -235,8 +243,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="truyen-ai-upload-") as folder:
                 path = Path(folder) / ("input" + suffix)
                 path.write_bytes(content)
-                studio.upload(self._run(query), kind, query.get("id", ""), path, query.get("origin", ""),
-                              revision=query.get("revision", ""))
+                run = self._run(query)
+                if kind == "design-board":
+                    with studio.jobs.while_idle(run.story_id, all_jobs=True):
+                        upload_board(run, text(query.get("id", ""), 140, "Mã nhân vật"),
+                                     query.get("board", ""), path, int(query.get("revision", 0)))
+                else:
+                    studio.upload(run, kind, query.get("id", ""), path, query.get("origin", ""),
+                                  revision=query.get("revision", ""))
             self._json({"ok": True})
             return
         body = json.loads(self._body(6 * 1024 * 1024).decode("utf-8"))
@@ -288,6 +302,29 @@ class StudioHandler(BaseHTTPRequestHandler):
             return studio.jobs.control(story, run.number, text(body.get("id", ""), 40, "Lượt chạy"), body.get("mode", ""))
         if route == "/api/chat":
             return studio.start_chat(run, body)
+        if route == "/api/design-research":
+            return studio.start_research(run, text(body.get("character", ""), 140, "Mã nhân vật"),
+                                         refresh=body.get("refresh") is True)
+        if route == "/api/design-profile":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                return save_profile(run, text(body.get("character", ""), 140, "Mã nhân vật"),
+                                    body.get("profile", {}), int(body.get("version", 0)))
+        if route == "/api/shot-brief":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                run.save_shot_brief(
+                    text(body.get("id", ""), 100, "Mã khung"), text(body.get("revision", ""), 64, "Phiên bản"),
+                    shot=text(body.get("shot", ""), 6000, "Chỉ dẫn khung"),
+                    panel=body.get("panel", "regular"), landmarks=body.get("landmarks", []),
+                    recall_id=body.get("recallId", ""), recall_mode=body.get("recallMode", ""),
+                    use_design=body.get("useDesign") is True, equipment=body.get("equipment"),
+                )
+                return
+        if route == "/api/background-landmarks":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                run.save_landmarks(text(body.get("id", ""), 100, "Mã cảnh"),
+                                   text(body.get("revision", ""), 64, "Phiên bản"),
+                                   text(body.get("landmarks", ""), 18000, "Mặt bằng"))
+                return
         if route == "/api/chat-create":
             return studio.create_chat(run)
         if route == "/api/chat-delete":
