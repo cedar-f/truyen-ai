@@ -12,6 +12,7 @@ from PIL import Image, UnidentifiedImageError
 from . import design_library, scene_art
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
+from .image_routing import CONTROL_HINTS, FRAME_MODES
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
 from .visual_prompts import remember_native
@@ -542,9 +543,13 @@ class ChapterRun:
             scenes = self.scenes(approved)
             same_style = previous_plan and self.plan_style(previous_plan) == self.story["style"]
             if same_script and same_style:
+                routing = {scene["scene_id"]: scene["image_routing"] for scene in previous_plan["scenes"]
+                           if scene.get("image_routing")}
                 overrides = {scene["scene_id"]: scene["shot_override"] for scene in previous_plan["scenes"]
                              if scene.get("shot_override")}
                 for scene in scenes:
+                    if scene["scene_id"] in routing:
+                        scene["image_routing"] = routing[scene["scene_id"]]
                     if override := overrides.get(scene["scene_id"]):
                         scene.update(shot=override, shot_override=override)
             if profiles is not None:
@@ -808,6 +813,8 @@ class ChapterRun:
             inputs.append([by_id.get(key) for key in scene["landmarks"]])
         if job.get("layout_file"):
             inputs.append(job["layout_file"])
+        if scene.get("image_routing"):
+            inputs.append(scene["image_routing"])
         return digest(json_text(inputs))
 
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
@@ -931,7 +938,7 @@ class ChapterRun:
         references = [{**plan["references"][key], "role": "character"} for key in job["references"]]
         style = self.plan_style(plan)
         details = [f"Mã việc {job['id']} · {job['title']}"]
-        keep, change = "", ""
+        keep, change, routing = "", "", {}
         if job["kind"] == "reference":
             details.append(render_prompt("visual-reference"))
             profile = plan.get("character_designs", {}).get(job["character_id"])
@@ -961,6 +968,7 @@ class ChapterRun:
                 details.append("Dùng phác thảo để khóa góc máy, vị trí, tỷ lệ và cử chỉ. Lấy tạo hình và chất liệu từ mẫu đã duyệt.")
             scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), None)
             if scene:
+                routing = scene.get("image_routing", {})
                 details.append(f"Bối cảnh {scene['location']}.")
                 cast = [
                     " · ".join(filter(None, (
@@ -1050,12 +1058,16 @@ class ChapterRun:
             details.append(render_prompt("visual-quality"))
         details.append(render_prompt("visual-output"))
         prompt = "\n\n".join(details)
-        revision = digest(json_text([plan["script_hash"], prompt, references, job["file"], job["approved"],
-                                     job.get("image_basis"), job.get("needs_regeneration")]))
+        revision_parts = [plan["script_hash"], prompt, references, job["file"], job["approved"],
+                          job.get("image_basis"), job.get("needs_regeneration")]
+        if routing:
+            revision_parts.append(routing)
+        revision = digest(json_text(revision_parts))
         return {
             "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
             "visualDirection": visual_direction, "visualStyle": "",
             "visualExtra": extra,
+            "routing": routing,
         }
 
     def export_job(self, job_id: str) -> Path:
@@ -1120,6 +1132,7 @@ class ChapterRun:
                           if key in profiles and "equipment" in profiles[key].get("boards", {})],
             "selectedEquipment": scene.get("equipment_boards", []),
             "layout": item.get("layout_file", ""),
+            "routing": scene.get("image_routing", {}),
             "revision": self.image_request(plan, item)["revision"],
         }
 
@@ -1145,9 +1158,13 @@ class ChapterRun:
             write_json(self.path / "image-jobs.json", plan)
 
     def save_shot_brief(self, job_id, revision, *, shot, panel, landmarks, recall_id, recall_mode, use_design,
-                        equipment=None):
+                        equipment=None, routing=None):
         if panel not in {"wide", "regular", "detail"} or recall_mode not in {"", "redraw", "reuse", "independent"}:
             raise StoryError("Chọn tỷ lệ ô và cách thể hiện hồi tưởng hợp lệ.")
+        if routing is not None and (not isinstance(routing, dict) or routing.get("framing") not in FRAME_MODES
+                                    or routing.get("controlnetHint") not in CONTROL_HINTS
+                                    or type(routing.get("layoutRequired")) is not bool):
+            raise StoryError("Chọn quy tắc xếp ảnh tham chiếu hợp lệ.")
         with self.store.lock(self.story_id):
             current = self.shot_brief(job_id)
             if revision != current["revision"]:
@@ -1167,6 +1184,10 @@ class ChapterRun:
             item = self.job(plan, job_id)
             scene = next(row for row in plan["scenes"] if row["scene_id"] == job_id)
             scene.update(panel_role=panel, landmarks=list(dict.fromkeys(landmarks)), design_active=use_design)
+            if routing and routing != {"framing": "auto", "controlnetHint": "NONE", "layoutRequired": False}:
+                scene["image_routing"] = {key: routing[key] for key in ("framing", "controlnetHint", "layoutRequired")}
+            elif routing is not None:
+                scene.pop("image_routing", None)
             if equipment is not None:
                 scene["equipment_boards"] = list(dict.fromkeys(equipment)) if use_design else []
             if shot != scene["shot"]:
@@ -1226,7 +1247,7 @@ class ChapterRun:
             write_json(self.path / "image-jobs.json", plan)
 
     def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "",
-                     with_previous=True, repair=None) -> Path:
+                     with_previous=True, repair=None, render_route=None) -> Path:
         with self.store.lock(self.story_id, timeout=3):
             plan = self.plan()
             job = self.job(plan, job_id)
@@ -1270,6 +1291,10 @@ class ChapterRun:
                 if authored != job["prompt"]:
                     job.update(prompt=authored, custom_prompt=True)
                 job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False, size=list(size))
+                if render_route:
+                    job["render_route"] = render_route
+                elif not repair and origin != "upscaled":
+                    job.pop("render_route", None)
                 if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):
                     job["chapter_guidance"] = guidance
                 else:

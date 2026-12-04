@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import wave
 from contextlib import ExitStack, contextmanager, nullcontext
 from importlib.util import find_spec
@@ -76,6 +77,8 @@ def chosen_voice(choices: dict, speaker: str) -> str:
 @contextmanager
 def local_speech(project: Path):
     runtime = project / ".runtime" / "vc-runtime"
+    if not runtime.is_dir():
+        runtime = Path(sys.prefix).parent / "vc-runtime"
     dlls = os.add_dll_directory(str(runtime)) if os.name == "nt" and runtime.is_dir() else nullcontext()
     with dlls, ExitStack() as cleanup:
         yield LocalSpeech(project, cleanup)
@@ -110,9 +113,9 @@ class LocalSpeech:
         if self.vieneu is None:
             try:
                 from vieneu import Vieneu
+                self.vieneu = Vieneu(mode="v3turbo", device="cpu")
             except ImportError as exc:
-                raise StoryError("Cài giọng VieNeu bằng scripts/setup.ps1 -VieNeu.") from exc
-            self.vieneu = Vieneu(mode="v3turbo", device="cpu")
+                raise StoryError(f"Không nạp được VieNeu. Kiểm tra scripts/setup.ps1 -VieNeu. {exc}") from exc
             self.cleanup.callback(self.vieneu.close)
         if not any(voice_id == name for _, voice_id in self.vieneu.list_preset_voices()):
             raise StoryError(f"Giọng VieNeu {name} không có trong phiên bản đã cài.")

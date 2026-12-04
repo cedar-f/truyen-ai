@@ -14,6 +14,15 @@ h3{font-size:14px;font-weight:650}
 small,.muted{color:var(--muted)}
 code,.mono{font-family:Consolas,"Cascadia Mono",monospace}
 .topbar{position:sticky;top:0;z-index:8;height:var(--top);background:var(--white);border-bottom:1px solid var(--soft);display:flex;align-items:center;justify-content:space-between;padding:0 27px 0 23px;gap:14px}
+.studio-header{position:sticky;top:0;z-index:8;background:var(--white)}
+.studio-header .topbar{position:static;height:64px}
+.vast-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 18px;padding:6px 27px 6px 23px;border-bottom:1px solid var(--soft);background:#faf9ff;font-size:12px}
+.vast-state,.vast-controls,.vast-controls label{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.vast-state>span[role=status]{padding:3px 8px;border-radius:12px;background:var(--soft)}
+.vast-state>span[data-tone=active]{background:var(--green-bg);color:var(--green)}
+.vast-state>span[data-tone=warning]{background:var(--amber-bg);color:var(--amber)}
+.vast-controls input[type=number]{width:57px;padding:3px 5px;border:1px solid #dce0ed;border-radius:6px;background:var(--white);color:var(--text)}
+.vast-controls input[type=checkbox]{margin:0;accent-color:var(--accent)}
 .brand{display:flex;align-items:center;gap:11px;color:var(--text);font-size:17px;font-weight:670;letter-spacing:-.3px;white-space:nowrap}
 .brand:hover{text-decoration:none}
 .brand strong{font-weight:500;color:var(--muted);margin-left:1px}
@@ -374,6 +383,7 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 .usage-call{padding:10px;border:1px solid var(--soft);border-radius:8px}
 .design-card{padding:12px;border:1px solid var(--soft);border-radius:8px;min-width:0}
 .design-card legend{padding:0 5px;font-weight:630}
+.style-trial{padding-top:10px}
 .design-facts{display:grid;gap:7px;margin:0}
 .design-facts dt{font-weight:630}
 .design-facts dd{margin:0;color:var(--muted)}
@@ -382,6 +392,8 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 
 @media(max-width:620px) {
   .topbar {height:auto;min-height:var(--top);flex-wrap:wrap;padding:6px 12px;gap:6px}
+  .studio-header .topbar {height:auto;min-height:49px}
+  .vast-bar {padding:6px 12px}
   .account-bar {flex-wrap:wrap;gap:6px}
 }
 @media(max-width:440px) {

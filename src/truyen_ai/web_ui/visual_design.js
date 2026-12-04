@@ -41,6 +41,7 @@ export function designProfileForm(data, id, contextKey) {
 export function shotBriefForm(brief, contextKey) {
   const memory=brief.recall || {};
   const candidates=memory.options || [];
+  const routing=brief.routing||{};
   const checked = condition => condition ? " checked" : "";
   const selectSource=field("Khung gốc",
     '<select name="recallId">'+option("","Chọn nguồn",memory.selected)+candidates.map(row=>
@@ -50,6 +51,13 @@ export function shotBriefForm(brief, contextKey) {
     field("Góc máy và hành động",'<textarea name="shot" rows="5" maxlength="6000" required>'+h(brief.shot)+'</textarea>')+
     field("Vai trò ô trong trang",'<select name="panel">'+[["regular","Ô thường"],["wide","Ô rộng"],["detail","Ô đặc tả"]].map(
       ([id,name])=>option(id,name,brief.panel)).join("")+'</select>')+
+    '<div class="field-row">'+field("Xếp ảnh tham chiếu Qwen",'<select name="framing">'+
+      option("auto","Tự động",routing.framing||"auto")+option("lock","Giữ góc nền và vật mốc",routing.framing)+
+      option("reframe","Đổi góc theo bản phác",routing.framing)+'</select>')+
+    field("Gợi ý ControlNet",'<select name="controlnetHint">'+option("NONE","Không có",routing.controlnetHint||"NONE")+
+      option("DEPTH","Depth",routing.controlnetHint)+option("OPENPOSE","OpenPose",routing.controlnetHint)+'</select>')+'</div>'+
+    '<label class="inline-check"><input name="layoutRequired" type="checkbox"'+checked(routing.layoutRequired)+
+      '> Giữ bản phác khi cần chia lượt dựng</label>'+
     '<label class="inline-check"><input name="useDesign" type="checkbox"'+checked(brief.useDesign)+'> Dùng hồ sơ tạo hình cho khung</label>'+
     (brief.equipment?.length?'<fieldset class="design-card stack"><legend>Đạo cụ thực sự xuất hiện</legend>'+
       brief.equipment.map(person=>'<label class="inline-check"><input type="checkbox" name="equipment" value="'+h(person.id)+'"'+

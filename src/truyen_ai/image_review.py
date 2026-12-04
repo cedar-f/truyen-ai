@@ -104,6 +104,8 @@ def review_input(run, plan, item):
     inputs = [item["file"], item.get("image_basis"), request["prompt"], references]
     if item["kind"] == "reference":
         inputs.extend((REFERENCE_CHECKS, REFERENCE_REVIEW_SCHEMA))
+    if route := item.get("render_route"):
+        inputs.append(route)
     revision = digest(json_text(inputs))
     return request, source, references, revision
 
@@ -182,6 +184,10 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
                            attachments="\n".join(attachments), image=request["prompt"])
     if scored:
+        if deferred := item.get("render_route", {}).get("deferredCharacter"):
+            reference = next((ref for ref in references if ref.get("character_id") == deferred), None)
+            if reference:
+                guidance += "\n" + render_prompt("image-audit-deferred-identity", name=reference["name"], key=deferred)
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     guard = item.get("image_repair", {}).get("guard")
     if guard:

@@ -1,0 +1,12 @@
+{
+  "unet_name": "qwen_image_2512_fp8_e4m3fn_scaled_comfyui.safetensors",
+  "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+  "vae_name": "qwen_image_vae.safetensors",
+  "steps": 28,
+  "cfg": 4.0,
+  "landscape": [1664, 928],
+  "negative_prompt": "text, watermark, speech bubbles, glossy 3D render, blurry, malformed hands",
+  "models": {
+    "diffusion_models/qwen_image_2512_fp8_e4m3fn_scaled_comfyui.safetensors": "https://huggingface.co/ingtellect/qwen-image-2512-fp8-scaled-comfyui/resolve/18042114bff3591a69cc8af288c17f0a10a0c708/qwen_image_2512_fp8_e4m3fn_scaled_comfyui.safetensors"
+  }
+}

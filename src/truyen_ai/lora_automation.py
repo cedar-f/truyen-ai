@@ -8,7 +8,7 @@ from . import lora_training
 from .contracts import TEXT, array, obj, validate
 from .lora_library import LoraLibrary
 from .prompt_library import prompt
-from .providers.gpu_profiles import QWEN_FP8
+from .providers.gpu_profiles import QWEN_EN_PROFILES
 from .providers.lora_train import WORKDIR, train_connected
 from .providers.vast import VastUnavailable
 from .store import StoryError, digest, json_text, write_bytes
@@ -23,7 +23,7 @@ CHECKS = obj(items=array(obj(id=TEXT, usable={"type": "boolean"}, note=TEXT)))
 def supported(config):
     settings = config["settings"]
     return (not config["needsReview"] and settings.get("imageProvider") == "vast"
-            and settings.get("vastModel") == QWEN_FP8.id)
+            and settings.get("vastModel") in QWEN_EN_PROFILES)
 
 
 class AutoLoraRun:

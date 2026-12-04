@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .store import StoryError
 from .design_library import save_profile, upload_board
 from .lora_library import CHUNK_BYTES, MAX_BYTES, LoraLibrary
+from . import style_trials
 from .lora_training import MAX_IMAGE_BYTES, MAX_IMAGES, MAX_UPLOAD_BYTES
 from .providers.vast import quote_vast
 from .visual_prompts import language_profile, save_language_profile
@@ -221,10 +222,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json([row for row in rows if not story or row["story"] == story][:30])
         elif route == "/api/vast/settings":
             self._json(studio.get_image_settings(query.get("story", "")))
+        elif route == "/api/vast/control":
+            self._json(studio.gpu_worker.control.view())
         elif route == "/api/series-language":
             self._json(language_profile(studio._story(query.get("story", ""))))
         elif route == "/api/lora":
-            self._json(studio.lora_view(query.get("story", "")))
+            self._json(studio.lora_view(query.get("story", ""), int(query.get("chapter", 0))))
         elif route == "/api/gemini/account":
             self._json(studio.gemini.account(refresh=bool(query.get("refresh"))))
         elif route == "/api/gemini/models":
@@ -355,11 +358,27 @@ class StudioHandler(BaseHTTPRequestHandler):
             return quote_vast(body)
         if route == "/api/vast/settings":
             return studio.set_image_settings(story, body.get("settings", {}))
+        if route == "/api/vast/idle":
+            return studio.gpu_worker.control.configure(body.get("enabled"), body.get("minutes"))
+        if route == "/api/vast/force-destroy":
+            studio.gpu_worker.control.force()
+            return {"ok": True}
         if route == "/api/series-language":
             with studio.jobs.while_idle(story, include_images=True):
                 return save_language_profile(studio._story(story), body.get("language", {}))
         if route == "/api/lora/collect":
             return studio.start_lora_collection(story, int(body.get("chapter", 0)), body)
+        if route == "/api/lora/style-trial":
+            return style_trials.start(studio, story, int(body.get("chapter", 0)), body)
+        if route == "/api/lora/style-approve":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                LoraLibrary(studio.store, story).approve_style(
+                    text(body.get("id", ""), 24, "Style LoRA"), body.get("mode"), body.get("trial"), body.get("strength"))
+            return {"ok": True}
+        if route == "/api/lora/style-attach":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                return LoraLibrary(studio.store, story).attach_style(
+                    text(body.get("source", ""), 60, "Bộ truyện nguồn"), text(body.get("id", ""), 24, "Style LoRA"))
         if route == "/api/lora/approve":
             if type(body.get("enabled")) is not bool:
                 raise StoryError("Chọn bật hoặc tắt bản LoRA.")
@@ -425,6 +444,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     panel=body.get("panel", "regular"), landmarks=body.get("landmarks", []),
                     recall_id=body.get("recallId", ""), recall_mode=body.get("recallMode", ""),
                     use_design=body.get("useDesign") is True, equipment=body.get("equipment"),
+                    routing=body.get("routing"),
                 )
                 return
         if route == "/api/background-landmarks":
@@ -523,6 +543,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             with studio.jobs.while_idle(story, include_images=True):
                 run.approve_image(text(body.get("id", ""), 100, "Mã công việc"),
                                   expected_revision=text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"))
+            studio.release_completed_images(run)
         else:
             raise StoryError("Không tìm thấy thao tác.")
 
@@ -542,4 +563,7 @@ def serve(store, config) -> None:
         finally:
             if not studio.jobs.shutdown():
                 print("Một số job đang dừng. Kiểm tra Nhật ký GPU khi mở lại Studio.", flush=True)
-            studio.provider.close()
+            try:
+                studio.gpu_worker.control.close_parked()
+            finally:
+                studio.provider.close()

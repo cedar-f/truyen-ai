@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, replace
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -18,7 +19,7 @@ from PIL import Image, ImageOps
 
 from ..image_masks import repair_crop, stitch_crop
 from ..lora_library import Adapter
-from .gpu_profiles import KLEIN, QWEN, QWEN_FP8
+from .gpu_profiles import KLEIN, QWEN, QWEN_2512, QWEN_DUAL, QWEN_FP8
 from .vast import VastError
 
 FLUX = KLEIN.manifest
@@ -36,10 +37,13 @@ class Frame:
     edit: bool = False
     region: tuple[int, int, int, int] | None = None
     loras: tuple[Adapter, ...] = ()
+    profile: str = ""
+    seed: int | None = None
+    negative: str | None = None
 
     @property
     def group(self):
-        return (self.width, self.height, len(self.references))
+        return (self.width, self.height, len(self.references), self.profile)
 
 
 class BatchTuner:
@@ -127,11 +131,14 @@ def qwen_graph(frame, uploads, seed, prefix, profile=QWEN):
         return [key, 0]
 
     config = profile.manifest
+    text_to_image = profile == QWEN_2512
+    if text_to_image and (uploads or frame.edit or frame.region):
+        raise VastError("Qwen-Image-2512 nhận chỉ dẫn tạo mới. Chọn Edit-2511 cho ảnh tham chiếu.")
     unet = node("UNETLoader", unet_name=config["unet_name"], weight_dtype="default")
     for lora in frame.loras:
         unet = node("LoraLoaderModelOnly", model=unet, lora_name=lora.filename, strength_model=lora.strength)
     flow = node("ModelSamplingAuraFlow", model=unet, shift=3.1)
-    model = node("CFGNorm", model=flow, strength=1.0)
+    model = flow if text_to_image else node("CFGNorm", model=flow, strength=1.0)
     clip = node("CLIPLoader", clip_name=config["clip_name"], type="qwen_image", device="default")
     vae = node("VAELoader", vae_name=config["vae_name"])
     editing = bool(frame.edit and uploads and not frame.region)
@@ -144,12 +151,14 @@ def qwen_graph(frame, uploads, seed, prefix, profile=QWEN):
         references[f"image{index}"] = image
 
     def condition(prompt):
+        if text_to_image:
+            return node("CLIPTextEncode", clip=clip, text=prompt)
         encoded = node("TextEncodeQwenImageEditPlus", clip=clip, vae=vae, prompt=prompt, **references)
         return node("FluxKontextMultiReferenceLatentMethod", conditioning=encoded,
                     reference_latents_method="index_timestep_zero")
 
     positive = condition(frame.prompt)
-    negative = condition(config["negative_prompt"])
+    negative = condition(config["negative_prompt"] if frame.negative is None else frame.negative)
     if editing:
         latent = node("VAEEncode", pixels=references["image1"], vae=vae)
     else:
@@ -163,14 +172,34 @@ def qwen_graph(frame, uploads, seed, prefix, profile=QWEN):
     return graph
 
 
+class ComfyTransportError(VastError):
+    """A request did not get a complete response through the SSH tunnel."""
+
+
 class Comfy:
-    def __init__(self, origin, rental, profile=KLEIN):
+    def __init__(self, origin, rental, profile=KLEIN, *, reconnect=None):
         self.origin, self.rental = origin, rental
         self.profile = profile
+        self.reconnect = reconnect
         self.http = build_opener(ProxyHandler({}))
         self.uploads = {}
 
-    def request(self, path, *, method="GET", body=None, content_type="application/json", binary=False, timeout=8):
+    def request(self, path, *, method="GET", body=None, content_type="application/json", binary=False, timeout=8,
+                retry=True):
+        options = dict(method=method, body=body, content_type=content_type, binary=binary, timeout=timeout)
+        attempts = 3 if retry and self.reconnect and (method == "GET" or path == "/upload/image") else 1
+        for attempt in range(attempts):
+            try:
+                return self._request(path, **options)
+            except ComfyTransportError:
+                if attempt + 1 == attempts:
+                    raise
+                self.reopen()
+
+    def reopen(self):
+        self.origin = self.reconnect()
+
+    def _request(self, path, *, method, body, content_type, binary, timeout):
         self.rental.checkpoint()
         if isinstance(body, dict):
             body = json.dumps(body).encode()
@@ -182,8 +211,14 @@ class Comfy:
             detail = exc.read(800).decode(errors="replace")
             exc.close()
             raise VastError(f"ComfyUI {path.split('?')[0]} trả HTTP {exc.code}. {detail}") from None
-        except (URLError, OSError, ValueError) as exc:
-            raise VastError("Chưa kết nối được với ComfyUI qua SSH.") from exc
+        except (OSError, HTTPException) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            endpoint = path.split("?")[0]
+            raise ComfyTransportError(
+                f"Mất kết nối ComfyUI qua SSH · {method} {endpoint} · {type(reason).__name__}."
+            ) from exc
+        except (ValueError, UnicodeError) as exc:
+            raise VastError(f"ComfyUI trả dữ liệu không hợp lệ · {method} {path.split('?')[0]}.") from exc
 
     def upload(self, path, reference_size, *, square=True):
         with Image.open(path) as image:
@@ -203,6 +238,7 @@ class Comfy:
             boundary = uuid.uuid4().hex
             filename = f"studio-{fingerprint}.png"
             body = (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{filename}"\r\n'
                 'Content-Type: image/png\r\n\r\n'
             ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
@@ -211,9 +247,9 @@ class Comfy:
             self.uploads[fingerprint] = "/".join(filter(None, (result.get("subfolder"), result["name"])))
         return self.uploads[fingerprint]
 
-    def usage(self):
+    def usage(self, *, retry=True):
         try:
-            device = next(iter(self.request("/system_stats").get("devices", [])), {})
+            device = next(iter(self.request("/system_stats", retry=retry).get("devices", [])), {})
         except VastError:
             return {}
         stats = {key: round(device[val] / MB) for key, val in (
@@ -223,12 +259,39 @@ class Comfy:
             stats["vramUsedMiB"] = stats["vramTotalMiB"] - stats["vramFreeMiB"]
         return stats
 
+    def submit(self, graph):
+        request_id = str(uuid.uuid4())
+        try:
+            result = self.request("/prompt", method="POST",
+                                  body={"prompt": graph, "prompt_id": request_id, "client_id": request_id})
+        except ComfyTransportError:
+            if not self.reconnect:
+                raise
+            self.reopen()
+            for attempt in range(3):
+                queue = self.request("/queue")
+                for kind in ("queue_running", "queue_pending"):
+                    for entry in queue.get(kind, []):
+                        if entry[1] == request_id or entry[3].get("client_id") == request_id:
+                            return entry[1]
+                for prompt_id, row in self.request("/history?max_items=12").items():
+                    entry = row.get("prompt", [])
+                    if prompt_id == request_id or (len(entry) > 3 and entry[3].get("client_id") == request_id):
+                        return prompt_id
+                if attempt < 2:
+                    self.rental.pause(2)
+            raise VastError("Mất phản hồi khi gửi lệnh vẽ. Sau khi nối lại, ComfyUI chưa xác nhận lệnh trong hàng đợi hoặc lịch sử.") from None
+        return result["prompt_id"]
+
     def render(self, frames):
-        seed = secrets.randbits(52)
+        seed = frames[0].seed if frames[0].seed is not None else secrets.randbits(52)
         prefix = "studio/" + uuid.uuid4().hex[:16]
         uploading = time.monotonic()
         crop = None
-        if self.profile in (QWEN, QWEN_FP8):
+        profile = self.profile
+        if profile == QWEN_DUAL:
+            profile = QWEN_2512 if frames[0].profile == QWEN_2512.id else QWEN_FP8
+        if profile in (QWEN, QWEN_FP8, QWEN_2512):
             frame, = frames
             paths = frame.references
             uploads = []
@@ -241,14 +304,13 @@ class Comfy:
                 uploads.append(self.upload_pixels(pixels.resize((width, height), Image.Resampling.LANCZOS)))
                 paths = paths[1:]
             uploads.extend(self.upload(path, 1792, square=False) for path in paths)
-            graph = qwen_graph(frame, uploads, seed, prefix, self.profile)
+            graph = qwen_graph(frame, uploads, seed, prefix, profile)
         else:
             reference_size = 384 if len(frames[0].references) > 6 else 512
             uploads = [[self.upload(path, reference_size) for path in frame.references] for frame in frames]
             graph = graph_for(frames, uploads, seed, prefix)
         began = time.monotonic()
-        result = self.request("/prompt", method="POST", body={"prompt": graph})
-        prompt_id = result["prompt_id"]
+        prompt_id = self.submit(graph)
         while True:
             self.rental.pause(0.7)
             row = self.request(f"/history/{prompt_id}").get(prompt_id)
@@ -278,6 +340,7 @@ class Comfy:
             "promptId": prompt_id, "seed": seed, "seconds": round(duration, 2), "computeSeconds": compute,
             "uploadSeconds": round(began - uploading, 2), "downloadSeconds": round(time.monotonic() - receiving, 2),
             "loras": [lora.id for frame in frames for lora in frame.loras],
+            "model": profile.label,
         }
 
     def batches(self, frames, maximum, on_batch):

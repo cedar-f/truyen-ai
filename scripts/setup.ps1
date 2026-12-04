@@ -77,7 +77,7 @@ if ($Voice) {
 }
 
 if ($VieNeu) {
-    & $python -c "from importlib.metadata import version; print('VieNeu', version('vieneu'))"
+    & $python -c "import os, sys; from importlib.metadata import version; runtime=os.add_dll_directory(sys.argv[1]); import onnxruntime; from vieneu import Vieneu; print('VieNeu', version('vieneu'), 'ONNX Runtime', onnxruntime.__version__)" $vcRuntime
     if ($LASTEXITCODE -ne 0) { throw 'Kiem tra VieNeu that bai' }
 }
 

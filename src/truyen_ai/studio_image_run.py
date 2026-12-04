@@ -5,7 +5,7 @@ from time import monotonic, sleep
 from . import image_review, visual_prompts
 from .contracts import SCRIPT_IMPACT_LIMIT
 from .lora_automation import AutoLoraRun, supported as supports_auto_lora
-from .providers.gpu_profiles import QWEN_FP8
+from .providers.gpu_profiles import QWEN_2512, QWEN_DUAL, QWEN_EN_PROFILES, QWEN_FP8
 from .providers.vast import VastDeadline, VastUnavailable, utc_now
 from .store import StoryError
 from .studio_flow import IMAGE_CREATES, IMAGE_GATES
@@ -14,8 +14,8 @@ from .work_control import WorkStopped
 from .workflow import IMAGE_WAIT_STATES
 
 MISSING = {"Chờ ảnh", "Cần tạo lại"}
-QA_IDLE_SECONDS = 90
 QA_CALL_SECONDS = 90
+CHARACTER_QA_CALL_SECONDS = 60 * 60
 
 
 class VastImageRun:
@@ -82,9 +82,10 @@ class VastImageRun:
             plan = self.run.plan()
             current = self.run.job(plan, item["id"])
             options = self.audit_options(item["kind"])
+            timeout = (CHARACTER_QA_CALL_SECONDS if item["kind"] == "reference"
+                       else min(QA_CALL_SECONDS, self.studio._ai_timeout(self.run, self.job)))
             report = image_review.inspect(
-                self.run, plan, current, self.studio.provider, self.job, options,
-                min(QA_CALL_SECONDS, self.studio._ai_timeout(self.run, self.job)), self.video_size,
+                self.run, plan, current, self.studio.provider, self.job, options, timeout, self.video_size,
                 scored=True, guidance="\n".join(filter(None, (node["description"], node["prompt"]))),
             )
             self.job.result_saved()
@@ -153,9 +154,14 @@ class VastImageRun:
         if quality["repairScope"] == "FIX_BASE_ASSET":
             self.failed[tag] = f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
             return None
-        if self.gpu.config["settings"].get("vastModel") == QWEN_FP8.id and not quality["editInstructionEn"]:
+        if self.gpu.config["settings"].get("vastModel") in QWEN_EN_PROFILES and not quality["editInstructionEn"]:
             self.failed[tag] = f"{tag} cần chỉ dẫn sửa ảnh tiếng Anh trước khi chạy tiếp."
             return None
+        deferred = item.get("render_route", {}).get("deferredCharacter")
+        if deferred and any(issue["code"] == "identity" for issue in quality["issues"]):
+            if quality["suspectAsset"] != deferred or not image_review.repair_region(quality):
+                self.failed[tag] = f"{tag} cần xác nhận đúng nhân vật và vùng mặt trước khi sửa tiếp."
+                return None
         if item.get("image_repair", {}).get("auto_attempts", 0) < image_review.MAX_REPAIRS and IMAGE_CREATES[kind] in self.stages:
             return quality
         self.failed[tag] = f"{tag} cần duyệt thủ công sau kiểm định ảnh."
@@ -172,7 +178,7 @@ class VastImageRun:
             self.job.result_saved()
             return
         self.audit_options(kind)
-        if not self.compiled and self.gpu.config["settings"].get("vastModel") == QWEN_FP8.id:
+        if not self.compiled and self.gpu.config["settings"].get("vastModel") in QWEN_EN_PROFILES:
             guidance = {image_kind: self.stages[action]["prompt"] for image_kind, action in IMAGE_CREATES.items()
                         if action in self.stages}
             pending = [current for current, status in self.candidates(plan) if status in MISSING | IMAGE_WAIT_STATES
@@ -193,21 +199,37 @@ class VastImageRun:
                                           allow_missing_character=bool(self.lora))
             if self.lora and self.lora.needs_training_worker(plan, candidates):
                 self.gpu.training_minutes = self.job.data["automation"]["loraMinutes"]
+        selected = self.gpu.config["settings"].get("vastModel")
+        repair = ""
+        if quality:
+            refs.insert(0, self.run.store.asset(item["file"]))
+            english = selected in QWEN_EN_PROFILES
+            region = image_review.repair_region(quality) if english else None
+            request["imageRepair"] = image_review.guarded_repair(self.run, item, quality, box=region)
+            repair = quality["editInstructionEn"] if english else quality["prompt"]
+            if region and (deferred := item.get("render_route", {}).get("deferredCharacter")) == quality["suspectAsset"]:
+                request["repairCharacter"] = deferred
+            self.job.log(f"{'Sửa vùng' if region else 'Sửa cả ảnh'} · {tag}")
+        tasks = [(tag, request, refs, repair)]
+        frames = (self.studio._vast_frames(self.run, tasks, self.video_size, QWEN_DUAL, node["prompt"],
+                                           allow_missing_character=bool(self.lora)) if selected == QWEN_DUAL.id else None)
         session = self.gpu.acquire()
         rental, draw = session.rental, session.draw
         self.job.configure_model({"model": rental.profile.label})
         self.job.set_model(rental.profile.label)
         if self.lora and kind == "shot":
             self.lora.prepare_for_shot(plan, item, session, self.audit_options(kind))
-        repair = ""
-        if quality:
-            refs.insert(0, self.run.store.asset(item["file"]))
-            region = image_review.repair_region(quality) if rental.profile == QWEN_FP8 else None
-            request["imageRepair"] = image_review.guarded_repair(self.run, item, quality, box=region)
-            repair = quality["editInstructionEn"] if rental.profile == QWEN_FP8 else quality["prompt"]
-            self.job.log(f"{'Sửa vùng' if region else 'Sửa cả ảnh'} · {tag}")
-        frames = self.studio._vast_frames(self.run, [(tag, request, refs, repair)], self.video_size,
-                                         rental.profile, node["prompt"], allow_missing_character=bool(self.lora))
+            frames = None
+        if frames is None:
+            frames = self.studio._vast_frames(self.run, tasks, self.video_size, rental.profile, node["prompt"],
+                                              allow_missing_character=bool(self.lora))
+        if rental.profile == QWEN_DUAL:
+            route = request["renderRoute"]
+            model = QWEN_2512 if route["model"] == QWEN_2512.id else QWEN_FP8
+            self.job.set_model(model.label)
+            self.job.log(f"{tag} · {route['mode']} · {model.label}")
+            if not quality and route.get("deferredCharacter"):
+                self.job.log(f"{tag} · Kiểm tra riêng nhận diện {route['deferredCharacter']} sau lượt bố cục.")
 
         def saved(tag, data):
             self.studio._save_generated(self.run, self.job, tag, request, data, "vast-comfy")
@@ -225,14 +247,8 @@ class VastImageRun:
         self.idle_since = None
 
     def idle(self):
-        if self.gpu.session:
-            rental = self.gpu.session.rental
-            if self.idle_since is None:
-                self.idle_since = monotonic()
-            if monotonic() - self.idle_since >= QA_IDLE_SECONDS or rental.remaining() <= 5:
-                self.finish_idle()
-                self.job.log("Thu hồi máy Vast.ai trong lúc chờ kết quả kiểm định.")
-                self.gpu.close()
+        if self.gpu.session and self.idle_since is None:
+            self.idle_since = monotonic()
         sleep(0.1)
 
     def _run(self, pool):
@@ -284,7 +300,6 @@ class VastImageRun:
                     self.finish_idle()
                     if self.gpu.session and not self.audits and self.gpu.session.rental.row.get("reviewStartedAt"):
                         self.gpu.session.rental.save(reviewFinishedAt=utc_now())
-                    self.gpu.close()
                 finally:
                     pool.shutdown(wait=True, cancel_futures=True)
         except WorkStopped as exc:

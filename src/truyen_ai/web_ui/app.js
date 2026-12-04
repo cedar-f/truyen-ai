@@ -90,6 +90,26 @@ async function request(path, options = {}) {
   if (!response.ok) throw Error(value.error || "Yêu cầu chưa hoàn tất.");
   return value;
 }
+
+async function refreshVastControl(sync = false) {
+  const data=await request("/api/vast/control");
+  const form=$("#vast-controls"), pill=$("#vast-state"), timer=$("#vast-countdown");
+  if (sync || !form.dataset.dirty) {
+    form.elements.enabled.checked=data.enabled;
+    form.elements.minutes.value=data.minutes;
+  }
+  const machine=data.instance;
+  const labels={requesting:"Đang thuê",starting:"Đang khởi động",provisioning:"Đang cài ComfyUI",
+    training:"Đang train LoRA",rendering:data.busy?"Đang tạo ảnh":"Đang giữ máy",reviewing:"Chờ kiểm định",
+    destroying:"Đang thu hồi","cleanup-pending":"Chưa xác nhận thu hồi",destroyed:"Đã thu hồi","not-created":"Chưa thuê máy"};
+  const status=data.recovering?"Đang đối soát":machine?(labels[machine.state]||machine.state):"Chưa thuê máy";
+  const detail=machine?.instanceId?" · "+machine.gpu+" #"+machine.instanceId:"";
+  if (pill.textContent!==status+detail) pill.textContent=status+detail;
+  pill.dataset.tone=data.recovering || machine?.state==="destroying" || machine?.state==="cleanup-pending"
+    ?"warning":machine?.instanceId && machine.state!=="destroyed"?"active":"";
+  pill.title=data.notice || machine?.destroyReason || "";
+  timer.textContent=data.idleSecondsLeft==null?"":"Thu hồi sau "+durationText(data.idleSecondsLeft);
+}
 const query = values => new URLSearchParams(values).toString();
 const context = values => ({story:app.story, chapter:app.chapter, ...values});
 const action = (path, values = {}) => request("/api/"+path,{body:context(values)});
@@ -1441,13 +1461,17 @@ function languageDialog(story, language) {
   showDialog("Thuật ngữ và phát âm",'<form class="stack" data-form="series-language" data-story="'+h(story)+'">'+
     field("Phong cách dùng cho Qwen bằng tiếng Anh",'<textarea name="canonical_style_en" rows="3" maxlength="2000">'+
       h(language.canonical_style_en)+'</textarea>')+
+    field("Negative prompt dùng cho Qwen",'<textarea name="canonical_negative_en" rows="2" maxlength="3000">'+
+      h(language.canonical_negative_en)+'</textarea>')+
+    field("Từ cấm trong prompt tạo mới, mỗi dòng một mục",'<textarea name="banned_terms_in_positive" rows="2">'+
+      h((language.banned_terms_in_positive||[]).join("\n"))+'</textarea>')+
     Object.entries(languageFields).map(([key,label])=>field(label,'<textarea name="'+key+'" rows="4">'+
       h(Object.entries(language[key]||{}).map(([name,value])=>name+" | "+value).join("\n"))+'</textarea>')).join("")+
     '<div class="actions"><button class="button primary">Lưu hồ sơ ngôn ngữ</button></div></form>');
 }
 
 async function showLoraLibrary(story, mode="train") {
-  const data=await request("/api/lora?"+query({story}));
+  const data=await request("/api/lora?"+query({story,chapter:app.chapter||0}));
   if (story!==app.story) return;
   showDialog("Thư viện LoRA",loraLibrary(story,{...data,enableAfterUpload:app.boot.loraAutomation},mode));
   if (live(data.job)) watchLora(story,mode,data.job,$("#lora-task"));
@@ -1642,7 +1666,8 @@ async function click(actionName, choice) {
       const imageSettings=app.data.imageSettings;
       const prices=vastPricing(imageSettings?.settings||{},app.boot.vastDefaults);
       const supportsLora=app.boot.loraAutomation && !imageSettings?.needsReview &&
-        imageSettings?.settings?.imageProvider==="vast" && imageSettings.settings.vastModel==="qwen-image-edit-2511-fp8" &&
+        imageSettings?.settings?.imageProvider==="vast" &&
+        ["qwen-image-edit-2511-fp8","qwen-2512-2511-fp8"].includes(imageSettings.settings.vastModel) &&
         rows.some(row=>row.action==="create-shots" && row.settings.imageProvider==="vast");
       const gpu=usesVast?'<p><strong>Một máy Vast.ai dùng chung</strong> · '+h(prices.vastMinRate)+'–'+
         h(prices.vastRate)+' USD/giờ · '+h(prices.vastMinutes)+' phút cho lượt chỉ dựng</p>':"";
@@ -1851,6 +1876,13 @@ async function click(actionName, choice) {
       showProjectImages(app.story,await request("/api/vast/settings?"+query({story:app.story})));
       break;
     case "lora-library": await showLoraLibrary(app.story); break;
+    case "style-lora": await showLoraLibrary(app.story,"style"); break;
+    case "style-lora-approve": {
+      const [id,mode,trial,strength]=choice.split("|");
+      await action("lora/style-approve",{id,mode,trial,strength:strength==="off"?null:Number(strength)});
+      await showLoraLibrary(app.story,"style");
+      break;
+    }
     case "lora-mode": await showLoraLibrary(app.story,choice); break;
     case "lora-enable":
     case "lora-disable": {
@@ -1912,6 +1944,11 @@ async function click(actionName, choice) {
     case "gpu-history": await gpuHistory(); break;
     case "gpu-history-all": await gpuHistory(""); break;
     case "gpu-recover": await action("vast/recover"); await gpuHistory(""); break;
+    case "vast-force":
+      await request("/api/vast/force-destroy",{body:{}});
+      await refreshVastControl();
+      notice("Đã gửi yêu cầu thu hồi Vast.ai.");
+      break;
     case "login": {
       const tab=window.open("about:blank","_blank");
       try {
@@ -2113,6 +2150,12 @@ async function submit(form, submitter) {
   const formData=new FormData(form);
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
+    case "vast-idle":
+      await request("/api/vast/idle",{body:{enabled:form.elements.enabled.checked,minutes:Number(values.minutes)}});
+      delete form.dataset.dirty;
+      await refreshVastControl(true);
+      notice("Đã lưu chế độ thu hồi Vast.ai.");
+      break;
     case "lora-train": {
       const story=form.dataset.story;
       if (story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện LoRA.");
@@ -2146,6 +2189,34 @@ async function submit(form, submitter) {
       }
       break;
     }
+    case "style-lora-import": {
+      const story=form.dataset.story;
+      const file=values.file;
+      if (story!==app.story || !file?.size || file.size>Number(form.dataset.maxBytes)) {
+        throw Error("Chọn tệp Style LoRA tối đa 2 GiB cho dự án đang mở.");
+      }
+      const {name,trigger,baseModel,license}=values;
+      await request("/api/lora/upload?"+query({story,kind:"style",filename:file.name,baseModel,
+        name,trigger,license,shared:values.shared||"",strength:"0.75"}),{body:file,raw:true});
+      await showLoraLibrary(story,"style");
+      break;
+    }
+    case "style-lora-attach": {
+      const [source,id]=values.asset.split("|");
+      await action("lora/style-attach",{story:form.dataset.story,source,id});
+      await showLoraLibrary(form.dataset.story,"style");
+      break;
+    }
+    case "style-lora-trial": {
+      if (form.dataset.story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện.");
+      const [shot,revision]=String(values.shot||"").split("|");
+      const box=values.box?.split(",").map(value=>value.trim()===""?null:Number(value));
+      await action("lora/style-trial",{id:form.dataset.id,mode:form.dataset.mode,
+        prompt:values.prompt,seed:Number(values.seed),shot,revision,box});
+      await showLoraLibrary(app.story,"style");
+      await refreshActiveJobs();
+      break;
+    }
     case "project-images":
       await action("vast/settings",{story:form.dataset.story,settings:projectImageValues(form)});
       modal.close();
@@ -2154,7 +2225,8 @@ async function submit(form, submitter) {
       notice("Đã lưu cấu hình ảnh của dự án.");
       break;
     case "series-language": {
-      const language={canonical_style_en:values.canonical_style_en};
+      const language={canonical_style_en:values.canonical_style_en,canonical_negative_en:values.canonical_negative_en,
+        banned_terms_in_positive:String(values.banned_terms_in_positive||"").split("\n").map(value=>value.trim()).filter(Boolean)};
       for (const field of Object.keys(languageFields)) {
         language[field]=Object.fromEntries(String(values[field]).split("\n").filter(line=>line.trim()).map(line=>{
           const sep=line.indexOf("|");
@@ -2225,7 +2297,8 @@ async function submit(form, submitter) {
       const isShot=form.dataset.form==="shot-brief";
       await action(form.dataset.form,{...values,id:form.dataset.id,revision:form.dataset.revision,
         ...(isShot?{landmarks:new FormData(form).getAll("landmark"),equipment:new FormData(form).getAll("equipment"),
-          useDesign:!!values.useDesign}:{})});
+          useDesign:!!values.useDesign,routing:{framing:values.framing,controlnetHint:values.controlnetHint,
+            layoutRequired:!!values.layoutRequired}}:{})});
       modal.close();
       await loadView();
       notice(isShot?"Đã lưu storyboard.":"Đã lưu mặt bằng.");
@@ -2579,6 +2652,7 @@ document.addEventListener("change",async event=>{
   if (field.id==="voice-choice") {app.ui.voice=field.value;}
   if (field.id==="speaker-choice") {app.ui.speaker=field.value;}
 });
+$("#vast-controls").addEventListener("input",event=>{event.currentTarget.dataset.dirty="1";});
 document.addEventListener("input",event=>{
   const field=event.target;
   if (field.id==="repair-guidance") repairDraft().guidance.set(field.dataset.key,field.value);
@@ -2633,11 +2707,15 @@ async function start() {
     if (currentNode()?.settings?.provider==="gemini"&&!$("#workspace :focus")) render();
   }).catch(()=>{});
   refreshActiveJobs().catch(()=>{});
+  const header=$(".studio-header");
+  new ResizeObserver(()=>document.documentElement.style.setProperty("--top",header.offsetHeight+"px")).observe(header);
+  refreshVastControl().catch(()=>{});
   setInterval(()=>fetchAccount().catch(()=>{}),6500);
   setInterval(()=>{
     if (modal.open && $("#gemini-quota")) fetchGemini().catch(()=>{});
   },30000);
   setInterval(()=>refreshActiveJobs().catch(()=>{}),2500);
+  setInterval(()=>refreshVastControl().catch(()=>{}),2000);
   setInterval(()=>document.querySelectorAll("[data-step-clock]").forEach(clock=>{
     clock.textContent=durationText(Math.max(0,Date.now()/1000-Number(clock.dataset.stepClock)));
   }),1000);

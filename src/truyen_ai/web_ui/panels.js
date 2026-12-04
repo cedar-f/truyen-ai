@@ -287,7 +287,7 @@ function qualityPanel(data, ui, job) {
     '<p class="muted">Góp ý dưới ngưỡng</p>'+issueList(quality.suggestions):"";
   const notes=current && quality.notes?.length?
     '<p class="muted">Góp ý về mẫu</p><ul>'+quality.notes.map(note=>'<li>'+h(note)+'</li>').join("")+'</ul>':"";
-  const mask=data.imageSettings?.settings?.vastModel==="qwen-image-edit-2511-fp8";
+  const mask=["qwen-image-edit-2511-fp8","qwen-2512-2511-fp8"].includes(data.imageSettings?.settings?.vastModel);
   const correction=current&&quality.prompt?
     field("Prompt sửa đề xuất",'<textarea id="image-repair" rows="4" maxlength="24000">'+h(imageRepairText(ui,job))+'</textarea>')+
     '<div class="actions">'+button("Áp dụng và tạo lại","image-repair-apply","small primary",job.id)+
@@ -405,7 +405,10 @@ function imageStudio(data, ui, kind, creation=false) {
     (flags.length?button("Khung cần xem ("+flags.length+")","next-flagged-image","small",kind):"")+'</div>'+
     '<p class="muted" id="image-batch-note" hidden></p>'+
     '<div class="stack" id="image-job-progress" aria-live="polite"></div>'+
-    choice+(backgrounds&&group?sceneSetup(data,ui,group,job):continuity)+
+    choice+(job.render_route?'<p class="muted">'+h({NEW_2512:"Qwen 2512 · Tạo mới",
+      EDIT_2511:"Edit-2511 · Ảnh tham chiếu",MASK_INPAINT:"Edit-2511 · Sửa vùng"}[job.render_route.mode])+
+      (job.render_route.deferredCharacter?" · Có kiểm định nhận diện riêng":"")+'</p>':"")+
+    (backgrounds&&group?sceneSetup(data,ui,group,job):continuity)+
     (addSample?'<div class="actions">'+addSample+'</div>':"")+
     (job.extraReference?'<p class="muted">Mẫu bổ sung. Duyệt ảnh để lưu vào hồ sơ bộ truyện.</p>':"")+
     (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
@@ -558,9 +561,10 @@ export function loraTask(job) {
   if (!job) return "";
   const message=job.message||job.logs?.at(-1)||"Đang chuẩn bị LoRA.";
   const stop=live(job)?button("Hủy tác vụ","cancel-lora-task","small danger",job.id,!!job.stopRequested):"";
-  const progress=job.value?.type==="lora-training"&&live(job)?
-    '<p>'+h(job.value.completed)+' / '+h(job.value.total)+' bước train</p>'+
-    '<progress aria-label="Tiến độ train LoRA" value="'+h(job.value.completed)+'" max="'+h(job.value.total)+'"></progress>':"";
+  const units={"lora-training":"bước train","style-trial":"ảnh thử"};
+  const progress=units[job.value?.type]&&live(job)?
+    '<p>'+h(job.value.completed)+' / '+h(job.value.total)+' '+units[job.value.type]+'</p>'+
+    '<progress aria-label="Tiến độ LoRA" value="'+h(job.value.completed)+'" max="'+h(job.value.total)+'"></progress>':"";
   return '<div class="media-title"><p>'+statusIcon(job.state)+' '+h(message)+'</p>'+stop+'</div>'+progress;
 }
 
@@ -585,9 +589,65 @@ function loraTrainingForm(story, training, busy) {
     '<div class="actions"><button type="submit" class="button primary"'+(busy?' disabled':'')+'>Thuê máy và train LoRA</button></div></form>';
 }
 
+function styleLoraPanel(story, data) {
+  const labels={NEW_2512:"2512 · Tạo mới",EDIT_2511:"Edit-2511 · Đa tham chiếu",MASK_INPAINT:"Edit-2511 · Sửa vùng"};
+  const prompts={NEW_2512:"A lone monk beside a stone lantern in an ancient courtyard, wide view, dusk light.",
+    EDIT_2511:"Compose a new panel with the approved character in this courtyard, preserving landmarks and light direction.",
+    MASK_INPAINT:"Refine the selected region while preserving the existing colors, lighting, and surrounding details."};
+  const busy=live(data.job);
+  const cards=data.items.filter(row=>row.scopedStyle).map(row=>
+    '<article class="design-card stack"><h3>'+h(row.name)+'</h3><p class="muted">'+
+    h(row.model+(row.trigger?" · "+row.trigger:"")+(row.license?" · "+row.license:""))+'</p>'+
+    Object.entries(data.styleModes).map(([mode,[checkpoint,checksum,strengths]])=>{
+      const trial=row.styleTrials?.[mode];
+      const approval=row.verifiedCheckpoints?.[checkpoint]?.[mode];
+      const valid=approval?.checkpointSha256===checksum && !["stale","missing"].includes(row.status);
+      const requiresShot=mode!=="NEW_2512", mask=mode==="MASK_INPAINT";
+      const buttons=trial?.samples.map(sample=>
+        '<div class="stack"><a href="'+h(sample.image)+'" target="_blank" rel="noopener"><img class="recall-thumb" loading="lazy" src="'+
+        h(sample.image)+'" alt="Ảnh thử mức '+h(sample.strength.toFixed(2))+'"></a>'+
+        button(sample.strength===0?"Dùng ảnh đối chứng 0.0":"Duyệt "+sample.strength.toFixed(2),
+          "style-lora-approve","small",[row.id,mode,trial.id,sample.strength].join("|"),
+          busy||row.status==="stale"||row.status==="missing")+'</div>').join("")||"";
+      return '<details'+(trial?" open":"")+'><summary>'+h(labels[mode])+(valid?" · Đang dùng "+h(approval.strength):"")+
+        '</summary><div class="stack style-trial"><form class="stack" data-form="style-lora-trial" data-story="'+h(story)+
+        '" data-id="'+h(row.id)+'" data-mode="'+h(mode)+'">'+
+        (requiresShot?field("Khung mẫu đã duyệt trong chương đang mở",'<select name="shot" required>'+
+          option("","Chọn khung","")+(data.styleShots||[]).map(s=>
+            option(s.id+"|"+s.revision,s.id+" · "+s.title,"")).join("")+'</select>'):"")+
+        (mask?field("Vùng sửa, bốn tọa độ 0–1000",'<input name="box" value="350,300,650,700" required>'):"")+
+        field("Prompt tiếng Anh",'<textarea name="prompt" maxlength="3000" rows="2" required>'+h(prompts[mode])+'</textarea>')+
+        field("Seed",'<input name="seed" type="number" min="0" max="4503599627370495" step="1" value="42" required>')+
+        '<p class="muted">So sánh '+h(strengths.map(value=>value.toFixed(2)).join(" · "))+
+        ' trong một phiên thuê. Mức 0.0 tắt adapter.</p><button class="button small"'+
+        (busy||requiresShot&&!data.styleShots?.length||row.status==="missing"||row.status==="stale"?" disabled":"")+
+        '>Thuê máy và thử ảnh</button></form>'+
+        (buttons?'<p class="muted">Seed '+h(trial.seed)+'</p><div class="image-grid">'+buttons+'</div>':"")+
+        (valid?button("Tắt cho chế độ này","style-lora-approve","small",row.id+"|"+mode+"||off",busy):"")+
+        '</div></details>';
+    }).join("")+'</article>').join("");
+  const shared=(data.sharedStyles||[]).filter(row=>row.story!==story);
+  return '<div class="stack"><p class="muted">Duyệt ảnh thử theo từng chế độ. Để dùng trong chương, chọn '+
+    '<strong>Qwen 2512 tạo mới + Edit-2511 FP8</strong> trong Cấu hình ảnh.</p>'+
+    button("Cấu hình ảnh","project-images","small")+
+    '<form class="stack design-card" data-form="style-lora-import" data-story="'+h(story)+'" data-max-bytes="'+data.maxBytes+'">'+
+    field("Tệp Style LoRA",'<input name="file" type="file" accept=".safetensors" required>')+
+    '<div class="field-row">'+field("Tên",'<input name="name" maxlength="120" placeholder="Theo tên tệp">')+
+    field("Model nền đã train",'<select name="baseModel">'+option("qwen-image-2512","Qwen-Image-2512","qwen-image-2512")+
+      option("qwen-image-edit-2511","Qwen-Image-Edit-2511","")+option("qwen-image-20b-base","Qwen-Image 20B gốc","")+'</select>')+'</div>'+
+    '<div class="field-row">'+field("Từ khóa kích hoạt",'<input name="trigger" maxlength="120">')+
+    field("Giấy phép",'<input name="license" maxlength="160">')+'</div>'+
+    '<label class="inline-check"><input name="shared" type="checkbox" value="1"> Cho bộ truyện khác dùng lại tệp</label>'+
+    '<button class="button primary">Nhập Style LoRA</button></form>'+
+    (shared.length?'<form class="stack design-card" data-form="style-lora-attach" data-story="'+h(story)+'">'+
+      field("Style LoRA đã chia sẻ",'<select name="asset">'+shared.map(row=>option(row.story+"|"+row.id,row.name+" · "+row.story,""))
+        .join("")+'</select>')+'<button class="button small">Gắn vào bộ truyện</button></form>':"")+
+    cards+'</div>';
+}
+
 export function loraLibrary(story, data, mode) {
   const remote=mode==="vast";
-  const rows=data.items.map(row=>{
+  const rows=data.items.filter(row=>!row.scopedStyle).map(row=>{
     const person=data.characters.find(item=>item.character_id===row.character);
     const assignment=row.kind==="style"?"Phong cách của bộ":(person?.name||row.character)+" · mẫu v"+row.sampleVersion;
     return '<article class="design-card stack"><div class="media-title"><strong>'+h(row.name)+'</strong>'+
@@ -604,10 +664,10 @@ export function loraLibrary(story, data, mode) {
     '<details><summary>Thư mục trên host</summary><p class="prose"><code>'+h(data.folder)+'</code></p></details>'+
     '<div id="lora-task" aria-live="polite">'+loraTask(data.job)+'</div>'+
     '<div class="tabs" aria-label="Nguồn LoRA">'+
-    [["train","Tự train"],["file","Nhập file"],["vast","Thu từ Vast.ai"]].map(([key,label])=>
+    [["style","Phong cách tranh"],["train","Tự train nhân vật"],["file","Nhập file"],["vast","Thu từ Vast.ai"]].map(([key,label])=>
       '<button type="button" class="tab'+(key===mode?" selected":"")+'" data-action="lora-mode" data-value="'+key+
       '" aria-pressed="'+(key===mode)+'">'+h(label)+'</button>').join("")+'</div>'+
-    (mode==="train"?loraTrainingForm(story,data.training,live(data.job)):
+    (mode==="style"?styleLoraPanel(story,data):mode==="train"?loraTrainingForm(story,data.training,live(data.job)):
     '<form class="stack" data-form="lora-'+mode+'" data-story="'+h(story)+'" data-max-bytes="'+data.maxBytes+'">'+
     (remote?'<div class="field-row">'+
       field("ID máy train Vast.ai",'<input name="instance" type="number" min="1" max="999999999999" step="1" required>')+
@@ -624,7 +684,7 @@ export function loraLibrary(story, data, mode) {
     (!remote&&data.enableAfterUpload?'<label class="inline-check"><input type="checkbox" name="enable" value="1"> Bật sau khi kiểm file</label>':"")+
     '<div class="actions"><button type="submit" class="button primary"'+(remote&&live(data.job)?" disabled":"")+'>'+
     (remote?"Chờ và tự tải về":"Lưu trên host")+'</button></div></form>')+
-    (rows||'<p class="muted">Chưa có LoRA trong thư viện dự án.</p>')+'</div>';
+    (mode==="style"?"":rows||'<p class="muted">Chưa có LoRA trong thư viện dự án.</p>')+'</div>';
 }
 
 export function stepForm(data, models, geminiModels, node, scope, editing, suggestion, gpu, geminiAccount) {

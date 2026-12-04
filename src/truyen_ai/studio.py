@@ -9,18 +9,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import design_library, image_review, lora_training, scene_art, script_quality, visual_prompts
+from . import design_library, image_review, image_routing, lora_training, scene_art, script_quality, style_trials, visual_prompts
 from .agents import retry_timeout
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_masks import mask_box
 from .lora_automation import AUTO_MINUTES, supported as supports_auto_lora
-from .lora_library import LoraLibrary
+from .lora_library import LoraLibrary, STYLE_MODES
 from .media import (VIDEO_SIZES, VideoReviewError, export_vbee, import_audio, preview, render, synthesize,
                     verify_video, video_review_key, video_review_result)
 from .model_suggestions import MODEL_SUGGESTIONS
 from .prompt_library import prompt as render_prompt
 from .providers.gemini import Antigravity
-from .providers.gpu_profiles import PROFILES, QWEN, QWEN_FP8
+from .providers.gpu_profiles import PROFILES, QWEN, QWEN_2512, QWEN_DUAL, QWEN_EN_PROFILES, QWEN_FP8
 from .providers.lora_collect import collect as collect_lora, training_output
 from .providers.lora_train import limits_for as lora_limits, train as train_lora
 from .providers.vast import VastDeadline, VastLimits, VastUnavailable, utc_now
@@ -91,8 +91,9 @@ class Studio:
 
         return self.jobs.start(story, chapter, "lora", perform, scope="1")
 
-    def lora_view(self, story):
-        view = LoraLibrary(self.store, story).view()
+    def lora_view(self, story, chapter=0):
+        library = LoraLibrary(self.store, story)
+        view = library.view()
         refs = {row["character_id"]: row for row in view["characters"] if self.store.asset(row["file"]).is_file()}
         examples = lora_training.approved_examples(self.store, story, refs)
         try:
@@ -106,7 +107,14 @@ class Studio:
             "maxImageBytes": lora_training.MAX_IMAGE_BYTES,
             "characters": [{**row, "examples": len(examples[key])} for key, row in refs.items()],
         }
-        return {**view, "job": self.jobs.latest(story, "lora")}
+        shots = []
+        if chapter:
+            try:
+                shots = style_trials.approved_images(self.chapter(story, chapter))
+            except (StoryError, FileNotFoundError):
+                pass
+        return {**view, "job": self.jobs.latest(story, "lora"), "styleModes": STYLE_MODES,
+                "styleShots": shots, "sharedStyles": library.shared_styles()}
 
     def start_lora_training(self, story, body, uploads):
         character = text(body.get("character", ""), 140, "Mã nhân vật")
@@ -283,7 +291,7 @@ class Studio:
                                                impact_limit=limit):
                 image["quality"] = quality
             execution = image.pop("prompt_exec", {})
-            if image_settings["settings"].get("vastModel") == QWEN_FP8.id:
+            if image_settings["settings"].get("vastModel") in QWEN_EN_PROFILES:
                 image["execEn"] = execution.get("exec_en")
                 image["execSync"] = "override" if execution.get("mode") == "override" else (
                     "pending" if visual_prompts.pending_prompt(
@@ -834,8 +842,6 @@ class Studio:
                     if step is None:
                         return True
             tag, action = step["id"], step["action"]
-            if gpu and gpu.session and tag not in vast_steps:
-                gpu.close()
             gpu_flow = bool(vast_steps)
             if (auto_all or gpu_flow) and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
                 voice_job = self._start_parallel_voice(run, job, rows, versions["2"])
@@ -867,6 +873,9 @@ class Studio:
                     job.update(state="waiting", scope="2", step=tag, stepAction=action, message=step["message"])
                     return False
                 hold, message = branch.execute(rows)
+                if ChapterState(run).images_ok:
+                    gpu.close()
+                    self.gpu_worker.control.close_parked(run.story_id, run.number)
                 if hold or message:
                     hold = hold or step
                     job.log(message)
@@ -943,6 +952,10 @@ class Studio:
                     job.update(state="waiting", message=wait_message)
                     return False
                 report = self._finish_step(run, job, scope, tag, "done")
+                if action == IMAGE_GATES["shot"] and ChapterState(run).images_ok:
+                    if gpu:
+                        gpu.close()
+                    self.gpu_worker.control.close_parked(run.story_id, run.number)
                 self.record(run, scope, step, job.id, usage=report["usage"], result=result,
                             model=report["models"][-1] if report["models"] else None)
                 job.result_saved()
@@ -1473,6 +1486,8 @@ class Studio:
             request["execEn"] = execution
         if style := visual_prompts.language_profile(run.store.story_dir(run.story_id)).get("canonical_style_en"):
             request["styleEn"] = style
+        if route := item.get("render_route"):
+            request["previousRenderRoute"] = route
         return request, [run.store.asset(ref["file"]) for ref in request["references"] if ref["file"]]
 
     @staticmethod
@@ -1564,28 +1579,75 @@ class Studio:
                 self._require_image_plan(ChapterState(current))
                 output = current.import_image(tag, source, origin, expected_revision=request["revision"],
                                               with_previous=request.get("withPrevious", True),
-                                              repair=request.get("imageRepair"))
+                                              repair=request.get("imageRepair"),
+                                              render_route=request.get("renderRoute"))
         job.result_saved()
         return output
 
     @staticmethod
     def check_lora_sources(run, settings, tags, *, allow_missing_character=False):
         library = LoraLibrary(run.store, run.story_id)
-        if settings.get("vastModel") == QWEN_FP8.id and library.index.is_file():
+        if settings.get("vastModel") in QWEN_EN_PROFILES and library.index.is_file():
             plan = run.plan()
+            verified = set()
+            if settings["vastModel"] == QWEN_DUAL.id:
+                for mode in STYLE_MODES:
+                    _, style = library.style_selection(mode)
+                    if style and style.sha256 not in verified:
+                        library.verify_adapter(style)
+                        verified.add(style.sha256)
             for tag in tags:
-                library.for_image(plan, run.job(plan, tag), allow_missing_character=allow_missing_character)
+                adapters = library.for_image(plan, run.job(plan, tag), allow_missing_character=allow_missing_character)
+                for adapter in adapters:
+                    if adapter.sha256 not in verified:
+                        library.verify_adapter(adapter)
+                        verified.add(adapter.sha256)
 
     def _vast_frames(self, run, tasks, target, profile, guidance, *, allow_missing_character=False):
         frames = []
         library = LoraLibrary(run.store, run.story_id)
-        plan = run.plan() if profile == QWEN_FP8 and library.index.is_file() else None
+        dual = profile == QWEN_DUAL
+        plan = run.plan() if profile.id in QWEN_EN_PROFILES and library.index.is_file() else None
+        language = visual_prompts.language_profile(run.store.story_dir(run.story_id)) if dual else {}
         for tag, request, references, repair in tasks:
             names = {self.store.asset(ref["file"]): ref for ref in request["references"] if ref["file"]}
             references = list(dict.fromkeys(references))
             current = references[0] if references and request.get("imageRepair") else None
             edit = bool(repair and (current or any(path not in names for path in references)))
-            if profile in (QWEN, QWEN_FP8):
+            region = request.get("imageRepair", {}).get("box")
+            loras = library.for_image(plan, run.job(plan, tag),
+                                      allow_missing_character=allow_missing_character) if plan is not None else ()
+            route, negative, frame_profile = "", None, profile
+            style = request.get("styleEn", "")
+            if dual:
+                previous = request.get("previousRenderRoute", {})
+                repair_character = request.get("repairCharacter", "")
+                character_loras = [adapter for adapter in loras if adapter.id not in {
+                    legacy.id for legacy in library.select("Qwen-Image-Edit-2511", [], plan)
+                }] if loras else []
+                if character_loras and not repair and any(names.get(path, {}).get("role") in {"background", "layout", "event"}
+                                                           for path in references):
+                    references = [path for path in references if names.get(path, {}).get("role") != "character"]
+                selected = image_routing.select(references, names, current=current, mask=bool(region),
+                                                direction=request.get("execEn"), routing=request.get("routing"),
+                                                repair_character=repair_character)
+                route, references = selected.mode, selected.paths
+                if route == "NEW_2512":
+                    frame_profile = QWEN_2512
+                    character_loras = []
+                else:
+                    frame_profile = QWEN_FP8
+                _, style_lora = library.style_selection(route)
+                loras = (*((style_lora,) if style_lora else ()), *character_loras)
+                if style_lora:
+                    style = ""
+                negative = visual_prompts.routed_negative(language, request.get("execEn"), route)
+                request["renderRoute"] = {"mode": route, "model": frame_profile.id, "roles": selected.roles,
+                                          "deferredCharacter": selected.deferred or (
+                                              previous.get("deferredCharacter", "") if repair else ""),
+                                          "loras": [{"id": lora.id, "sha256": lora.sha256, "strength": lora.strength}
+                                                    for lora in loras]}
+            elif profile in (QWEN, QWEN_FP8):
                 order = {"layout": 0, "background": 1, "base": 1, "event": 1, "character": 2, "previous": 3}
                 references.sort(key=lambda path: -2 if path == current else
                                 order.get(names[path]["role"], 4) if path in names else -1)
@@ -1597,12 +1659,17 @@ class Studio:
                 label = f"{ref['name']} ({ref['role']})" if ref and path != current else "Current image to revise"
                 attachments.append(f"Reference {index}: {label}.")
                 roles.append(ref["role"] if ref and path != current else "repair")
-            loras = library.for_image(plan, run.job(plan, tag),
-                                      allow_missing_character=allow_missing_character) if plan is not None else ()
+            if dual:
+                roles = selected.roles
             triggers = tuple(dict.fromkeys(lora.trigger for lora in loras if lora.trigger))
-            if profile == QWEN_FP8 and (request.get("execEn") or request.get("imageRepair")):
-                description = visual_prompts.qwen_prompt(request.get("execEn"), roles, request.get("styleEn", ""),
-                                                         repair=repair, triggers=triggers)
+            if dual or profile == QWEN_FP8 and (request.get("execEn") or request.get("imageRepair")):
+                description = visual_prompts.qwen_prompt(request.get("execEn"), roles, style,
+                                                           repair=repair, triggers=triggers, route=route)
+                if dual:
+                    visual_prompts.lint_routed(description, language, route)
+                    request["renderRoute"]["promptHash"] = digest(json_text(
+                        [description, negative, frame_profile.id, [self.store.relative(path) for path in references],
+                         request["renderRoute"]["loras"]]))
             else:
                 description = render_prompt(
                     "visual-comfy", direction=request["visualDirection"], guidance=guidance,
@@ -1610,9 +1677,9 @@ class Studio:
                 )
                 if triggers:
                     description = "Active LoRA keywords: " + ", ".join(triggers) + "\n" + description
-            region = request.get("imageRepair", {}).get("box") if profile == QWEN_FP8 else None
-            frames.append(self.gpu_worker.frame(tag, description, references, target, profile=profile,
-                                                edit=edit, region=region, loras=loras))
+            region = region if frame_profile.id in QWEN_EN_PROFILES else None
+            frames.append(self.gpu_worker.frame(tag, description, references, target, profile=frame_profile,
+                                                edit=edit, region=region, loras=loras, negative=negative))
         return frames
 
     def _vast_quality(self, run, job, tag, audit_options, target, rental, *, streaming=False, automatic=False):
@@ -1700,8 +1767,9 @@ class Studio:
             raise VastUnavailable("Lưu giới hạn chung tại Cấu hình ảnh của dự án trước khi chạy.")
         image_settings = config["settings"] or node["settings"]
         self.check_lora_sources(run, image_settings, (tag for tag, *_ in tasks))
-        rental_scope = nullcontext(gpu.acquire()) if gpu else self.gpu_worker.session(job, image_settings)
-        with rental_scope as session:
+        with (nullcontext(gpu) if gpu else SharedRental(self.gpu_worker, job, {
+                "settings": image_settings, "needsReview": False})) as shared:
+            session = shared.acquire()
             rental, render_frames = session.rental, session.draw
             job.configure_model({"model": rental.profile.label})
             job.set_model(rental.profile.label)
@@ -1748,7 +1816,7 @@ class Studio:
 
     def _vast_render_only(self, run, job, tasks, node, target):
         config = self.get_image_settings(run.story_id)
-        if config["settings"].get("vastModel") == QWEN_FP8.id:
+        if config["settings"].get("vastModel") in QWEN_EN_PROFILES:
             task_tags = {tag for tag, _, _, repair in tasks if not repair}
             plan = run.plan()
             options = self.provider.options(self.get_defaults(run.story_id).get("model", ""), "")
@@ -1932,7 +2000,7 @@ class Studio:
             target = self._video_size(flow)
             region = mask_box(region)
             config = self.get_image_settings(run.story_id, flow)
-            if region and (not repair or config["settings"].get("vastModel") != QWEN_FP8.id):
+            if region and (not repair or config["settings"].get("vastModel") not in QWEN_EN_PROFILES):
                 raise StoryError("Chọn profile Qwen Edit-2511 FP8 và nhập chỉ dẫn để sửa theo vùng.")
             if repair:
                 if run.job_status(plan, item) not in {"Chờ duyệt", "Đã duyệt"}:
@@ -2023,7 +2091,13 @@ class Studio:
                 if (quality := image_review.summary(run, plan, item, target, impact_limit=limit) or {}).get("issues")
                 or item.get("origin") == "vast-comfy" and not quality.get("checked")
             }
-            return run.approve_image_batch(kind, revisions, excluded=excluded)
+            approved = run.approve_image_batch(kind, revisions, excluded=excluded)
+        self.release_completed_images(run)
+        return approved
+
+    def release_completed_images(self, run):
+        if ChapterState(run).images_ok:
+            self.gpu_worker.control.close_parked(run.story_id, run.number)
 
     def edit_scene_group(self, run, tag, revision, variant, staging, split_at):
         with self.jobs.while_idle(run.story_id, include_images=True):

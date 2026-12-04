@@ -4,6 +4,7 @@ import io
 import json
 import tarfile
 import tempfile
+import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -12,11 +13,11 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from truyen_ai import lora_automation, lora_training
-from truyen_ai.lora_library import LoraLibrary, MODEL
+from truyen_ai import image_routing, lora_automation, lora_training, style_trials, visual_prompts
+from truyen_ai.lora_library import LoraLibrary, MODEL, STYLE_MODES
 from truyen_ai.providers import lora_collect
 from truyen_ai.providers.comfy import Frame, qwen_graph
-from truyen_ai.providers.gpu_profiles import QWEN, QWEN_FP8, QWEN_FP8_LORA
+from truyen_ai.providers.gpu_profiles import QWEN, QWEN_2512, QWEN_DUAL, QWEN_FP8, QWEN_FP8_LORA
 from truyen_ai.providers.lora_train import FINAL, limits_for
 from truyen_ai.providers.vast import Rental, VastLimits
 from truyen_ai.providers.worker import GPUWorker, ImageSession, stage_lora
@@ -51,6 +52,68 @@ class LoraTests(unittest.TestCase):
         self.library = LoraLibrary(self.store, self.story)
         self.out = weights()
         self.binding = self.library.binding({"kind": "style", "trigger": "dark_ink", "strength": 0.7}, "style")
+
+    def test_style_trials_keep_inputs_fixed_and_require_approval_per_mode(self):
+        bound = self.library.binding({"kind": "style", "baseModel": "qwen-image-2512", "shared": True,
+                                     "trigger": "dark_ink"}, "Style")
+        with self.assertRaises(StoryError):
+            self.library.import_file([weights("SDXL")], bound)
+        asset = self.library.import_file([weights("Qwen-Image-2512")], bound)
+        self.store.add_story("second", "Second", "Ink")
+        attached = LoraLibrary(self.store, "second").attach_style(self.story, asset["id"])
+        self.assertEqual(self.library.adapter(asset).path, LoraLibrary(self.store, "second").adapter(attached).path)
+        studio = Studio(self.store, SimpleNamespace(timeout=None), provider=Mock())
+        frames = []
+
+        def draw(batch, accept):
+            for index, frame in enumerate(batch):
+                frames.append(frame)
+                accept(frame.tag, photo(30 + index))
+
+        studio.gpu_worker.session = Mock(return_value=nullcontext(SimpleNamespace(draw=draw)))
+        job = style_trials.start(studio, self.story, 0, {"id": asset["id"], "mode": "NEW_2512", "seed": 91,
+                                                        "prompt": "A monk in a courtyard."})
+        deadline = time.monotonic() + 5
+        while (current := studio.jobs.get(job["id"]))["ended"] is None and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual("done", current["state"], current["message"])
+        self.assertEqual([91, 91, 91], [frame.seed for frame in frames])
+        self.assertEqual({"dark_ink, A monk in a courtyard."}, {frame.prompt for frame in frames})
+        self.assertEqual([[], [.60], [.85]], [[adapter.strength for adapter in frame.loras] for frame in frames])
+        self.assertEqual(QWEN_DUAL.id, studio.gpu_worker.session.call_args.args[1]["vastModel"])
+        with self.assertRaises(StoryError):
+            self.library.approve_style(asset["id"], "EDIT_2511", job["id"], .50)
+        self.library.approve_style(asset["id"], "NEW_2512", job["id"], .60)
+        self.assertEqual(.60, self.library.style_selection("NEW_2512")[1].strength)
+        self.assertEqual((False, None), self.library.style_selection("MASK_INPAINT"))
+        self.assertEqual((False, None), LoraLibrary(self.store, "second").style_selection("NEW_2512"))
+
+    def test_routes_use_real_slot_order_and_limit_second_pass_to_one_character(self):
+        names = {"sketch": {"role": "layout"}, "yard": {"role": "background"},
+                 "a": {"role": "character", "character_id": "a"}, "b": {"role": "character", "character_id": "b"}}
+        paths = list(names)
+        still = image_routing.select(paths, names)
+        self.assertEqual(["yard", "a", "b"], still.paths)
+        fast = image_routing.select(paths, names, routing={"framing": "reframe", "layoutRequired": True})
+        self.assertEqual(["sketch", "yard", "a"], fast.paths)
+        self.assertEqual(["layout", "background-angle", "character"], fast.roles)
+        self.assertEqual("b", fast.deferred)
+        mask = image_routing.select(["source", *paths], names, current="source", mask=True, repair_character="b")
+        self.assertEqual(("MASK_INPAINT", ["source", "b", "a"]), (mask.mode, mask.paths))
+        self.assertEqual("target-character", mask.roles[1])
+        self.assertEqual("NEW_2512", image_routing.select([], {}).mode)
+
+    def test_new_checkpoint_graph_matches_test_preset_and_uses_plain_conditioning(self):
+        frame = Frame("shot", "A courtyard.", [], 1664, 928, negative="watermark")
+        graph = qwen_graph(frame, [], 42, "trial", QWEN_2512)
+        nodes = list(graph.values())
+        self.assertEqual(2, sum(node["class_type"] == "CLIPTextEncode" for node in nodes))
+        self.assertFalse(any(node["class_type"] == "TextEncodeQwenImageEditPlus" for node in nodes))
+        sampler = next(node["inputs"] for node in nodes if node["class_type"] == "KSampler")
+        self.assertEqual((28, 4.0, 42), tuple(sampler[key] for key in ("steps", "cfg", "seed")))
+        with self.assertRaises(StoryError):
+            visual_prompts.lint_routed("A robe without a crown.", {}, "NEW_2512")
+        visual_prompts.lint_routed('A temple.\nExact diegetic inscription only: "Đại Lôi Âm Tự"', {}, "NEW_2512")
 
     def test_import_validates_digest_and_uses_only_the_approved_sample_version(self):
         for content in (weights("Qwen-Image-2512"), self.out[:-1]):

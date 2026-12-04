@@ -1,5 +1,6 @@
 # Dữ liệu Studio và môi trường cục bộ
 /data/
+/outputs/
 /.runtime/
 .venv/
 

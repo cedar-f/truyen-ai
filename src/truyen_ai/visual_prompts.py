@@ -22,6 +22,8 @@ ROLE_RULES = {
     "equipment": "Use the approved weapon or prop design. Include it only if the beat calls for it.",
     "scale": "Use the relative proportions and scale. Exclude the comparison sheet layout.",
     "repair": "This is the source to repair. Keep the approved lighting, perspective, and surrounding details.",
+    "background-angle": "Use the approved architecture, landmarks, materials and light direction at the requested new angle. Do not copy this camera angle.",
+    "target-character": "Match the identity of the person inside the repair region only. Do not copy the reference pose or background.",
 }
 
 
@@ -41,6 +43,13 @@ def save_language_profile(folder, value):
     if not isinstance(style, str) or len(style) > 2000 or VI_MARKS.search(style):
         raise StoryError("Nhập phong cách thực thi bằng tiếng Anh, tối đa 2000 ký tự.")
     result = {"canonical_style_en": style.strip()}
+    negative = value.get("canonical_negative_en", "")
+    bans = value.get("banned_terms_in_positive", [])
+    if (not isinstance(negative, str) or len(negative) > 3000 or VI_MARKS.search(negative)
+            or not isinstance(bans, list) or len(bans) > 120 or any(not isinstance(term, str)
+            or not term.strip() or len(term) > 100 or VI_MARKS.search(term) for term in bans)):
+        raise StoryError("Negative prompt và danh sách từ cấm cần dùng tiếng Anh.")
+    result.update(canonical_negative_en=negative.strip(), banned_terms_in_positive=list(dict.fromkeys(bans)))
     for field in ("glossary_vi_en", "address_matrix_vi", "pronunciation_vi"):
         rows = value.get(field, {})
         if not isinstance(rows, dict) or len(rows) > 120 or any(
@@ -155,7 +164,7 @@ def compile_pending(run, provider, job, options, items, guidance, timeout):
     raise StoryError(f"Còn {len(corrections)} chỉ dẫn ảnh tiếng Anh chưa đạt sau hai lượt đồng bộ. {tag} · {reason}")
 
 
-def qwen_prompt(direction, roles, style, *, repair="", triggers=()):
+def qwen_prompt(direction, roles, style, *, repair="", triggers=(), route=""):
     if repair and VI_MARKS.search(repair):
         raise StoryError("Chỉ dẫn sửa ảnh cần được đồng bộ sang tiếng Anh trước khi gửi.")
     if VI_MARKS.search(style):
@@ -163,9 +172,13 @@ def qwen_prompt(direction, roles, style, *, repair="", triggers=()):
     if direction:
         validate_english(direction)
     role_lock = [f"Picture {index}: {ROLE_RULES[role]}" for index, role in enumerate(roles, 1)]
-    parts = role_lock
+    parts = list(role_lock)
     if triggers:
-        parts.append("Active LoRA keywords: " + ", ".join(triggers))
+        trigger_line = ", ".join(triggers)
+        if route:
+            parts.insert(0, trigger_line)
+        else:
+            parts.append("Active LoRA keywords: " + trigger_line)
     if repair:
         parts.append(f"Edit Picture 1. {repair} Keep its existing perspective and every approved surrounding detail.")
     elif direction:
@@ -175,12 +188,37 @@ def qwen_prompt(direction, roles, style, *, repair="", triggers=()):
         ) if direction[key])
     if style:
         parts.append(style)
-    parts.append("No speech bubbles, captions, or watermark.")
+    if route != "NEW_2512":
+        parts.append("No speech bubbles, captions, or watermark.")
     if direction and direction["in_image_text"]:
         parts.append("Exact diegetic inscription only: " + json.dumps(direction["in_image_text"], ensure_ascii=False))
-    else:
+    elif route != "NEW_2512":
         parts.append("No visible text.")
     return "\n".join(parts)
+
+
+def routed_negative(profile, direction, mode):
+    negative = profile.get("canonical_negative_en", "").strip()
+    if not negative and mode == "NEW_2512":
+        negative = "text, watermark, speech bubbles, glossy 3D render, blurry, malformed hands"
+    if direction and direction.get("in_image_text"):
+        negative = ", ".join(token.strip() for token in negative.split(",") if token.strip().casefold()
+                             not in {"text", "letters", "numbers", "writing", "signage"})
+    return negative
+
+
+def lint_routed(positive, profile, mode):
+    # The inscription field is already separated and quoted by the compiler.
+    prose = re.sub(r'^Exact diegetic inscription only: .*$', "", positive, flags=re.M)
+    if VI_MARKS.search(prose):
+        raise StoryError("Chỉ dẫn thực thi Qwen cần dùng tiếng Anh.")
+    if mode != "NEW_2512":
+        return
+    if re.search(r"\b(no|not|without|never)\b", prose, re.I):
+        raise StoryError("Đưa mệnh đề phủ định của khung tạo mới vào Negative prompt của bộ truyện.")
+    for term in profile.get("banned_terms_in_positive", ()):
+        if re.search(r"(?<!\w)" + re.escape(term.strip()) + r"(?!\w)", prose, re.I):
+            raise StoryError(f'Prompt tạo mới có từ cấm "{term}". Chỉnh chỉ dẫn tiếng Anh của khung.')
 
 
 def compile_repair(run, provider, job, options, text_vi, timeout):

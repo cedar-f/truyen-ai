@@ -6,12 +6,18 @@ import json
 import math
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .store import StoryError, digest, read_json, write_json
+from .providers.gpu_profiles import EDIT_FP8_SHA, NEW_FP8_SHA
 
 MODEL = "Qwen-Image-Edit-2511"
+STYLE_MODES = {
+    "NEW_2512": ("qwen-image-2512", NEW_FP8_SHA, (0.0, 0.60, 0.85)),
+    "EDIT_2511": ("qwen-image-edit-2511", EDIT_FP8_SHA, (0.0, 0.50)),
+    "MASK_INPAINT": ("qwen-image-edit-2511", EDIT_FP8_SHA, (0.0, 0.40)),
+}
 MAX_BYTES = 2 * 1024**3
 CHUNK_BYTES = 1024**2
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -45,7 +51,7 @@ def _unique_pairs(pairs):
     return value
 
 
-def verify_weights(path):
+def verify_weights(path, base_model=""):
     """Read the safetensors index, with checks for truncation and LoRA weights."""
     try:
         size = path.stat().st_size
@@ -86,11 +92,17 @@ def verify_weights(path):
         raise StoryError("File safetensors không hợp lệ hoặc chưa ghi xong.") from exc
     if not any(len(pair) == 2 for pair in pairs.values()):
         raise StoryError("Chưa tìm thấy cặp trọng số LoRA cho khối Qwen trong file này.")
+    if base_model and any(re.search(r"(?:^|[._])(?:down_blocks|up_blocks|mid_block)[._]|^lora_te[12]_",
+                                   name) for name in tensors):
+        raise StoryError("Các lớp LoRA trong file thuộc một kiến trúc khác Qwen-Image.")
     for key in ("modelspec.architecture", "ss_base_model_version"):
         declared = metadata.get(key, "")
         family = re.sub(r"[^a-z0-9]", "", declared.lower())
-        if re.search(r"qwenimage(?:edit)?\d{4}", family) and "qwenimageedit2511" not in family:
-            raise StoryError(f"File khai báo model nền {declared[:100]}. Chọn LoRA huấn luyện cho {MODEL}.")
+        expected = (base_model or MODEL).lower().replace("-", "")
+        original = base_model == "qwen-image-20b-base" and "qwenimage2508" in family
+        if (any(word in family for word in ("qwenimage21", "sdxl", "stablediffusion", "flux", "noobai", "illustrious"))
+                or re.search(r"qwenimage(?:edit)?\d{4}", family) and expected not in family and not original):
+            raise StoryError(f"File khai báo model nền {declared[:100]}. Kiểm tra checkpoint gốc của LoRA.")
 
 
 class LoraLibrary:
@@ -105,10 +117,14 @@ class LoraLibrary:
         except FileNotFoundError:
             return []
 
-    def _weight_path(self, checksum):
+    def _weight_path(self, checksum, *, shared=False):
         if not SHA256.fullmatch(checksum):
             raise StoryError("Mã kiểm tra file LoRA chưa hợp lệ.")
-        return self.folder / f"{checksum}.safetensors"
+        folder = self.store.data / "_studio" / "style-lora" if shared else self.folder
+        return folder / f"{checksum}.safetensors"
+
+    def _row_path(self, row):
+        return self._weight_path(row["sha256"], shared=row.get("sharedStyle", False))
 
     def binding(self, value, filename):
         story = self.store.story(self.story)
@@ -128,12 +144,21 @@ class LoraLibrary:
         reference = self.store.references(self.story).get(character) if kind == "character" else None
         if kind == "character" and (not reference or not self.store.asset(reference["file"]).is_file()):
             raise StoryError("Duyệt mẫu nhân vật trong thư viện trước khi gắn LoRA.")
-        return {
+        binding = {
             "name": name.strip(), "model": MODEL, "kind": kind, "character": character if reference else "",
             "sampleVersion": reference["version"] if reference else 0,
             "styleVersion": "" if reference else digest(story["style"]),
             "trigger": trigger.strip(), "strength": strength,
         }
+        if base := value.get("baseModel"):
+            if kind != "style" or base not in {"qwen-image-2512", "qwen-image-edit-2511", "qwen-image-20b-base"}:
+                raise StoryError("Chọn checkpoint nền hợp lệ cho Style LoRA.")
+            license_note = value.get("license", "").strip()
+            if len(license_note) > 160:
+                raise StoryError("Ghi giấy phép tối đa 160 ký tự.")
+            binding.update(model=base, scopedStyle=True, sharedStyle=value.get("shared") in ("1", True),
+                           license=license_note)
+        return binding
 
     def training_binding(self, reference):
         character = reference["character_id"]
@@ -162,14 +187,15 @@ class LoraLibrary:
             key = checksum.hexdigest()
             if expected and key != expected:
                 raise StoryError("SHA-256 sau khi tải về sai. Kiểm tra file train rồi thử lại.")
-            verify_weights(staged)
+            verify_weights(staged, binding["model"] if binding.get("scopedStyle") else "")
             checkpoint()
             with self.store.lock(self.story, timeout=3):
                 entries = self._rows()
                 duplicate = next((row for row in entries if row["sha256"] == key and all(
                     row.get(field) == value for field, value in binding.items()
                 )), None)
-                output = self._weight_path(key)
+                output = self._weight_path(key, shared=binding.get("sharedStyle", False))
+                output.parent.mkdir(parents=True, exist_ok=True)
                 saved = None
                 if output.is_file() and output.stat().st_size == size:
                     with output.open("rb") as previous:
@@ -214,7 +240,7 @@ class LoraLibrary:
         return row["sampleVersion"] == references.get(row["character"], {}).get("version")
 
     def _status(self, row, references, style):
-        if not self._weight_path(row["sha256"]).is_file():
+        if not self._row_path(row).is_file():
             return "missing"
         if not self._current(row, references, style):
             return "stale"
@@ -234,6 +260,8 @@ class LoraLibrary:
             row = next((entry for entry in rows if entry["id"] == tag), None)
             if row is None:
                 raise StoryError("Mở lại thư viện để chọn bản LoRA hiện có.")
+            if row.get("scopedStyle"):
+                raise StoryError("Duyệt Style LoRA theo từng chế độ trong tab Phong cách tranh.")
             if enabled:
                 refs = self.store.references(self.story)
                 if self._status(row, refs, self.store.story(self.story)["style"]) in {"missing", "stale"}:
@@ -249,10 +277,90 @@ class LoraLibrary:
             write_json(self.index, rows)
 
     def adapter(self, row):
-        path = self._weight_path(row["sha256"])
+        path = self._row_path(row)
         if not path.is_file() or path.stat().st_size != row["bytes"]:
             raise StoryError(f"Thiếu file LoRA đã duyệt của {row['name']}. Kiểm tra thư viện LoRA.")
         return Adapter(row["id"], row["name"], path, row["sha256"], row["strength"], row["trigger"])
+
+    def style_asset(self, tag):
+        row = next((row for row in self._rows() if row["id"] == tag and row.get("scopedStyle")), None)
+        if not row:
+            raise StoryError("Chọn bản Style LoRA đang có trong thư viện.")
+        self.verify_adapter(self.adapter(row))
+        return row
+
+    @staticmethod
+    def verify_adapter(adapter):
+        with adapter.path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != adapter.sha256:
+                raise StoryError(f"File LoRA {adapter.label} đã đổi SHA-256. Nhập lại file.")
+
+    def shared_styles(self):
+        result = {}
+        for story in self.store.stories():
+            library = LoraLibrary(self.store, story["id"])
+            for row in library._rows():
+                if row.get("sharedStyle") and library._row_path(row).is_file():
+                    result.setdefault((row["sha256"], row["model"]), {
+                        **{key: row[key] for key in ("id", "name", "sha256", "model")}, "story": story["id"],
+                    })
+        return list(result.values())
+
+    def attach_style(self, story, tag):
+        self.store.story(story)
+        source = LoraLibrary(self.store, story)
+        shared = source.style_asset(tag)
+        if not shared.get("sharedStyle"):
+            raise StoryError("Style LoRA này chỉ được lưu cho bộ truyện nguồn.")
+        binding = self.binding({"kind": "style", "baseModel": shared["model"], "shared": True,
+                                **{key: shared[key] for key in ("name", "trigger", "strength", "license")}}, shared["name"])
+        with source.adapter(shared).path.open("rb") as stream:
+            return self.import_file(iter(lambda: stream.read(CHUNK_BYTES), b""), binding, expected=shared["sha256"])
+
+    def save_style_trial(self, tag, checksum, mode, result):
+        with self.store.lock(self.story, timeout=3):
+            rows = self._rows()
+            row = next(row for row in rows if row["id"] == tag)
+            if row["sha256"] != checksum or not self._current(row, {}, self.store.story(self.story)["style"]):
+                raise StoryError("Style LoRA hoặc phong cách của bộ truyện đã đổi. Chạy lại bài thử.")
+            row.setdefault("styleTrials", {})[mode] = result
+            write_json(self.index, rows)
+
+    def approve_style(self, tag, mode, trial_id, strength):
+        if not isinstance(mode, str) or mode not in STYLE_MODES:
+            raise StoryError("Chọn chế độ kiểm thử LoRA.")
+        checkpoint, checksum, strengths = STYLE_MODES[mode]
+        if strength is not None:
+            if type(strength) not in (int, float) or strength not in strengths:
+                raise StoryError("Chọn một mức strength trong kết quả bài thử.")
+            self.style_asset(tag)
+        with self.store.lock(self.story, timeout=3):
+            rows = self._rows()
+            row = next((item for item in rows if item["id"] == tag and item.get("scopedStyle")), None)
+            if not row:
+                raise StoryError("Chọn bản Style LoRA đang có.")
+            trial = row.get("styleTrials", {}).get(mode, {})
+            if strength is not None and (not trial_id or trial.get("id") != trial_id
+                    or trial.get("checkpointSha256") != checksum
+                    or strength not in [sample["strength"] for sample in trial.get("samples", [])]
+                    or not self._current(row, {}, self.store.story(self.story)["style"])):
+                raise StoryError("Bài thử vừa đổi hoặc đã cũ. Mở lại trước khi duyệt.")
+            for other in rows if strength is not None else (row,):
+                other.get("verifiedCheckpoints", {}).get(checkpoint, {}).pop(mode, None)
+            if strength is not None:
+                row.setdefault("verifiedCheckpoints", {}).setdefault(checkpoint, {})[mode] = {
+                    "strength": strength, "checkpointSha256": checksum, "trialId": trial_id,
+                }
+            write_json(self.index, rows)
+
+    def style_selection(self, mode):
+        checkpoint, checksum, _ = STYLE_MODES[mode]
+        story_style = self.store.story(self.story)["style"]
+        for row in self._rows():
+            approval = row.get("verifiedCheckpoints", {}).get(checkpoint, {}).get(mode)
+            if approval and approval["checkpointSha256"] == checksum and self._current(row, {}, story_style):
+                return True, replace(self.adapter(row), strength=approval["strength"]) if approval["strength"] else None
+        return False, None
 
     def for_image(self, plan, item, *, allow_missing_character=False):
         cast = item["references"]

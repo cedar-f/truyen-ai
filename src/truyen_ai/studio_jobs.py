@@ -485,7 +485,8 @@ class StudioAgent:
             if check:
                 check(result)
 
-        return self.request(role, unit, schema, prompt, skill, check=validate_turn)
+        label = {"scene-art": "Bố cục và bối cảnh", "art": "Viết prompt khung tranh"}.get(role, skill)
+        return self.request(role, unit, schema, prompt, label, check=validate_turn)
 
     def request(self, role, unit, schema, prompt, label, *, check=None):
         self.job.checkpoint()

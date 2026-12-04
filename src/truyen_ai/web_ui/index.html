@@ -10,7 +10,8 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="studio-header">
+    <div class="topbar">
     <a href="/" class="brand" aria-label="Truyện AI Studio v3"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio v3</strong></span></a>
     <div class="account-bar">
       <button class="account-button" id="jobs-button" type="button" data-action="active-jobs">Công việc<span id="jobs-count"></span></button>
@@ -21,6 +22,18 @@
       <button class="account-button" id="account-button" type="button" data-action="account"><span class="account-dot"></span>ChatGPT</button>
       <button class="account-button" id="gemini-button" type="button" data-action="gemini-account"><span class="account-dot"></span>Gemini</button>
     </div>
+    </div>
+    <section class="vast-bar" aria-label="Điều khiển Vast.ai">
+      <div class="vast-state"><strong>Vast.ai</strong><span id="vast-state" role="status">Đang kiểm tra</span>
+        <span id="vast-countdown" class="muted"></span></div>
+      <form class="vast-controls" id="vast-controls" data-form="vast-idle">
+        <label><input type="checkbox" name="enabled"> Destroy if idle</label>
+        <label><input type="number" name="minutes" min="1" max="180" value="10" aria-label="Số phút nhàn rỗi" required> phút</label>
+        <button class="button small" type="submit">Lưu</button>
+        <button class="button small danger" id="vast-force" type="button" data-action="vast-force"
+          title="Thu hồi máy Vast.ai ngay, kể cả khi đang tạo ảnh hoặc train">Force destroy</button>
+      </form>
+    </section>
   </header>
   <div class="shell">
     <aside class="sidebar" aria-label="Dự án và chương">
@@ -31,6 +44,7 @@
           <button type="button" class="button small" data-action="project-style">Phong cách hình ảnh</button>
           <button type="button" class="button small" data-action="project-images">Cấu hình ảnh</button>
           <button type="button" class="button small" data-action="lora-library" hidden>Thư viện LoRA</button>
+          <button type="button" class="button small" data-action="style-lora">Style LoRA</button>
           <button type="button" class="button small danger" data-action="trash-project">Xóa dự án</button>
         </div>
       </div>
