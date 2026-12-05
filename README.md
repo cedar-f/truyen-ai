@@ -58,6 +58,7 @@ Bản thử 18 cảnh lưu một cách dàn dựng các lớp **Hiện tại**, 
 | [flow-01-ca-bo.md](flow-01-ca-bo.md) | Điều phối nhiều bộ, hồ sơ chuẩn và bàn giao giữa các chương |
 | [flow-02-tung-chuong.md](flow-02-tung-chuong.md) | Trình tự sản xuất một chương |
 | [docs/v3.md](docs/v3.md) | Nhánh song song, kết nối Gemini, worker GPU và quản lý prompt |
+| [Kiểm chứng Style LoRA và duyệt tạo hình v4](docs/v4/dac-ta/kiem-chung-style-va-duyet-tao-hinh.md) | Preset, ảnh tham chiếu, duyệt mẫu và cách xử lý hình bị sai |
 | [docs/ban-giao.md](docs/ban-giao.md) | Hạng mục bàn giao trước v3 và kiểm tra khi nhận |
 | [docs/van-hanh.md](docs/van-hanh.md) | Cài đặt, Git bundle, sao lưu, khôi phục và chẩn đoán |
 | [docs/web-studio.md](docs/web-studio.md) | Chạy chương, cấu hình AI, nhập liệu, duyệt và thư viện |
