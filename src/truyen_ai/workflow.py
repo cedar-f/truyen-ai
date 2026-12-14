@@ -15,7 +15,7 @@ from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_imp
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
 from .script_history import preserve_previous_review, record_review
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
-from .visual_prompts import language_profile
+from .visual_prompts import filter_positive, language_profile, series_negative
 
 IMAGE_WAIT_STATES = {"Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
 
@@ -99,7 +99,7 @@ def prompts_from_script(request: dict) -> dict:
             style,
             f"Lớp kể {mode}." if mode else "",
             f"Bối cảnh {scene['location']}. {scene['shot']}",
-            f"Nhịp góc máy gợi ý. {scene['camera_cue']}" if scene.get("camera_cue") else "",
+            f"Nhịp góc máy gợi ý. {cue}" if (cue := scene_art.effective_camera_cue(scene)) else "",
             f"Biểu cảm theo diễn xuất trong thoại: {scene['acting']}." if scene.get("acting") else "",
             "Giữ nhận diện từ ảnh mẫu được đính kèm của từng nhân vật." if details else "",
             *details,
@@ -715,7 +715,7 @@ class ChapterRun:
                         approval = old["approved"] and same_style and old["prompt"] == job["prompt"]
                         if approval or same_script:
                             job.update(file=old["file"], origin=old["origin"], approved=approval)
-                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration", "image_repair")
+                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration", "image_repair", "prompt_format")
                                         if key in old})
                     if same_script and old and old.get("layout_file"):
                         job["layout_file"] = old["layout_file"]
@@ -1015,9 +1015,22 @@ class ChapterRun:
 
     def image_request(self, plan: dict, job: dict, *, with_previous=True, for_review=False) -> dict:
         authored = self.image_prompt(plan, job)
+        # The local storyboard used to embed the opening action in every set and
+        # to repeat a second camera instruction inside the editable shot text.
+        kind = job["kind"]
+        scene = next((row for row in plan["scenes"] if row["scene_id"] == job["id"]), None) if kind == "shot" else None
+        if kind == "background":
+            authored = scene_art.clean_background_prompt(authored)
+        if scene and (old_cue := scene.get("camera_cue")) and not scene_art.effective_camera_cue(scene):
+            authored = authored.replace("Nhịp góc máy gợi ý. " + old_cue, "").replace("\n\n", "\n").strip()
         references = [{**plan["references"][key], "role": "character"} for key in job["references"]]
         style = self.plan_style(plan)
-        details = [f"Mã việc {job['id']} · {job['title']}"]
+        # Approved character sheets made before structured prompts retain their
+        # original audit input. A new import or generation uses the new format.
+        legacy_sheet = for_review and kind == "reference" and not job.get("prompt_format")
+        details = [f"Mã việc {job['id']}" + ("" if kind == "background" else f" · {job['title']}")]
+        if not legacy_sheet:
+            details.append("POSITIVE PROMPT · Nội dung cần vẽ")
         keep, change = "", ""
         if job["kind"] == "reference":
             details.append(render_prompt("visual-reference"))
@@ -1063,16 +1076,17 @@ class ChapterRun:
         language = language_profile(self.store.story_dir(self.story_id))
         if language.get("canonical_style_en"):
             details.append("Phong cách đã chốt\n" + language["canonical_style_en"])
-        if language.get("canonical_negative_en"):
+        if legacy_sheet and language.get("canonical_negative_en"):
             details.append("Các chi tiết cần tránh\n" + language["canonical_negative_en"])
-        details.append("Chỉ dẫn hình ảnh\n" + authored)
+        if authored:
+            details.append("Chỉ dẫn hình ảnh\n" + authored)
         if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
             details.append(extra)
         if job["kind"] == "shot":
             if (layout := job.get("layout_file")) and self.store.asset(layout).is_file():
                 references.append({"name": "Phác thảo " + job["id"], "file": layout, "version": 0, "role": "layout"})
                 details.append("Dùng phác thảo để khóa góc máy, vị trí, tỷ lệ và cử chỉ. Lấy tạo hình và chất liệu từ mẫu đã duyệt.")
-            scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), None)
+            # Keep the shot description separate from inherited set geometry.
             if scene:
                 details.append(f"Bối cảnh {scene['location']}.")
                 cast = []
@@ -1099,8 +1113,8 @@ class ChapterRun:
                 if mode in NARRATIVE_MODES:
                     details.append("Lớp kể của hình " + NARRATIVE_MODES[mode].lower() +
                                    ". Thể hiện bằng bố cục và ánh sáng theo phong cách của bộ.")
-                if scene.get("camera_cue"):
-                    details.append("Nhịp góc máy gợi ý\n" + scene["camera_cue"])
+                if (cue := scene_art.effective_camera_cue(scene)) and cue not in authored:
+                    details.append("Nhịp góc máy gợi ý\n" + cue)
                 narration = " ".join(line["text"] for line in scene.get("lines", [])[:3])
                 if narration:
                     details.append("Lời đọc chỉ để lấy sắc thái. Không thêm vai, vật hay sự kiện từ lời kể vào hình.\n"
@@ -1108,15 +1122,13 @@ class ChapterRun:
                 if job.get("group"):
                     group = plan["scene_groups"][job["group"]]
                     background = plan["background_jobs"][group["background"]]
-                    keep = "\n".join(filter(None, (
-                        f"Giữ mặt bằng và dấu mốc của ảnh chuẩn {background['title']}. "
-                        "Đổi góc nhìn theo cỡ cảnh, giữ trục nhân vật và hướng nhìn trừ khi kịch bản đổi vị trí.",
-                        "" if scene.get("landmarks") else group["staging"], scene_art.mode_note(group),
-                    )))
+                    keep = scene_art.shot_continuity(group, background, scene)
                     acting = self.acting(scene)
                     change = scene["shot"] + (f"\nSắc thái thoại để tham khảo {acting}. "
                                               "Ưu tiên diễn biến được mô tả trong khung." if acting else "")
-                    details.extend(["Chi tiết cần giữ\n" + keep, "Thay đổi ở khung này\n" + change])
+                    details.append("Chi tiết cần giữ\n" + keep)
+                    if scene["shot"] not in authored or (acting and acting not in authored):
+                        details.append("Thay đổi ở khung này\n" + change)
                     recall = design_library.selected_recall(scene)
                     if recall and scene["recall"].get("mode") == "redraw":
                         references.append({**recall, "name": f"Chương {recall['chapter']} · {recall['scene']} · {recall['title']}",
@@ -1135,7 +1147,7 @@ class ChapterRun:
                     if earlier and (with_previous != "approved" or earlier["approved"]):
                         references.append({"name": earlier["id"] + " · " + earlier["title"],
                                            "file": earlier["file"], "version": 0, "role": "previous"})
-        if style_sample := style_reference.load_style(self):
+        if style_sample := style_reference.load_style(self, background=kind == "background"):
             identity = style_sample.pop("identity", "")
             if (identity and job["kind"] == "reference" and job["character_id"] == identity
                     and not any(ref["role"] == "character" for ref in references)):
@@ -1144,7 +1156,10 @@ class ChapterRun:
                                "tỷ lệ, nét vẽ và bảng màu theo mẫu. Bỏ chữ và các ô phụ kiện đã tách riêng.")
             else:
                 references.append({"version": 1, **style_sample})
-                details.append(render_prompt("visual-style"))
+                details.append(render_prompt("visual-background-style" if kind == "background" else "visual-style"))
+        if not legacy_sheet:
+            # Exclusions apply to the descriptions only. Never rewrite attachment metadata.
+            details[2:] = [text for part in details[2:] if (text := filter_positive(part, language)).strip()]
         references = visual_locks.unique_references(references)
         if references:
             roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
@@ -1154,6 +1169,8 @@ class ChapterRun:
             index = 0
             for ref in references:
                 version = f" · v{ref['version']}" if ref["version"] else ""
+                if not legacy_sheet and len(version) > 16:
+                    version = version[:14]
                 file = Path(ref["file"]).name if ref["file"] else "chờ duyệt ảnh mẫu"
                 if ref["file"]:
                     index += 1
@@ -1164,8 +1181,14 @@ class ChapterRun:
                 details.append(render_prompt("visual-reference-match"))
             if any(ref["role"] == "previous" for ref in references):
                 details.append(render_prompt("visual-previous"))
-        if job.get("group") or job["kind"] == "background":
+        if kind == "background":
+            details.append("Xuất tranh nền liền mạch, chi tiết vật liệu rõ ở độ phân giải cao, không để nhiễu, nhòe hoặc dải màu gãy.")
+        elif job.get("group"):
             details.append(render_prompt("visual-quality"))
+        if not legacy_sheet:
+            details.append("NEGATIVE PROMPT · Chi tiết cần tránh\n" + render_prompt("visual-negative-" + kind))
+            if negative := series_negative(language):
+                details.append("Các chi tiết cần tránh thêm của bộ\n" + negative)
         details.append(render_prompt("visual-output"))
         prompt = "\n\n".join(details)
         revision_parts = [plan["script_hash"], prompt, references, job["file"], job["approved"],
@@ -1173,7 +1196,7 @@ class ChapterRun:
         revision = digest(json_text(revision_parts))
         return {
             "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
-            "visualExtra": extra,
+            "visualExtra": extra, "emptyDescription": not bool(filter_positive(authored, language).strip()),
         }
 
     def export_job(self, job_id: str) -> Path:
@@ -1394,6 +1417,8 @@ class ChapterRun:
                 if authored != job["prompt"]:
                     job.update(prompt=authored, custom_prompt=True)
                 job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False, size=list(size))
+                if job["kind"] == "reference":
+                    job["prompt_format"] = 2
                 if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):
                     job["chapter_guidance"] = guidance
                 else:

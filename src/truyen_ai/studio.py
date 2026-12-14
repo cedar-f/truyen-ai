@@ -1506,6 +1506,8 @@ class Studio:
     def _generate_image(self, run, job, tag, request, references, options, target, *,
                         repair="", audit=True) -> str:
         self._require_image_router()
+        if request.get("emptyDescription"):
+            raise StoryError("Mô tả ảnh trống sau khi lọc từ cần tránh. Hãy chỉnh prompt hoặc danh sách từ cần tránh.")
         job.log(f"Đang tạo ảnh bằng ChatGPT qua 9Router · {tag}")
         prompt = request["prompt"]
         if repair:

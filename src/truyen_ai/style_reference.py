@@ -10,9 +10,37 @@ def _record(run):
     return run.store.story_dir(run.story_id) / "studio" / "style-reference.json"
 
 
-def load_style(run):
+def load_style(run, *, background=False):
     record = _record(run)
-    return read_json(record) if record.is_file() else None
+    if not record.is_file():
+        return None
+    sample = read_json(record)
+    crop = sample.pop("background_crop", None)
+    if background and crop:
+        return {"role": "style", "name": "Nét vẽ và bảng màu cho nền", **crop}
+    return sample
+
+
+def set_background_crop(run, box):
+    """Keep a clean region of the chosen style sheet without changing its identity."""
+    from io import BytesIO
+    with run.store.lock(run.story_id, timeout=3):
+        sample = load_style(run)
+        if not sample:
+            raise StoryError("Cần mẫu phong cách gốc trước khi chọn vùng tham chiếu nền.")
+        if box is not None:
+            with Image.open(run.store.asset(sample["file"])) as source:
+                left, top, right, bottom = box
+                if not (0 <= left < right <= source.width and 0 <= top < bottom <= source.height):
+                    raise StoryError("Vùng tham chiếu nằm ngoài ảnh phong cách.")
+                output = BytesIO()
+                source.crop(box).save(output, "PNG")
+            data = output.getvalue()
+            version = sha256(data).hexdigest()
+            path = _record(run).parent.parent / "design-assets" / ("style-set-" + version[:20] + ".png")
+            write_bytes(path, data)
+            sample["background_crop"] = {"file": run.store.relative(path), "version": version}
+        write_json(_record(run), sample)
 
 
 def style_hash(run):

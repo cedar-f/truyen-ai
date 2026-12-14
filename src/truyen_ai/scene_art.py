@@ -13,10 +13,34 @@ PANEL_COMPOSITION = render_prompt("visual-panel")
 NARRATION_CAMERAS = tuple(render_prompt("visual-camera").splitlines())
 
 
+_FRAMING = re.compile(
+    r"\b(?:đặc tả|cực cận|cận (?:cảnh|mặt|nghiêng|đôi|mắt|tay|sát)|"
+    r"(?:trung|toàn|viễn) (?:cảnh|rộng|thân)|bán thân|từ (?:ngực|vai|eo|thắt lưng) trở lên|"
+    r"góc (?:máy|nhìn|cao|thấp|nghiêng|bên|sau|trên|dưới|ba phần tư|3/4)|"
+    r"chính diện|(?:qua|sau) vai|ngang (?:tầm|vai)|nhìn từ|từ phía sau|"
+    r"máy (?:quay|đặt|ngang|nhìn|giữ|lia|lùi|tiến)|"
+    r"chỉ (?:thấy|lấy|giữ|hiện|còn)|giữ (?:nguyên )?(?:góc|khung|bố cục)|"
+    r"(?:lấy gần|tập trung vào|dừng ở|giữ trên) (?:đôi |gương |khuôn |bàn )?(?:mặt|mắt|tay|chân)|"
+    r"close[ -]?up|(?:medium|wide|full|long) shot|(?:high|low)[ -]angle|over[ -]the[ -]shoulder)\b",
+    re.IGNORECASE,
+)
+
+
+def _camera_locked(scene):
+    shot = " ".join(scene.get("shot", "").split())
+    return scene.get("shot_override") or scene.get("panel_role") in {"detail", "wide"} or _FRAMING.search(shot)
+
+
+def effective_camera_cue(scene):
+    """Respect the authored shot even in plans containing older automatic cues."""
+    return "" if _camera_locked(scene) else scene.get("camera_cue") or ""
+
+
 def vary_narration_camera(scenes, background_by_shot):
     """Give recurring solo dialogue a camera rhythm within the approved set."""
     groups = defaultdict(list)
     for scene in scenes:
+        scene.pop("camera_cue", None)
         if scene.get("narrative_mode", "hien-tai") != "hien-tai" or len(scene["cast"]) != 1:
             continue
         subject = scene["cast"][0]["character_id"]
@@ -26,11 +50,7 @@ def vary_narration_camera(scenes, background_by_shot):
     for moments in groups.values():
         if len(moments) < 2:
             continue
-        for index, scene in enumerate(moments):
-            if scene.get("shot_override") or re.search(
-                r"đặc tả|cực cận|chỉ thấy (?:tay|mắt|vật|đạo cụ)|giữ nguyên (?:góc|khung|bố cục)", scene["shot"].lower()
-            ):
-                continue
+        for index, scene in enumerate(item for item in moments if not _camera_locked(item)):
             scene["camera_cue"] = (
                 NARRATION_CAMERAS[index % len(NARRATION_CAMERAS)] +
                 " Áp dụng cho góc máy của nhịp kể. Giữ hành động, tư thế và chi tiết bắt buộc trong mô tả cảnh. "
@@ -115,7 +135,36 @@ def background_prompt(group):
     variant = f"Biến thể bối cảnh {group['variant']}." if group["variant"] else ""
     layout = group["layout"] or "Xác lập mặt bằng, lối vào, đường chân trời và các dấu mốc dễ nhận ra khi đổi góc máy."
     return render_prompt("visual-background", location=group["location"], variant=variant,
-                         layout=layout, staging=group["staging"]).replace("\n\n\n\n", "\n\n")
+                         layout=layout).replace("\n\n\n\n", "\n\n")
+
+
+def clean_background_prompt(authored):
+    """Drop the auto-inserted opening action in saved v5 background prompts."""
+    header = "\nDữ kiện mở cảnh. Lấy chi tiết kiến trúc, thiên nhiên, ánh sáng và vật cố định. Áp dụng trạng thái của biến thể nếu đã nêu."
+    before, separator, after = authored.partition(header)
+    if not separator:
+        return authored
+    # Keep any directions the artist appended after the old generated footer.
+    tail = after.partition("Một ảnh không gian hoàn chỉnh, nền rõ và có chiều sâu. Bỏ nhân vật, chữ và nhãn.")[2]
+    return (before.rstrip() + "\n" + tail).strip()
+
+
+def shot_continuity(group, background, scene):
+    """Use fixed set data, never another frame's opening action or camera."""
+    staging = group.get("staging", "")
+    if staging.startswith("Dữ kiện mở cảnh dùng để giữ vị trí, hướng nhìn và ánh sáng."):
+        staging = ""
+    selected = set(scene.get("landmarks", []))
+    # Explicitly selected anchors are described separately as interaction targets.
+    points = [f"{row['label']} · {row['position']}" for row in background.get("landmarks", [])
+              if row["id"] not in selected]
+    return "\n".join(filter(None, (
+        f"Giữ mặt bằng của ảnh chuẩn {background['title']}. "
+        "Đổi góc nhìn theo cỡ cảnh, giữ trục nhân vật và hướng nhìn trừ khi kịch bản đổi vị trí.",
+        group.get("layout"),
+        "Mốc không gian nếu lọt vào góc nhìn\n" + "\n".join(points) if points else "",
+        "" if selected else staging, mode_note(group),
+    )))
 
 
 def library_file(run):

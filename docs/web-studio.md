@@ -105,7 +105,7 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 1. Ở **Flow 3 → Các bước sản xuất**, chạy **Chuẩn bị tạo hình** để lập storyboard từ kịch bản đã duyệt. Kiểm tra từng vai và mô tả thực sự xuất hiện trong cảnh. Người chỉ được nhắc trong lời thoại nên ở ngoài khung.
 2. Ở **Tài sản**, bấm **Gắn ảnh phong cách** nếu bộ truyện có mẫu nét vẽ riêng. Vào **Tạo mẫu nhân vật**, xem diện mạo và tỷ lệ rồi **Duyệt mẫu**. Khi cần đổi mẫu, giữ ảnh đã duyệt làm chuẩn cho đến khi chốt phiên bản mới.
 3. Trong **Tài sản → Nhân vật và phụ kiện**, tạo hồ sơ cho vai còn thiếu. Dùng **Gắn ảnh phụ kiện** để thêm ảnh riêng cho từng loại. Chỉ dẫn của khung quyết định phụ kiện nằm ở đâu, được đeo, cầm, đặt xuống hay đã rời khỏi người.
-4. Với **Dựng bối cảnh**, chỉnh vị trí, ánh sáng, trục nhìn và biến thể của cụm cảnh. Duyệt ảnh chuẩn để các khung cùng địa điểm có chung nguồn.
+4. Vào **Tạo bối cảnh**, mở **Chỉnh prompt gốc** và mô tả phần không gian tĩnh. Ở **Vật mốc mặt bằng**, ghi mỗi mốc trên một dòng theo mẫu `Bệ sen | Bên phải sàn, cao một bậc`. Giữ thông tin diễn xuất trong storyboard. Studio tách hành động mở cảnh ra khỏi nền và dùng các mốc đã lưu để nối các góc máy. Kiểm tra bố cục, nguồn sáng và góc ảnh trước khi duyệt nền.
 5. Mở **Storyboard**, chọn khung và xem **Ảnh tham chiếu**. Studio tự chọn ảnh nhân vật, phụ kiện, phong cách và nền theo dữ liệu đã lưu. Dùng **Chỉnh storyboard và phụ kiện** để sửa lựa chọn của khung. Nếu thiếu người trong danh sách nhân vật lên hình, sửa kịch bản và duyệt lại trước khi chuẩn bị hình.
 6. Chọn **Mở prompt và tạo ảnh**. Studio ghép hướng dẫn của cảnh với quy tắc giữ tạo hình và danh sách ảnh đã đánh số. Khi có nhiều hơn bốn tệp, Studio giữ ảnh đầu riêng, ghép các ảnh tiếp theo thành bảng có chỉ dẫn hàng và cột. Bộ ảnh lớn có thể được thu nhỏ hoặc nén trong bản gửi. Tệp nguồn giữ nguyên.
 7. Vào **Khung và kiểm định** để xem ảnh mới cạnh thông tin mẫu. Đối chiếu mặt, dáng, phục trang, vị trí và số lượng phụ kiện, tư thế, tiếp xúc với mặt đất, ánh sáng cùng bố cục. Khi cần sửa, ghi rõ phần cần thay đổi và phần phải giữ. Studio gửi ảnh cần sửa ở vị trí đầu, rồi gửi các mẫu tham chiếu.
@@ -114,9 +114,19 @@ Ví dụ với cảnh Ngộ Không quỳ dưới chân Như Lai, danh sách vai 
 
 Nếu kiểm định chưa hoàn tất, xem thông báo ở đúng ảnh và chạy lại bước kiểm định khi kết nối đã sẵn sàng. Không cần vẽ lại chỉ vì lượt kiểm định bị gián đoạn.
 
+### Đọc prompt trước khi vẽ
+
+Trong **Xem prompt đầy đủ**, phần **Positive prompt** mô tả nội dung cần vẽ và vai trò từng ảnh. Phần **Negative prompt** nêu những lỗi cần tránh theo loại ảnh. Studio ghép hai phần vào cùng yêu cầu gửi đến ChatGPT qua 9Router.
+
+- **Mẫu nhân vật** giữ các góc mặt và dáng toàn thân đồng nhất. Đạo cụ có ảnh riêng chỉ được ghép khi khung cần đến.
+- **Nền** chỉ có không gian, vật liệu, ánh sáng và vật cố định. Giữ riêng một vùng trống cho diễn xuất. Ghi rõ vật quan trọng trong prompt nền hoặc danh sách mốc.
+- **Khung truyện** ưu tiên góc máy đã ghi trong storyboard. Mốc chỉ cần xuất hiện khi nằm trong tầm nhìn. Những mô tả như “bên phải” trên ảnh nền tính theo góc gốc. Khi quay sang góc khác, kiểm tra lại hướng nhìn, điểm tựa và tỷ lệ. Dùng phác thảo để chốt bố cục khó.
+
+Để cấu hình cho cả bộ, mở **Phong cách hình ảnh → Thuật ngữ và phát âm**. Trường **Chi tiết cần tránh trong ảnh** bổ sung chỉ dẫn phủ định. Trường **Từ cần tránh trong prompt** lọc các cụm tiếng Anh trong nội dung mô tả và đưa chúng vào phần cần tránh. Kiểm tra lại tên riêng, trang phục và các chi tiết bắt buộc sau khi đổi danh sách.
+
 Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ với khổ dựng. Khi chỉ thiếu điểm ảnh, có thể dùng **Tăng kích thước ảnh**. Nếu ảnh đã nhòe hoặc sai chi tiết, chỉnh **Prompt sửa đề xuất** rồi bấm **Áp dụng và tạo lại**.
 
-**Duyệt tất cả** áp dụng cho ảnh chờ duyệt chưa có cảnh báo. Mở **Khung cần xem** để xem các ảnh còn lại và dùng **Duyệt ảnh** nếu tự kiểm tra thấy phù hợp. Nếu kiểm tra AI gặp lỗi, ảnh vẫn nằm trong Studio để bạn kiểm tra hoặc thử lại.
+**Duyệt ảnh đạt** áp dụng cho các ảnh đã kiểm định thành công và hết lỗi chặn. Bấm **Duyệt ảnh** để duyệt riêng một ảnh đạt. Mở **Khung cần xem** để đọc nhận xét. Nếu kiểm định bị gián đoạn, chạy lại kiểm định trên ảnh đã lưu. Nếu ảnh còn lỗi, chỉnh sửa rồi kiểm định lại trước khi duyệt.
 
 Khi thay mẫu nhân vật, bản đang chờ duyệt có thể xem ở **Duyệt mẫu nhân vật**. Chương dùng mẫu cũ cho đến khi bạn duyệt mẫu mới. Sau khi duyệt, **Duyệt khung truyện** hiển thị số khung cần tạo lại. **Chạy tất cả** xử lý các khung cần tạo lại và các khung còn thiếu, rồi bạn duyệt chúng trước khi dựng video. Kịch bản, bối cảnh, khung không có nhân vật đó và các lượt giọng hiện hành vẫn dùng được.
 

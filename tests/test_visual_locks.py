@@ -216,6 +216,87 @@ class VisualLockTests(TestCase):
         self.run1.approve_image("s001")
         self.assertIn("previous", [ref["role"] for ref in self.request("s002")["references"]])
 
+    def test_environment_prompt_and_continuity_do_not_repeat_opening_action(self):
+        plan = self.run1.prepare(local_prompts=True)
+        tag = next(iter(plan["background_jobs"]))
+        background = self.request(tag)
+        for word in ("Ngộ Không", "Như Lai", "kim cô", "rõ mặt", "vừa rời", "Dữ kiện mở cảnh"):
+            self.assertNotIn(word, background["prompt"])
+        self.assertIn("Đại Lôi Âm Tự", background["prompt"])
+        self.assertIn("POSITIVE PROMPT", background["prompt"])
+        self.assertIn("NEGATIVE PROMPT", background["prompt"])
+        self.run1.save_landmarks(tag, background["revision"], "Bệ sen | Bên phải sàn, cao một bậc.")
+        for step in ("s001", "s002", "s003"):
+            request = self.request(step)
+            self.assertIn("Bệ sen", request["keep"])
+            self.assertNotIn("vừa rời khỏi đầu", request["keep"])
+        self.assertIn("vừa rời khỏi đầu", self.request("s001")["prompt"])
+        self.assertNotIn("vừa rời khỏi đầu", self.request("s002")["prompt"])
+
+    def test_old_generated_prompt_discards_cast_but_keeps_spatial_and_custom_text(self):
+        plan = self.run1.prepare(local_prompts=True)
+        job = next(iter(plan["background_jobs"].values()))
+        job["prompt"] = (
+            "Toàn cảnh thiết lập tại Đại Lôi Âm Tự. Hai cột sơn đỏ.\n\n"
+            "Dữ kiện mở cảnh. Lấy chi tiết kiến trúc, thiên nhiên, ánh sáng và vật cố định. "
+            "Áp dụng trạng thái của biến thể nếu đã nêu.\n"
+            "Ngộ Không quỳ dưới chân Như Lai.\n\n"
+            "Một ảnh không gian hoàn chỉnh, nền rõ và có chiều sâu. Bỏ nhân vật, chữ và nhãn.\n"
+            "Một bệ thấp bên phải."
+        )
+        full = self.run1.image_request(plan, job)["prompt"]
+        self.assertNotIn("Ngộ Không", full)
+        self.assertIn("Hai cột sơn đỏ", full)
+        self.assertIn("Một bệ thấp bên phải", full)
+        self.assertIn("Ngộ Không", job["prompt"])
+
+    def test_legacy_auto_camera_cannot_override_authored_angle(self):
+        plan = self.run1.prepare(local_prompts=True)
+        scene = plan["scenes"][1]
+        scene.update(shot="Cận mặt nhìn chính diện.", camera_cue="Trung rộng từ sau vai.")
+        item = self.run1.job(plan, "s002")
+        item["prompt"] = scene["shot"] + "\nNhịp góc máy gợi ý. " + scene["camera_cue"]
+        request = self.run1.image_request(plan, item)
+        self.assertIn("Cận mặt nhìn chính diện", request["prompt"])
+        self.assertNotIn("Trung rộng từ sau vai", request["prompt"])
+        self.assertNotIn("Nhịp góc máy gợi ý", request["prompt"])
+
+    def test_clean_style_crop_is_scoped_to_sets_and_resets_with_new_style(self):
+        style_reference.set_style_reference(self.run1, self.picture("purple"), character=MONKEY)
+        plan = self.run1.prepare(local_prompts=True)
+        tag = next(iter(plan["background_jobs"]))
+        sample = self.request("ref-" + MONKEY)
+        shot = self.request("s002")
+        full = self.request(tag)
+        with self.assertRaises(StoryError):
+            style_reference.set_background_crop(self.run1, (0, 0, 200, 90))
+        style_reference.set_background_crop(self.run1, (0, 0, 112, 90))
+        crop = self.request(tag)
+        self.assertNotEqual(full["revision"], crop["revision"])
+        with Image.open(self.store.asset(crop["references"][0]["file"])) as image:
+            self.assertEqual(image.size, (112, 90))
+        self.assertEqual(sample, self.request("ref-" + MONKEY))
+        self.assertEqual(shot, self.request("s002"))
+        style_reference.set_style_reference(self.run1, self.picture("yellow"))
+        self.assertEqual(style_reference.load_style(self.run1), style_reference.load_style(self.run1, background=True))
+
+    def test_series_exclusions_are_enforced_at_request_time_for_all_jobs(self):
+        from truyen_ai.visual_prompts import save_language_profile
+        plan = self.run1.prepare(local_prompts=True)
+        save_language_profile(self.store.story_dir("tay-du"), {
+            "canonical_negative_en": "watermark", "banned_terms_in_positive": ["3D render"],
+        })
+        for item in self.run1.image_jobs(plan):
+            item["prompt"] = "Tranh mực, 3D render, ánh vàng."
+            request = self.run1.image_request(plan, item)
+            positive, negative = request["prompt"].split("NEGATIVE PROMPT")
+            self.assertIn("Tranh mực", positive)
+            self.assertNotIn("3D render", positive)
+            self.assertIn("3D render", negative)
+            self.assertIn("watermark", negative)
+            item["prompt"] = "3D RENDER"
+            self.assertTrue(self.run1.image_request(plan, item)["emptyDescription"])
+
     def test_offscreen_and_ambiguous_props(self):
         profiles = {key: {"boards": {"equipment": "ring", "weapon": "staff"}} for key in ("a", "b")}
         shot = {"shot": "Gậy nằm ngoài khung. Vòng kim cô ở giữa.", "cast": [

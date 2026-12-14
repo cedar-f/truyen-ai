@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from truyen_ai.comic import balloon_style, frame_manifest, page_groups
-from truyen_ai.scene_art import vary_narration_camera
+from truyen_ai.scene_art import effective_camera_cue, vary_narration_camera
 from truyen_ai.store import character_key
 
 
@@ -89,8 +89,37 @@ class ComicTest(unittest.TestCase):
                 self.assertEqual(base.getpixel((640, 360)), base.getpixel((640, 719)))
 
     def test_camera_variations_keep_the_script_direction(self):
-        scenes = [scene("a"), scene("b"), scene("c", shot="Đặc tả bàn tay nhặt chiếc nhẫn.")]
+        scenes = [scene("a", shot="Ngộ Không kể lại câu chuyện."),
+                  scene("b", shot="Hắn đáp lời, giọng chùng xuống."),
+                  scene("c", shot="Đặc tả bàn tay nhặt chiếc nhẫn.")]
         vary_narration_camera(scenes, dict.fromkeys("abc", "terrace"))
-        self.assertNotEqual(scenes[0]["camera_cue"], scenes[1]["camera_cue"])
-        self.assertEqual(scenes[1]["shot"], "Cận mặt lúc đang nói")
+        self.assertTrue(all(effective_camera_cue(item) for item in scenes[:2]))
+        self.assertNotEqual(effective_camera_cue(scenes[0]), effective_camera_cue(scenes[1]))
+        self.assertEqual(scenes[1]["shot"], "Hắn đáp lời, giọng chùng xuống.")
         self.assertNotIn("camera_cue", scenes[2])
+
+    def test_existing_and_rebuilt_plans_prioritize_explicit_framing(self):
+        shots = {
+            "s017": "Trở về lúc kể chuyện, khung hình chỉ giữ gương mặt Ngộ Không.",
+            "s022": "Cắt về gương mặt Ngộ Không trong hiện tại, nhìn chính diện khi ông đọc danh hiệu Phật.",
+            "s023": "Đổi sang góc nghiêng, lấy gần đôi mắt Ngộ Không.",
+            "s026": "Trở về hiện tại. Cận mặt Tôn Ngộ Không khi nhắc đến con khỉ kia.",
+            "s101": "Nhìn từ sau vai. Giữ nguyên bố cục.",
+            "s102": "Góc thấp đặt ngang vai khi ông quay lại.",
+            "s103": "Toàn cảnh ngang để thấy cả bàn chân.",
+            "s104": "CẬN   CẢNH bàn tay đang nhặt vật.",
+            "s105": "Chỉ thấy tay và đạo cụ.",
+        }
+        scenes = [scene(tag, shot=shot) for tag, shot in shots.items()]
+        scenes += [dict(scene("s106", shot="Ông mỉm cười."), shot_override="Ông mỉm cười."),
+                   dict(scene("s107", shot="Ông hạ giọng."), panel_role="detail")]
+        for item in scenes:
+            item["camera_cue"] = "Mở bằng trung rộng để thấy bàn chân."
+            with self.subTest(tag=item["scene_id"]):
+                self.assertEqual("", effective_camera_cue(item))
+                self.assertIn("camera_cue", item)
+        vary_narration_camera(scenes, {item["scene_id"]: "terrace" for item in scenes})
+        for item in scenes:
+            self.assertNotIn("camera_cue", item)
+            if item["scene_id"] in shots:
+                self.assertEqual(shots[item["scene_id"]], item["shot"])

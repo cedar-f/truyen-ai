@@ -1,0 +1,1 @@
+Không trộn khuôn mặt giữa các góc, thay tuổi, thay vóc dáng, đảo đặc điểm bất đối xứng, nhân đôi chi thể, tráo trang phục, tự thêm phụ kiện hoặc sao chép chủ thể của ảnh chỉ định làm mẫu nét. Không cắt chân ở dáng toàn thân, giấu mặt trong bóng sâu, thêm phong cảnh, ô trang trí hay ký hiệu.

@@ -1,0 +1,1 @@
+Ảnh phong cách chỉ cung cấp bút pháp, độ dày nét mực, sắc độ, ánh viền và cách tô bóng. Chuyển các đặc điểm ấy sang vật liệu của môi trường. Toàn bộ nội dung và bố cục lấy từ mô tả không gian cùng nền gốc nếu có.
