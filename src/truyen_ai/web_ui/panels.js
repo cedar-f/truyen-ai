@@ -24,11 +24,28 @@ export function statusIcon(state, label = states[state] || "Bản nháp", inButt
     (inButton?"":' tabindex="0"')+'><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" '+
     'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+shape+'</svg></span>';
 }
-const artStatus = {"Đã duyệt":"done","Chờ duyệt":"waiting","Cần tạo lại":"waiting","Chờ mẫu":"blocked",
-  "Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
-export const imageStatus = item => statusIcon(artStatus[item.status], item.status);
+const artStatus = {"Đã duyệt":"done","Đạt · Chờ duyệt":"waiting","Cần xem":"waiting","Lỗi kiểm định":"error",
+  "Chờ kiểm định":"ready","Cần tạo lại":"waiting","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked",
+  "Chờ chọn hồi tưởng":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
+export function imageReviewLabel(item) {
+  if (item?.status!=="Chờ duyệt") return item?.status||"";
+  if (item.quality?.error) return "Lỗi kiểm định";
+  if (!item.quality?.checked) return "Chờ kiểm định";
+  return item.quality.issues?.length?"Cần xem":"Đạt · Chờ duyệt";
+}
+export function imageStatus(item) {
+  const label=imageReviewLabel(item);
+  return '<span class="actions" role="status"><span aria-hidden="true">'+
+    statusIcon(artStatus[label]||"waiting",label,true)+'</span>'+h(label)+'</span>';
+}
 export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc"].includes(item.status);
 export const imageBatchApprovable = item => item.status==="Chờ duyệt" && !!item.quality?.checked && !item.quality.error && !item.quality.issues.length;
+export const imageBatchLabels = {
+  "image-run-all":"Tạo ảnh đang chờ",
+  "image-audit-all":"Kiểm định ảnh đang chờ",
+  "image-repair-all":"Áp dụng và tạo lại tất cả",
+  "image-approve-all":"Duyệt ảnh đạt",
+};
 export const imageCreation = ["create-characters","create-sets","create-shots"];
 export const imageApproval = ["approve-characters","approve-sets","gemini"];
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
@@ -342,6 +359,16 @@ function qualityPanel(data, ui, job) {
       (quality.canUpscale?button("Tăng kích thước ảnh","image-upscale","small",job.id):"")+'</div>':"")+'</section>';
 }
 
+export function chapterImageControls() {
+  return '<section class="image-auto">'+
+    '<div><p id="image-auto-description">Studio tự tạo, kiểm định, sửa tối đa 2 lần mỗi ảnh và <strong>tự duyệt ảnh đạt</strong>. '+
+    'Khung phụ thuộc chờ khung trước được duyệt. Studio giữ nguyên ảnh đã duyệt, không tạo giọng đọc hay video.</p>'+
+    '<p id="image-auto-note" hidden></p></div>'+
+    '<button type="button" class="button primary" data-action="image-auto-all" disabled '+
+    'aria-describedby="image-auto-description image-auto-note">Chạy tất cả ảnh chương</button></section>'+
+    '<div class="stack" id="image-job-progress" aria-live="polite"></div>';
+}
+
 function imageStudio(data, ui, kind, creation=false) {
   const samples=kind==="reference";
   const backgrounds=kind==="background";
@@ -407,10 +434,12 @@ function imageStudio(data, ui, kind, creation=false) {
   const creator="ChatGPT";
   const internal='<div class="actions">'+button((job.image?"Tạo lại bằng ":"Tạo ảnh bằng ")+creator,"generate-image","primary",job.id,locked)+'</div>'+
     collapsible("Xem prompt đầy đủ",'<p class="prose">'+h(job.detailedPrompt)+'</p>');
+  const sets=backgrounds?new Map(jobs.map(item=>[item.id,item])):null;
   const choice=backgrounds?field("Cụm cảnh",'<select id="scene-group-choice">'+data.sceneGroups.map(item=>
-    option(item.id,item.location+" · "+item.shots[0]+(item.variant?" · "+item.variant:""),group?.id)).join("")+'</select>'):
+    option(item.id,[item.shots[0],imageReviewLabel(sets.get(item.background)),item.location,item.variant].filter(Boolean).join(" · "),group?.id)).join("")+'</select>'):
     field(label,'<select id="image-choice" aria-label="'+h(label)+'" data-image-kind="'+h(kind)+'">'+
-      jobs.map(item=>option(item.id,(samples?"":item.id+" · ")+item.title+(item.extraReference?" · Mẫu bổ sung":""),job.id)).join("")+'</select>');
+      jobs.map(item=>option(item.id,[samples?item.title:item.id,imageReviewLabel(item),samples?"":item.title,
+        item.extraReference?"Mẫu bổ sung":""].filter(Boolean).join(" · "),job.id)).join("")+'</select>');
   const flags=jobs.filter(item=>item.status==="Chờ duyệt" && !imageBatchApprovable(item));
   const openSet=data.steps["2"].some(row=>row.action==="approve-sets");
   const continuity=group&&!backgrounds?'<div class="media-title"><strong>'+h(group.location+(group.variant?" · "+group.variant:""))+
@@ -422,15 +451,15 @@ function imageStudio(data, ui, kind, creation=false) {
     data.chapterReferences.some(ref=>ref.character_id===job.character_id);
   return '<section class="stack image-workbench" id="image-workbench">'+
     '<div class="media-title"><strong>'+count+'/'+total+(samples?" mẫu nhân vật":backgrounds?" bối cảnh":" khung")+
-    '</strong>'+imageStatus(job)+'</div>'+
-    '<div class="actions">'+button("Tạo ảnh đang chờ","image-run-all","small primary",kind,true)+
-    button("Duyệt ảnh đạt","image-approve-all","small",kind,true)+
+    '</strong>'+imageStatus(job)+'</div>'+chapterImageControls()+
+    '<div class="actions image-batches">'+Object.entries(imageBatchLabels).map(([action,label])=>
+      button(label,action,"small",kind,true)).join("")+'</div>'+
+    '<p class="muted" id="image-batch-note" hidden></p>'+
+    '<div class="actions">'+
     (samples?button("Hồ sơ tạo hình","design-library","small"):
       backgrounds?button("Vật mốc mặt bằng","background-landmarks","small",job.id):
         job.group?button("Storyboard và khung nguồn","shot-brief","small",job.id):"")+
-    (flags.length?button("Khung cần xem ("+flags.length+")","next-flagged-image","small",kind):"")+'</div>'+
-    '<p class="muted" id="image-batch-note" hidden></p>'+
-    '<div class="stack" id="image-job-progress" aria-live="polite"></div>'+
+    (flags.length?button((samples?"Mẫu":backgrounds?"Bối cảnh":"Khung")+" cần xem ("+flags.length+")","next-flagged-image","small",kind):"")+'</div>'+
     choice+
     (backgrounds&&group?sceneSetup(data,ui,group,job):continuity)+
     (addSample?'<div class="actions">'+addSample+'</div>':"")+

@@ -65,7 +65,7 @@ def finish_repair(run, item, quality, job):
     if repeated or _score(quality["issues"]) >= _score(guard["issues"]):
         outcome = "lặp lại ảnh đã có" if repeated else "chưa cải thiện kiểm định"
         message = f"Ảnh {item['id']} {outcome}. Studio giữ bản tốt hơn để bạn xem."
-    with run.store.lock(run.story_id, timeout=3):
+    with run.store.image_lock(run.story_id):
         job.checkpoint()
         plan = run.plan()
         current = run.job(plan, item["id"])
@@ -234,7 +234,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     except (StoryError, ValueError, OSError) as exc:
         job.log(f"Chưa kiểm tra được {item['id']} · {exc}")
         report = {"error": str(exc)}
-    with run.store.lock(run.story_id, timeout=3):
+    with run.store.image_lock(run.story_id):
         job.checkpoint()
         fresh_plan = run.plan()
         fresh = run.job(fresh_plan, item["id"])

@@ -409,11 +409,18 @@ class StudioHandler(BaseHTTPRequestHandler):
                 text(body.get("variant", ""), 100, "Tên biến thể"), text(body.get("staging", ""), 4500, "Bố trí cảnh"),
                 text(body.get("splitAt", ""), 60, "Khung mở cảnh mới"),
             )}
-        if route in {"/api/image-run-all", "/api/image-approve-all"}:
+        if route == "/api/image-auto-all":
+            return studio.start_image_auto_batch(run, body.get("revisions"), body.get("repairs"), body.get("suggestions"))
+        if route in {"/api/image-run-all", "/api/image-approve-all", "/api/image-audit-all", "/api/image-repair-all"}:
             kind = text(body.get("kind", ""), 12, "Loại ảnh")
             revisions = body.get("revisions")
             if route == "/api/image-run-all":
                 return studio.start_image_batch(run, kind, revisions)
+            if route == "/api/image-audit-all":
+                return studio.start_image_audit_batch(run, kind, revisions)
+            if route == "/api/image-repair-all":
+                return studio.start_image_repair_batch(run, kind, revisions, body.get("repairs"),
+                                                       suggestions=body.get("suggestions", {}))
             return {"approved": studio.approve_image_batch(run, kind, revisions)}
         if route == "/api/source":
             changed = studio.update_source(run, text(body.get("source", ""), 2000000, "Văn bản"),

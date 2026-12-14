@@ -896,7 +896,7 @@ class ChapterRun:
         path = self.path / "image-jobs.json"
         if not path.is_file():
             return 0
-        with self.store.lock(self.story_id, timeout=3):
+        with self.store.image_lock(self.story_id):
             plan = self.plan()
             library = self.approved_references()
             backgrounds = scene_art.background_library(self)
@@ -1374,7 +1374,7 @@ class ChapterRun:
 
     def import_image(self, job_id: str, file: Path, origin: str, *, expected_revision: str = "",
                      with_previous=True, repair=None) -> Path:
-        with self.store.lock(self.story_id, timeout=3):
+        with self.store.image_lock(self.story_id):
             plan = self.plan()
             job = self.job(plan, job_id)
             if self.job_status(plan, job) in IMAGE_WAIT_STATES:
@@ -1432,7 +1432,7 @@ class ChapterRun:
             return target
 
     def approve_image(self, job_id: str, *, expected_revision="") -> None:
-        with self.store.lock(self.story_id, timeout=3):
+        with self.store.image_lock(self.story_id):
             plan = self.plan()
             job = self.job(plan, job_id)
             if expected_revision and (self.image_request(plan, job)["revision"] != expected_revision

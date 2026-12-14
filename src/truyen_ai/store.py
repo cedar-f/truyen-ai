@@ -12,6 +12,7 @@ import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 
 from filelock import FileLock, Timeout
 
@@ -73,6 +74,7 @@ def character_key(name: str) -> str:
 
 class Store:
     def __init__(self, project: Path, data: Path | None = None):
+        self._image_writers = {}
         self.project = project.resolve()
         self.data = (data or self.project / "data").resolve()
         self.data.mkdir(parents=True, exist_ok=True)
@@ -125,6 +127,13 @@ class Store:
                 yield
         except Timeout as exc:
             raise StoryError("Bộ truyện đang được xử lý ở một cửa sổ hoặc lệnh khác.") from exc
+
+    @contextmanager
+    def image_lock(self, story_id: str):
+        # Queue local image writers before starting the cross-process timeout.
+        # No network requests or model calls occur inside this critical section.
+        with self._image_writers.setdefault(story_id, Lock()), self.lock(story_id, timeout=3):
+            yield
 
     def story_dir(self, story_id: str) -> Path:
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", story_id) or len(story_id) > 60:

@@ -10,6 +10,7 @@ from pathlib import Path
 from . import design_library, image_review, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
+from .image_batches import ImageBatches
 from .image_masks import mask_box, repair_crop, stitch_crop
 from .media import (VIDEO_SIZES, VideoReviewError, export_vbee, import_audio, preview, render, synthesize,
                     verify_video, video_review_key, video_review_result)
@@ -58,6 +59,7 @@ class Studio:
         self.timeout = AI_TIMEOUT_MINUTES * 60 if config.timeout is None else config.timeout
         self.usage = UsageLedger(store)
         self.jobs = StudioJobs(self.usage)
+        self.image_batches = ImageBatches()
         self.clusters = StudioClusters(self)
         self.codex = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
         self.router_target = "TruyenAIStudio.9Router." + digest(str(store.data).casefold())[:16]
@@ -1463,19 +1465,17 @@ class Studio:
             status = self.provider.status(refresh=True)
         if status["state"] != "connected":
             return "Chưa kết nối ChatGPT qua 9Router. " + status.get("notice", "Kiểm tra cấu hình hoặc nhập ảnh.")
+        if job.data.get("autoAll"):
+            return self._auto_image_gate(run, state, step, defaults, flow, job, requested)
         choices = model_choices(defaults, step["settings"], requested)
         options = self._image_options(job, step, choices)
-        blocked = []
-        for index, item in enumerate(jobs):
-            job.checkpoint()
-            tag = item["id"]
-            job.progress("image", tag, index, len(jobs))
+
+        def create(tag):
             plan = run.plan()
             current = run.job(plan, tag)
             status = run.job_status(plan, current)
             if status in IMAGE_WAIT_STATES:
-                blocked.append(f"{tag} · {status}")
-                continue
+                return f"{tag} · {status}"
             if kind == "shot" and run.reuse_recall(tag):
                 job.cache_hit()
             else:
@@ -1485,7 +1485,9 @@ class Studio:
                     request["prompt"] += "\n\n" + step["prompt"]
                 self._generate_image(run, job, tag, request, refs, options, self._video_size(flow),
                                      audit=True)
-            job.progress("image", "", index + 1, len(jobs), saved=True)
+            return ""
+
+        blocked = self.image_batches.run(job, step, plan, jobs, "create", create)
         return "Kiểm tra đầu vào trước khi tạo tiếp. " + ", ".join(blocked) if blocked else ""
 
     def _audit_options(self, node, options):
@@ -1522,10 +1524,11 @@ class Studio:
                 references = [path, *references[1:]]
                 prompt += "\nẢnh 1 chỉ là vùng cắt. Giữ đúng góc nhìn và tỷ lệ vùng cắt, không vẽ lại toàn cảnh."
             job.checkpoint()
-            image_options = {"model": getattr(self.provider, "image_model", options.get("model"))}
-            result = job.model_call(self.provider, image_options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
-                prompt, options, references, emit=emit, timeout=self._ai_timeout(run, job), cancel=job.cancel,
-            ))
+            with self.image_batches.stage(job, tag, "generating"):
+                image_options = {"model": getattr(self.provider, "image_model", options.get("model"))}
+                result = job.model_call(self.provider, image_options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
+                    prompt, options, references, emit=emit, timeout=self._ai_timeout(run, job), cancel=job.cancel,
+                ))
             data = stitch_crop(crop, result["image"]) if region else result["image"]
         job.checkpoint()
         job.set_model(result.get("model"))
@@ -1552,12 +1555,13 @@ class Studio:
         return output
 
     def _audit_image(self, run, job, tag, options, target):
-        plan = run.plan()
-        item = run.job(plan, tag)
-        gate = next((node for node in self._flows(run.story_id)["2"]["nodes"]
-                     if node["action"] == IMAGE_GATES[item["kind"]]), {})
-        return image_review.inspect(run, plan, item, self.provider, job, options,
-                                    self._ai_timeout(run, job), target, scored=True, guidance=gate.get("prompt", ""))
+        with self.image_batches.stage(job, tag, "reviewing"):
+            plan = run.plan()
+            item = run.job(plan, tag)
+            gate = next((node for node in self._flows(run.story_id)["2"]["nodes"]
+                         if node["action"] == IMAGE_GATES[item["kind"]]), {})
+            return image_review.inspect(run, plan, item, self.provider, job, options,
+                                        self._ai_timeout(run, job), target, scored=True, guidance=gate.get("prompt", ""))
 
     @staticmethod
     def _resize_image(run, job, item, revision, target):
@@ -1570,81 +1574,146 @@ class Studio:
             run.import_image(tag, output, "upscaled", expected_revision=revision)
         job.result_saved()
 
-    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested):
+    def start_image_auto_batch(self, run, revisions, repairs=None, suggestions=None):
+        """Run chapter art only, without launching script, voice or video jobs."""
+        with self.jobs.while_idle(run.story_id, include_images=True):
+            state = ChapterState(run)
+            plan = self._require_image_plan(state)
+            if revisions != {item["id"]: item["imageRevision"] for item in state.images}:
+                raise StoryError("Danh sách ảnh vừa thay đổi. Nạp lại trước khi chạy tất cả ảnh chương.")
+            pending = set(run.pending_images(plan))
+            if not pending:
+                raise StoryError("Tất cả ảnh cần cho chương đã được duyệt.")
+            flow = self._flows(run.story_id)["2"]
+            defaults = self.get_defaults(run.story_id)
+            rows = {row["action"]: row for row in state.nodes("2", flow, defaults)}
+            node = rows[IMAGE_GATES["shot"]]
+            automation = self.automation(run.story_id)
+            edits = {} if repairs is None else repairs
+            original = {} if suggestions is None else suggestions
+            if not isinstance(edits, dict) or not isinstance(original, dict) or edits.keys() != original.keys():
+                raise StoryError("Kiểm tra lại danh sách prompt sửa.")
+            edits = {tag: text(value, 24000, "Prompt sửa") for tag, value in edits.items()}
+            for tag, edit in edits.items():
+                if tag not in pending or not edit:
+                    raise StoryError("Kiểm tra lại ảnh và nội dung cần sửa.")
+                quality = image_review.summary(run, plan, run.job(plan, tag), self._video_size(flow),
+                                               impact_limit=automation["impactLimit"]) or {}
+                if not self._can_repair(quality) or quality["prompt"] != original[tag]:
+                    raise StoryError(f"Kiểm định {tag} vừa thay đổi. Xem lại trước khi sửa.")
+
+            def perform(job):
+                job.update(automation=automation)
+                hold = self._auto_image_gate(run, state, node, defaults, flow, job, {}, chapter=True, edits=edits)
+                if hold:
+                    job.update(state="waiting")
+                    return hold
+                return f"Đã duyệt {len(pending)} ảnh. Phần hình ảnh của chương đã hoàn tất."
+
+            return self._image_job(run, flow, node, perform, batch="all")
+
+    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, chapter=False, edits=None):
         plan = self._require_image_plan(state)
-        kind = IMAGE_KIND_BY_GATE[step["action"]]
-        missing_refs = set(run.missing_references(plan))
-        tags = [item["id"] for item in run.image_jobs(plan) if item["kind"] == kind
-                and (kind != "reference" or item["id"] in missing_refs)
-                and run.job_status(plan, item) != "Đã duyệt"]
-        if not tags:
-            return step["message"]
-        choices = model_choices(defaults, step["settings"], requested)
-        options = self._image_options(job, step, choices)
+        pending = set(run.pending_images(plan))
+        kinds = {kind for kind in IMAGE_GATES if chapter or step["action"] in (IMAGE_GATES[kind], IMAGE_CREATES[kind])}
+        items = [item for item in run.image_jobs(plan) if item["id"] in pending and item["kind"] in kinds]
+        if not items:
+            return ""
+        rows = {row["action"]: row for row in flow["nodes"]}
+        choices, guidance = {}, {}
+        for kind in dict.fromkeys(item["kind"] for item in items):
+            gate = rows[IMAGE_GATES[kind]]
+            choices[kind] = self._image_options(job, gate, model_choices(defaults, gate["settings"], requested))
+            guidance[kind] = rows.get(IMAGE_CREATES[kind], {}).get("prompt", "")
         target = self._video_size(flow)
-        for index, tag in enumerate(tags):
+        by_tag = {item["id"]: item["kind"] for item in items}
+
+        def check(tag):
+            kind = by_tag[tag]
+            return self._auto_image(run, job, tag, choices[kind], target, guidance[kind], (edits or {}).get(tag, ""))
+
+        holds = self.image_batches.run(job, step, plan, items, "auto", check)
+        if holds:
+            remaining = len(items) - job.data["value"]["completed"]
+            return f"Còn {remaining} ảnh chưa duyệt. " + " ".join(holds)
+        return ""
+
+    def _auto_image(self, run, job, tag, options, target, guidance, edit):
+        plan = run.plan()
+        item = run.job(plan, tag)
+        status = run.job_status(plan, item)
+        if status == "Đã duyệt":
+            return ""
+        if status in IMAGE_WAIT_STATES:
+            return f"{tag} đang {status.lower()}. Xem storyboard hoặc duyệt đầu vào rồi chạy tiếp."
+        if item.get("group"):
+            shots = plan["scene_groups"][item["group"]]["shots"]
+            index = shots.index(tag)
+            if index and run.job_status(plan, run.job(plan, shots[index - 1])) != "Đã duyệt":
+                return f"{tag} đang chờ duyệt khung {shots[index - 1]}."
+        if status in {"Chờ ảnh", "Cần tạo lại"}:
+            if item["kind"] == "shot" and run.reuse_recall(tag):
+                job.cache_hit()
+                job.log(f"Dùng lại khung hồi tưởng đã duyệt · {tag}")
+                return ""
+            revision = run.image_request(plan, item)["revision"]
+            request, references = self._image_inputs(run, plan, item, revision)
+            if guidance:
+                request["prompt"] += "\n\n" + guidance
+            self._generate_image(run, job, tag, request, references, options, target, audit=False)
+        limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
+        for attempt in range(image_review.MAX_REPAIRS + 1):
             job.checkpoint()
-            job.progress("image", tag, index, len(tags))
             plan = run.plan()
             item = run.job(plan, tag)
-            status = run.job_status(plan, item)
-            if status in IMAGE_WAIT_STATES:
-                return f"{tag} đang {status.lower()}. Xem storyboard hoặc duyệt đầu vào rồi chạy tiếp."
-            if status in {"Chờ ảnh", "Cần tạo lại"}:
-                if kind == "shot" and run.reuse_recall(tag):
-                    job.cache_hit()
-                    job.log(f"Dùng lại khung hồi tưởng đã duyệt · {tag}")
-                    job.progress("image", "", index + 1, len(tags), saved=True)
-                    continue
-                revision = run.image_request(plan, item)["revision"]
-                request, references = self._image_inputs(run, plan, item, revision)
-                self._generate_image(run, job, tag, request, references, options, target, audit=False)
-            limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
-            for attempt in range(image_review.MAX_REPAIRS + 1):
+            quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
+            if quality.get("canUpscale") and not quality["checked"] and not item.get("image_repair", {}).get("guard"):
+                self._resize_image(run, job, item, run.image_request(plan, item)["revision"], target)
                 plan = run.plan()
                 item = run.job(plan, tag)
                 quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
-                _, hold = image_review.finish_repair(run, item, quality, job)
-                if hold:
-                    return hold
-                if quality.get("canUpscale") and not quality["checked"] and not item.get("image_repair", {}).get("guard"):
-                    self._resize_image(run, job, item, run.image_request(plan, item)["revision"], target)
-                    plan = run.plan()
-                    item = run.job(plan, tag)
-                    quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
-                if not quality.get("checked") or not quality["scored"]:
-                    report = self._audit_image(run, job, tag, options, target)
-                    if report.get("error"):
-                        return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
-                    quality = image_review.summary(run, plan, item, target, impact_limit=limit)
-                    _, hold = image_review.finish_repair(run, item, quality, job)
-                    if hold:
-                        return hold
-                plan = run.plan()
-                item = run.job(plan, tag)
-                revision = run.image_request(plan, item)["revision"]
-                if not quality["issues"]:
-                    job.checkpoint()
-                    run.approve_image(tag, expected_revision=revision)
-                    notes = f" · {len(quality['notes'])} góp ý" if quality["notes"] else ""
-                    job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
-                    job.progress("image", "", index + 1, len(tags), saved=True)
-                    break
-                if quality["repairScope"] == "FIX_BASE_ASSET":
-                    return f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
-                if attempt == image_review.MAX_REPAIRS or item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
-                    return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
-                source = run.store.asset(item["file"])
-                if quality["canUpscale"]:
-                    self._resize_image(run, job, item, revision, target)
-                else:
-                    request, references = self._image_inputs(run, plan, item, revision)
-                    request["imageRepair"] = image_review.guarded_repair(run, item, quality, box=image_review.repair_region(quality))
-                    request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
-                    self._generate_image(run, job, tag, request, [source, *references], options, target,
-                                         repair=quality["prompt"], audit=False)
-                job.result_saved()
-        return ""
+            if not quality.get("checked") or not quality["scored"]:
+                report = self._audit_image(run, job, tag, options, target)
+                if report.get("error"):
+                    return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
+                quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
+            if not quality.get("checked") or not quality.get("scored"):
+                return f"Tham chiếu của {tag} vừa đổi. Kiểm định lại trước khi duyệt."
+            _, hold = image_review.finish_repair(run, item, quality, job)
+            if hold:
+                return hold
+            plan = run.plan()
+            item = run.job(plan, tag)
+            revision = run.image_request(plan, item)["revision"]
+            if not quality["issues"]:
+                job.checkpoint()
+                run.approve_image(tag, expected_revision=revision)
+                notes = f" · {len(quality['notes'])} góp ý" if quality["notes"] else ""
+                job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
+                return ""
+            if quality["repairScope"] == "FIX_BASE_ASSET":
+                return f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
+            if attempt == image_review.MAX_REPAIRS or item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
+                return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
+            if quality["canUpscale"] and not edit:
+                self._resize_image(run, job, item, revision, target)
+            else:
+                self._repair_image(run, plan, item, job, options, target, guidance, quality, edit)
+                edit = ""
+            job.result_saved()
+
+    def _repair_image(self, run, plan, item, job, options, target, guidance, quality, edit):
+        tag = item["id"]
+        revision = run.image_request(plan, item)["revision"]
+        request, references = self._image_inputs(run, plan, item, revision)
+        if guidance:
+            request["prompt"] += "\n\n" + guidance
+        source = run.store.asset(item["file"])
+        box = None if edit else image_review.repair_region(quality)
+        request["imageRepair"] = image_review.guarded_repair(run, item, quality, box=box)
+        request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
+        self._generate_image(run, job, tag, request, [source, *references], options, target,
+                             repair=edit or quality["prompt"], audit=False)
 
     def start_image(self, run, tag: str, revision: str, *, repair="", region=None) -> dict:
         with self.jobs.while_idle(run.story_id, include_images=True):
@@ -1676,42 +1745,137 @@ class Studio:
             return self._image_job(run, flow, node, perform, tag=tag)
 
     def start_image_batch(self, run, kind: str, revisions) -> dict:
+        return self._start_image_batch(run, kind, revisions, "create")
+
+    def start_image_audit_batch(self, run, kind: str, revisions) -> dict:
+        return self._start_image_batch(run, kind, revisions, "audit")
+
+    def start_image_repair_batch(self, run, kind: str, revisions, repairs, *, suggestions=None) -> dict:
+        return self._start_image_batch(run, kind, revisions, "repair", repairs, suggestions)
+
+    @staticmethod
+    def _can_repair(quality):
+        return (quality.get("checked") and not quality.get("error") and quality.get("issues")
+                and quality.get("prompt", "").strip() and quality.get("repairScope") != "FIX_BASE_ASSET")
+
+    def _start_image_batch(self, run, kind, revisions, operation, repairs=None, suggestions=None):
         with self.jobs.while_idle(run.story_id, include_images=True):
-            state = ChapterState(run)
-            plan = self._require_image_plan(state)
-            items = run.image_batch_items(plan, kind, revisions, "Chờ ảnh")
-            flow, node, choices = self._image_step(run, kind, create=True)
-            target = self._video_size(flow)
-            stable = {item["id"]: run.image_request(plan, item, with_previous=False)["revision"] for item in items}
+            plan = self._require_image_plan(ChapterState(run))
+            target = self._video_size(self._flows(run.story_id)["2"])
+            limit = self.automation(run.story_id)["impactLimit"]
+            excluded, prompts, checked = set(), {}, set()
+            if operation != "create":
+                for item in run.image_jobs(plan):
+                    if item["kind"] != kind or run.job_status(plan, item) != "Chờ duyệt":
+                        continue
+                    quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
+                    if quality.get("checked"):
+                        checked.add(item["id"])
+                    if operation == "repair" and self._can_repair(quality):
+                        prompts[item["id"]] = quality["prompt"]
+                    elif operation == "repair" or quality.get("checked"):
+                        excluded.add(item["id"])
+            status = "Chờ ảnh" if operation == "create" else "Chờ duyệt"
+            items = run.image_batch_items(plan, kind, revisions, status, excluded=excluded)
+            if operation == "repair":
+                if suggestions is not None and suggestions != prompts:
+                    raise StoryError("Đề xuất sửa ảnh vừa thay đổi. Xem lại trước khi tạo lại tất cả.")
+                if not isinstance(repairs, dict) or repairs.keys() != prompts.keys():
+                    raise StoryError("Danh sách prompt sửa không khớp các ảnh cần sửa.")
+                repairs = {tag: text(value, 24000, f"Prompt sửa {tag}") for tag, value in repairs.items()}
+                if not all(repairs.values()):
+                    raise StoryError("Điền prompt sửa cho từng ảnh trước khi áp dụng tất cả.")
+            flow, node, choices = self._image_step(run, kind, create=operation != "audit")
+            # A new passing review can make a previously checked neighbor stale.
+            # Only a pending image whose reference actually changed gets another audit.
+            followups = []
+            if kind == "shot":
+                for group in plan["scene_groups"].values():
+                    affected = False
+                    for tag in group["shots"]:
+                        if tag in revisions:
+                            affected = True
+                        elif affected:
+                            item = run.job(plan, tag)
+                            if operation == "create" and run.job_status(plan, item) == "Chờ duyệt":
+                                if (image_review.summary(run, plan, item, target, impact_limit=limit) or {}).get("checked"):
+                                    checked.add(tag)
+                            affected = tag in checked
+                            if affected:
+                                followups.append(item)
+            stable = {item["id"]: run.image_request(plan, item, with_previous=False)["revision"]
+                      for item in [*items, *followups]}
+
+            def changed(tag):
+                latest = run.plan()
+                return not (image_review.summary(run, latest, run.job(latest, tag), target, impact_limit=limit)
+                            or {}).get("checked")
 
             def perform(job):
-                progress = {"total": len(items), "completed": 0, "current": ""}
-                job.update(value=progress)
                 options = self._image_options(job, node, choices)
-                for item in items:
-                    job.checkpoint()
-                    tag = item["id"]
-                    progress = {**progress, "current": tag}
-                    job.update(value=progress)
+
+                def process(tag):
                     current = self.chapter(run.story_id, run.number)
-                    fresh_plan = current.plan()
-                    if digest(json_text(current.script())) != fresh_plan["script_hash"]:
+                    fresh = current.plan()
+                    if digest(json_text(current.script())) != fresh["script_hash"]:
                         raise StoryError("Kịch bản vừa thay đổi. Duyệt lại trước khi tạo khung.")
-                    fresh_item = current.job(fresh_plan, tag)
-                    if (current.job_status(fresh_plan, fresh_item) not in {"Chờ ảnh", "Cần tạo lại"}
-                            or current.image_request(fresh_plan, fresh_item, with_previous=False)["revision"] != stable[tag]):
+                    item = current.job(fresh, tag)
+                    audit_only = operation == "audit" or tag not in revisions
+                    allowed = {"Chờ ảnh", "Cần tạo lại"} if operation == "create" and not audit_only else {"Chờ duyệt"}
+                    if (current.job_status(fresh, item) not in allowed
+                            or current.image_request(fresh, item, with_previous=False)["revision"] != stable[tag]):
                         raise StoryError(f"Công việc {tag} vừa thay đổi. Kiểm tra rồi chạy các ảnh còn thiếu.")
-                    revision = current.image_request(fresh_plan, fresh_item)["revision"]
-                    request, references = self._image_inputs(current, fresh_plan, fresh_item, revision)
-                    if node["prompt"]:
-                        request["prompt"] += "\n\n" + node["prompt"]
-                    self._generate_image(current, job, tag, request, references, options, target)
-                    progress = {**progress, "completed": progress["completed"] + 1, "current": ""}
-                    job.update(value=progress)
-                    job.result_saved()
-                return f"Đã lưu {len(items)} ảnh để duyệt."
+                    if audit_only:
+                        self._review_saved(current, job, tag, options, target, limit)
+                        return
+                    revision = current.image_request(fresh, item)["revision"]
+                    if operation == "create":
+                        request, references = self._image_inputs(current, fresh, item, revision)
+                        if node["prompt"]:
+                            request["prompt"] += "\n\n" + node["prompt"]
+                        self._generate_image(current, job, tag, request, references, options, target)
+                        return
+                    quality = image_review.summary(current, fresh, item, target, impact_limit=limit) or {}
+                    if item.get("image_repair", {}).get("guard"):
+                        # An interrupted repair still needs its comparison before a new attempt.
+                        self._review_saved(current, job, tag, options, target, limit)
+                        return
+                    if revision != revisions[tag]:
+                        # The preceding frame may now be a valid reference for the first time.
+                        job.log(f"Khung trước đã đổi · Kiểm định lại {tag} trước khi sửa.")
+                        quality = self._review_saved(current, job, tag, options, target, limit)
+                        if not self._can_repair(quality):
+                            job.log(f"Bỏ qua tạo lại {tag} · " + ("cần sửa mẫu gốc." if quality["issues"] else "đã đạt."))
+                            return
+                    elif not self._can_repair(quality) or quality["prompt"] != prompts[tag]:
+                        raise StoryError(f"Kiểm định {tag} vừa thay đổi. Xem lại trước khi sửa.")
+                    edit = repairs[tag] if repairs[tag] != prompts[tag].strip() else ""
+                    self._repair_image(current, fresh, item, job, options, target, node["prompt"], quality, edit)
+                    self._review_saved(current, job, tag, options, target, limit)
+
+                self.image_batches.run(job, node, plan, items, operation, process, followups=followups, changed=changed)
+                count = job.data["value"]["completed"]
+                return {"create": f"Đã lưu {len(items)} ảnh để duyệt.",
+                        "audit": f"Đã kiểm định {count} ảnh.",
+                        "repair": f"Đã xử lý {count} ảnh. Xem kết quả kiểm định trước khi duyệt."}[operation]
 
             return self._image_job(run, flow, node, perform, batch=kind)
+
+    def _review_saved(self, run, job, tag, options, target, limit):
+        report = self._audit_image(run, job, tag, options, target)
+        if report.get("error"):
+            raise StoryError(f"Đã lưu ảnh {tag}. Chỉ cần kiểm định lại. {report['error']}")
+        plan = run.plan()
+        item = run.job(plan, tag)
+        quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
+        if not quality.get("checked"):
+            raise StoryError(f"Ảnh hoặc tham chiếu của {tag} vừa thay đổi. Kiểm định lại ảnh.")
+        if item.get("image_repair", {}).get("guard"):
+            _, hold = image_review.finish_repair(run, item, quality, job)
+            if hold:
+                plan = run.plan()
+                quality = image_review.summary(run, plan, run.job(plan, tag), target, impact_limit=limit)
+        return quality
 
     def approve_image_batch(self, run, kind: str, revisions) -> int:
         with self.jobs.while_idle(run.story_id, include_images=True):
@@ -1758,12 +1922,8 @@ class Studio:
                 if upscale:
                     self._resize_image(run, job, item, revision, target)
                     return f"Đã tăng kích thước {tag}. Mở ảnh để duyệt."
-                self._require_image_router()
-                options = self._audit_options(node, choices)
-                job.configure_model(options)
-                report = self._audit_image(run, job, tag, options, target)
-                if report.get("error"):
-                    raise StoryError(report["error"])
+                options = self._image_options(job, node, choices)
+                self._review_saved(run, job, tag, options, target, self.automation(run.story_id)["impactLimit"])
                 return f"Đã kiểm tra khung {tag}."
 
             return self._image_job(run, flow, node, perform, tag=tag)

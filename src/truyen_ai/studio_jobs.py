@@ -166,7 +166,8 @@ class StudioJobs:
                 row = {key: deepcopy(data[key]) for key in keys if key in data}
                 value = data.get("value")
                 if isinstance(value, dict) and {"completed", "total"} <= value.keys():
-                    row["value"] = {key: value[key] for key in ("current", "completed", "total") if key in value}
+                    fields = ("current", "completed", "total", "operation", "generating", "reviewing")
+                    row["value"] = {key: deepcopy(value[key]) for key in fields if key in value}
                 rows.append(row)
             return rows
 

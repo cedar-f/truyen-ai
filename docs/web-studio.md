@@ -126,9 +126,22 @@ Trong **Xem prompt đầy đủ**, phần **Positive prompt** mô tả nội dun
 
 Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ với khổ dựng. Khi chỉ thiếu điểm ảnh, có thể dùng **Tăng kích thước ảnh**. Nếu ảnh đã nhòe hoặc sai chi tiết, chỉnh **Prompt sửa đề xuất** rồi bấm **Áp dụng và tạo lại**.
 
-**Duyệt ảnh đạt** áp dụng cho các ảnh đã kiểm định thành công và hết lỗi chặn. Bấm **Duyệt ảnh** để duyệt riêng một ảnh đạt. Mở **Khung cần xem** để đọc nhận xét. Nếu kiểm định bị gián đoạn, chạy lại kiểm định trên ảnh đã lưu. Nếu ảnh còn lỗi, chỉnh sửa rồi kiểm định lại trước khi duyệt.
+### Xử lý nhiều ảnh trong một lượt
 
-Khi thay mẫu nhân vật, bản đang chờ duyệt có thể xem ở **Duyệt mẫu nhân vật**. Chương dùng mẫu cũ cho đến khi bạn duyệt mẫu mới. Sau khi duyệt, **Duyệt khung truyện** hiển thị số khung cần tạo lại. **Chạy tất cả** xử lý các khung cần tạo lại và các khung còn thiếu, rồi bạn duyệt chúng trước khi dựng video. Kịch bản, bối cảnh, khung không có nhân vật đó và các lượt giọng hiện hành vẫn dùng được.
+Trong **Flow 3 → Khung và kiểm định**, bấm **Chạy tất cả ảnh chương** một lần để Studio xử lý toàn bộ phần hình ảnh của chương đang mở. Lượt này dùng ChatGPT qua 9Router và tự duyệt ảnh đạt. Việc tạo giọng và dựng video nằm ngoài phạm vi của nút này.
+
+Studio giữ các ảnh đã duyệt và dùng lại báo cáo hợp lệ. Với ảnh còn thiếu hoặc cần tạo lại, Studio tạo ảnh, kiểm định và sửa tối đa hai lần. Mỗi khung chờ đủ mẫu nhân vật và nền đã duyệt. Trong cùng cụm cảnh, khung tiếp theo chỉ được tạo hoặc kiểm định sau khi Studio đã duyệt khung trước và gắn nó làm tham chiếu. Nếu một khung cần bạn xem lại, các khung phụ thuộc tiếp tục chờ, còn những nhánh độc lập vẫn chạy. Sau khi xử lý nguyên nhân, bấm lại **Chạy tất cả ảnh chương** để tiếp tục phần còn thiếu.
+
+Để kiểm soát riêng từng bước, mở **Kiểm định ảnh**. Menu chọn khung hiển thị trạng thái từng ảnh. Màn duyệt mẫu nhân vật và bối cảnh cũng có các nút sau. Số trên mỗi nút tính theo loại ảnh đang mở trong chương. Nhiều cụm cảnh dùng chung một nền chỉ tính một lần.
+
+- **Tạo ảnh đang chờ** tạo ảnh còn thiếu hoặc cần tạo lại do đầu vào thay đổi.
+- **Kiểm định ảnh đang chờ** kiểm tra ảnh đã lưu khi chưa có báo cáo hợp lệ hoặc lần kiểm định trước gặp lỗi.
+- **Áp dụng và tạo lại tất cả** dùng prompt sửa riêng cho mỗi ảnh còn lỗi, gồm cả phần đã chỉnh trong ô **Prompt sửa đề xuất**. Studio bỏ qua ảnh đạt, ảnh đã duyệt và ảnh cần sửa mẫu gốc. ChatGPT kiểm định từng bản sửa với ảnh cũ. Nếu bản mới không cải thiện kết quả, Studio giữ bản cũ để bạn đối chiếu.
+- **Duyệt ảnh đạt** duyệt các ảnh đã kiểm định thành công và hết lỗi chặn. Bạn cũng có thể bấm **Duyệt ảnh** để duyệt riêng một ảnh.
+
+Studio tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh cùng lúc qua 9Router. Khung cần ảnh trước cùng cảnh sẽ chờ kết quả của ảnh đó. Biến thể cần nền gốc đã duyệt. Nếu thay đổi ảnh tham chiếu làm báo cáo của khung kế tiếp hết hiệu lực, Studio kiểm định lại khung đang chờ duyệt và cập nhật tổng số ảnh xử lý. Khung đã đạt sau khi kiểm tra lại được giữ nguyên. Nếu vẫn cần sửa, Studio ưu tiên hướng dẫn bạn đã chỉnh hoặc dùng đề xuất mới.
+
+Khi thay mẫu nhân vật, bản đang chờ duyệt có thể xem ở **Duyệt mẫu nhân vật**. Chương dùng mẫu cũ cho đến khi bạn duyệt mẫu mới. Sau khi duyệt, **Duyệt khung truyện** hiển thị số khung cần tạo lại. **Tạo ảnh đang chờ** xử lý các khung cần tạo lại và các khung còn thiếu, rồi bạn duyệt chúng trước khi dựng video. Kịch bản, bối cảnh, khung không có nhân vật đó và các lượt giọng hiện hành vẫn dùng được.
 
 Với chương đã làm trước khi có bước bối cảnh, mở **Dựng bối cảnh → Chuẩn bị lại hình chương** để áp dụng quy trình mới. Ảnh cũ vẫn có thể xem trong lúc duyệt bối cảnh mới và tạo lại các khung tương ứng. Video đã xuất vẫn có trong Thư viện.
 

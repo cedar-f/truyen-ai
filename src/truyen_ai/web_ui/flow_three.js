@@ -1,7 +1,8 @@
-import {button, chapterHandoff, empty, field, h, imageLocked, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
+import {button, chapterHandoff, chapterImageControls, empty, field, h, imageReviewLabel, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
 const statuses={"Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
-  "Chờ duyệt":"waiting","Sẵn sàng":"ready","Đang chạy":"running","Cần sửa":"error","Đã duyệt":"done","Chờ chuẩn bị":"blocked"};
+  "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
+  "Sẵn sàng":"ready","Đang chạy":"running","Cần sửa":"error","Đã duyệt":"done","Chờ chuẩn bị":"blocked"};
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",output:"Bản dựng",work:"Các bước sản xuất"};
 
 export function visualTabs(active) {
@@ -19,11 +20,11 @@ function sample(data,id) {
 }
 function shotStatus(scene, photo, data) {
   const job=data.imageJob;
-  if (job?.ended===null && (job.imageId||job.value?.current)===scene.scene_id) return "Đang chạy";
-  if (photo && imageLocked(photo)) return photo.status;
-  if (photo?.quality?.issues?.length || photo?.status==="Cần tạo lại") return "Cần sửa";
+  if (job?.ended===null && ((job.imageId||job.value?.current)===scene.scene_id ||
+      job.value?.generating?.includes(scene.scene_id) || job.value?.reviewing?.includes(scene.scene_id))) return "Đang chạy";
+  if (photo?.status==="Cần tạo lại") return "Cần sửa";
   if (photo?.status==="Chờ ảnh") return "Sẵn sàng";
-  if (photo?.status) return photo.status;
+  if (photo?.status) return imageReviewLabel(photo);
   return scene.cast.some(person=>!sample(data,person.id))?"Chờ mẫu":"Chờ chuẩn bị";
 }
 function openStep(label, action, tag="", extra="small") {
@@ -85,7 +86,7 @@ function assetList(data) {
     const boards=Object.entries(profile?.boards||{}).filter(([,file])=>file);
     return '<article class="panel gallery-card stack"><h4>'+h(person.name)+'</h4>'+
       (ref?image(ref.image,"Mẫu đã duyệt · v"+ref.version):pending?"":'<p class="muted">Chưa có mẫu đã duyệt.</p>')+
-      (pending?image(pending.image,"Mẫu chờ duyệt")+
+      (pending?image(pending.image,imageReviewLabel(pending))+
         openStep("Xem và duyệt mẫu","approve-characters",pending.id,"small primary"):"")+
       (profile?'<details><summary>Hồ sơ tạo hình v'+h(profile.version)+'</summary><dl>'+
         Object.entries(data.designFields||{}).filter(([key])=>profile[key]).map(([key,label])=>
@@ -123,5 +124,5 @@ export function flowThree(data,state) {
       openStep("Chuẩn bị tạo hình","art","",data.images.length?"small":"primary")+
       (data.images.length?openStep("Tạo khung truyện","create-shots")+openStep("Kiểm định ảnh","gemini"):"")+
       button("Cập nhật","flow3-refresh","small")+'</div><strong>ChatGPT · 9Router</strong></div>':"")+
-    content+'</section>';
+    (frames&&data.narrativeHandoff?chapterImageControls():"")+content+'</section>';
 }

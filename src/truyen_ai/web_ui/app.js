@@ -1,6 +1,6 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
-  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair,
+  imageLocked, imageBatchApprovable, imageBatchLabels, imageRepairText, keepImageRepair,
   imageCreation, imageApproval, chapterHandoff, narrativeDetails} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
@@ -297,12 +297,13 @@ function renderActiveJobs() {
     const state=job.state, progress=job.progress||job.value||{};
     const phase=job.stopRequested==="cancel"?"Đang hủy":job.phase;
     const chapter=job.kind==="cluster"?"Chương "+job.firstChapter+"–"+job.lastChapter:job.chapter?"Chương "+job.chapter:"";
+    const parallel=Array.isArray(job.value?.generating)||Array.isArray(job.value?.reviewing);
     const details=[runStates[state]||state,phase,
-      progress.total>0&&progress.completed!=null?progress.completed+"/"+progress.total:"",
-      progress.total>0?progress.current:""].filter(Boolean);
+      !parallel&&progress.total>0&&progress.completed!=null?progress.completed+"/"+progress.total:"",
+      !parallel&&progress.total>0?progress.current:""].filter(Boolean);
     return '<article class="job-list-row"><div><h3>'+h(step+(job.imageId?" · "+job.imageId:""))+
       '</h3><p class="muted">'+h([project?.title||job.story,chapter].filter(Boolean).join(" · "))+
-      '</p><p>'+h(details.join(" · "))+'</p></div>'+stopButtons(job)+'</article>';
+      '</p><p>'+h(details.join(" · "))+'</p>'+(parallel?imageBatchProgress(job):"")+'</div>'+stopButtons(job)+'</article>';
   }).join("");
   const contents=rows||'<p class="muted">Hiện không có công việc nào đang chạy.</p>';
   if (area.innerHTML!==contents) area.innerHTML=contents;
@@ -312,6 +313,7 @@ async function refreshActiveJobs() {
   const jobs=await request("/api/active-jobs");
   app.activeJobs=jobs;
   renderActiveJobs();
+  refreshChapterImageControls();
   await refreshClusters();
 }
 
@@ -708,6 +710,17 @@ function render() {
   }
 }
 
+function imageBatchProgress(job) {
+  const progress=job.value;
+  if (!progress?.total) return live(job)?'<p class="label">Đang xếp lượt xử lý ảnh…</p>':"";
+  const title={create:"Tạo ảnh",audit:"Kiểm định ảnh",repair:"Sửa và kiểm định ảnh",auto:"Tất cả ảnh chương"}[progress.operation]||"Xử lý ảnh";
+  const count='<p class="label">'+h(title+" · Hoàn tất "+progress.completed+"/"+progress.total)+'</p>';
+  if (!live(job)) return count;
+  const stages=[["Đang tạo",progress.generating],["Đang kiểm định",progress.reviewing]];
+  const running=stages.filter(([,ids])=>ids?.length).map(([label,ids])=>
+    '<p>'+h(label+" ("+ids.length+"/5) · "+ids.join(", "))+'</p>').join("");
+  return count+(running||(progress.current?'<p>'+h(progress.current)+'</p>':""));
+}
 function activeFeedback(job) {
   if (!job) return "";
   const state=live(job)?"running":job.state;
@@ -717,7 +730,8 @@ function activeFeedback(job) {
   const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",repair:"đoạn đã xử lý",
     art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp",image:"ảnh",images:"ảnh"};
   const unit=units[progress?.type];
-  const counted=unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
+  const counted=job.imageBatch||progress?.generating||progress?.reviewing?imageBatchProgress(job):
+    unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
   return '<div class="media-title">'+statusIcon(state)+
     (job.ended?'<small>'+h(localDate(job.ended))+'</small>':"")+stopButtons(job)+'</div>'+counted+message+usageHTML(job)+logs;
 }
@@ -843,49 +857,99 @@ async function startScriptRepairs(sceneId="") {
     if (chapterKey()===origin) refreshRepairProgress();
   }
 }
-function imageBatchItems(kind, generating) {
-  return app.data.images.filter(item=>item.kind===kind && (generating ?
-    ["Chờ ảnh","Cần tạo lại"].includes(item.status) : imageBatchApprovable(item)));
+function canRepairImage(item) {
+  const quality=item.quality;
+  return item.status==="Chờ duyệt" && quality?.checked && !quality.error &&
+    quality.repairScope!=="FIX_BASE_ASSET" && quality.issues.length && quality.prompt?.trim();
+}
+function imageBatchItems(kind, action) {
+  // Use image jobs, not scene groups. Several groups can share one background.
+  return app.data.images.filter(item=>{
+    if (item.kind!==kind) return false;
+    if (action==="image-run-all") return ["Chờ ảnh","Cần tạo lại"].includes(item.status);
+    if (action==="image-approve-all") return imageBatchApprovable(item);
+    if (action==="image-audit-all") return item.status==="Chờ duyệt" && (!item.quality?.checked || item.quality.error);
+    return action==="image-repair-all" && canRepairImage(item);
+  });
 }
 function selectImage(item) {
   if (!item) return;
   app.ui.imageSelections??={};
   app.ui.imageSelections[item.kind]=item.id;
+  if (item.kind==="background") {
+    const groups=app.data.sceneGroups.filter(group=>group.background===item.id);
+    if (!groups.some(group=>group.id===app.ui.sceneGroup)) app.ui.sceneGroup=groups[0]?.id;
+  }
   render();
 }
 function hasImagePromptDraft(item) {
   const draft=app.ui.imagePrompts?.get(item.id);
   return draft!==undefined && draft.value.trim()!==item.prompt;
 }
+function chapterImagePlan() {
+  const {images,chapterReferences=[],sceneGroups=[]}=app.data;
+  const approvedCast=new Set(chapterReferences.map(ref=>ref.character_id));
+  const pending=images.filter(item=>item.status!=="Đã duyệt" && !item.extraReference &&
+    !(item.kind==="reference" && approvedCast.has(item.character_id)));
+  const edits=pending.filter(item=>canRepairImage(item) && imageRepairText(app.ui,item)!==item.quality.prompt);
+  const dirty=images.find(hasImagePromptDraft);
+  const blank=edits.find(item=>!imageRepairText(app.ui,item).trim());
+  const group=sceneGroups.find(row=>{
+    const draft=app.ui.sceneDrafts?.get(row.id);
+    return draft && (draft.variant!==(row.variant||"") || draft.staging!==row.staging);
+  });
+  const otherJob=app.activeJobs.some(job=>job.story===app.story && ["cluster","flow","image","research"].includes(job.kind) &&
+    job.id!==app.imageJob?.id && job.id!==app.flowJob?.id && job.id!==app.researchJob?.id);
+  const blocked=!images.length?"Chạy Chuẩn bị tạo hình để lập danh sách ảnh.":
+    !pending.length?"Đã duyệt đủ ảnh cần cho chương.":
+    dirty?"Lưu prompt ảnh "+dirty.id+" trước khi chạy cả chương.":
+    group?"Lưu bố trí cảnh "+group.location+" trước khi chạy cả chương.":
+    blank?"Nhập prompt sửa cho "+blank.id+" trước khi chạy cả chương.":
+    otherJob||live(app.researchJob)?"Chờ tác vụ của bộ truyện hoàn tất.":"";
+  return {blocked,edits};
+}
+function refreshChapterImageControls() {
+  const control=$('[data-action="image-auto-all"]');
+  if (!control||!app.data) return;
+  const {blocked}=chapterImagePlan();
+  control.disabled=!!blocked||live(app.flowJob)||live(app.imageJob)||!!app.ui.startingImages;
+  const note=$("#image-auto-note");
+  if (note.textContent!==blocked) note.textContent=blocked;
+  note.hidden=!blocked;
+}
 function refreshImageControls() {
+  refreshChapterImageControls();
   const pane=$("#image-workbench");
   if (!pane) return;
   const item=app.data.images.find(row=>row.id===app.ui.image);
   if (!item) return;
   const dirty=hasImagePromptDraft(item);
   const locked=imageLocked(item);
-  const working=live(app.flowJob);
-  const job=app.imageJob;
-  const generating=live(job);
-  const busy=working || generating;
-  const pending=imageBatchItems(item.kind,true);
-  const review=imageBatchItems(item.kind,false);
+  const busy=live(app.flowJob)||live(app.imageJob)||!!app.ui.startingImages;
+  const batches=Object.fromEntries(Object.keys(imageBatchLabels).map(action=>[action,imageBatchItems(item.kind,action)]));
+  const pending=batches["image-run-all"];
   const regenerate=pending.filter(row=>row.status==="Cần tạo lại").length;
   const held=app.data.images.filter(row=>row.kind===item.kind && imageLocked(row)).length;
   const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && !imageBatchApprovable(row)).length;
-  const dirtyBatch=pending.some(hasImagePromptDraft) || review.some(hasImagePromptDraft);
-  const batchControls=[
-    ["image-run-all","Tạo ảnh đang chờ",pending],["image-approve-all","Duyệt ảnh đạt",review],
-  ];
-  for (const [action,label,items] of batchControls) {
+  const dirtyBatch=Object.values(batches).some(items=>items.some(hasImagePromptDraft));
+  const repairs=batches["image-repair-all"];
+  const emptyRepairs=repairs.filter(row=>!imageRepairText(app.ui,row).trim());
+  for (const [action,items] of Object.entries(batches)) {
     const control=pane.querySelector('[data-action="'+action+'"]');
-    control.disabled=busy || !items.length || items.some(hasImagePromptDraft);
-    const caption=label+(items.length?" ("+items.length+")":"");
+    control.disabled=busy || !items.length || items.some(hasImagePromptDraft) || (action==="image-repair-all" && !!emptyRepairs.length);
+    control.classList.toggle("primary",items.length>0 && action===(pending.length?"image-run-all":
+      batches["image-audit-all"].length?"image-audit-all":repairs.length?"image-repair-all":"image-approve-all"));
+    const caption=imageBatchLabels[action]+" ("+items.length+")";
     if (control.textContent!==caption) control.textContent=caption;
   }
   const note=pane.querySelector("#image-batch-note");
   const noteText=[
-    pending.length?"ChatGPT qua 9Router tạo từng ảnh trong hàng chờ.":"",
+    pending.length||repairs.length?"ChatGPT qua 9Router tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh cùng lúc.":
+      batches["image-audit-all"].length?"ChatGPT qua 9Router kiểm định tối đa 5 ảnh cùng lúc.":"",
+    item.kind==="shot" && (pending.length||repairs.length||batches["image-audit-all"].length)?
+      "Khung phụ thuộc sẽ chờ khung trước. Nếu tham chiếu đổi, Studio tự kiểm định lại khung bị ảnh hưởng.":"",
+    repairs.length?"Mỗi ảnh dùng prompt sửa riêng. Studio bỏ qua ảnh đạt, ảnh đã duyệt và ảnh cần sửa mẫu gốc.":"",
+    emptyRepairs.length?"Nhập prompt sửa cho "+emptyRepairs.map(row=>row.id).join(", ")+" để tạo lại tất cả.":"",
     regenerate?(item.kind==="shot"?regenerate+" khung cần tạo lại.":regenerate+" ảnh cần tạo lại."):"",
     held?(item.kind==="background"?held+" biến thể chờ ảnh chuẩn gốc.":held+" khung cần mẫu nhân vật hoặc bối cảnh."):"",
     flags?flags+" ảnh cần kiểm tra hoặc sửa trước khi duyệt.":"",
@@ -920,16 +984,11 @@ function refreshActivity() {
   const imageProgress=$("#image-job-progress");
   if (imageProgress) {
     const job=app.imageJob;
-    const batch=job?.imageBatch && $('[data-action="image-run-all"]')?.dataset.value===job.imageBatch;
-    if (batch) {
-      const progress=job.value;
-      const label=progress?"Đã tạo "+progress.completed+"/"+progress.total+" ảnh"+
-        (progress.current?" · "+progress.current:""):"Đang xếp lượt tạo ảnh";
-      imageProgress.innerHTML='<p class="label">'+h(label)+'</p>'+activeFeedback(job);
-    } else if (!job?.imageBatch && (job?.imageId||job?.step)===app.ui.image) {
+    const batch=job?.imageBatch==="all" || (job?.imageBatch && $('[data-action="image-run-all"]')?.dataset.value===job.imageBatch);
+    if (batch || (!job?.imageBatch && (job?.imageId||job?.step)===app.ui.image)) {
       imageProgress.innerHTML=activeFeedback(job);
     } else {
-      imageProgress.innerHTML=live(job)?'<p class="muted">Đang xử lý một lượt tạo ảnh.</p>':"";
+      imageProgress.innerHTML=live(job)?'<p class="muted">Đang xử lý một lượt ảnh khác.</p>':"";
     }
   }
   const area=$("#flow-activity");
@@ -1182,7 +1241,7 @@ function runAllDialog(range=null, instruction="", previousConfig=null) {
     const jobs=app.data.images||[];
     const remaining=jobs.filter(row=>row.status==="Chờ ảnh"||row.status==="Cần tạo lại").length;
     showDialog("Chạy dựng hình chương",'<form class="stack" data-form="run-production" data-chapter-key="'+h(chapterKey())+'">'+
-      '<p>Studio tiếp tục từ bước chưa hoàn tất của chương '+h(app.chapter)+'. ChatGPT qua 9Router nhận prompt và ảnh tham chiếu để tạo, kiểm định từng ảnh.</p>'+
+      '<p>Studio tiếp tục từ bước chưa hoàn tất của chương '+h(app.chapter)+'. ChatGPT qua 9Router tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh song song. Các khung phụ thuộc nhau chạy theo thứ tự.</p>'+
       (remaining?'<p class="muted">'+remaining+' ảnh đang chờ tạo. Các khung thiếu ảnh mẫu sẽ chờ bạn duyệt.</p>':"")+
       (instruction?field("Yêu cầu từ chat",'<textarea name="instruction" rows="3">'+h(instruction)+'</textarea>'):'')+
       '<div class="actions"><button class="button primary">Chạy Flow 3</button>'+button("Hủy","close")+'</div></form>');
@@ -2017,25 +2076,45 @@ async function click(actionName, choice) {
       applyJob(job);
       break;
     }
+    case "image-auto-all":
     case "image-run-all":
+    case "image-audit-all":
+    case "image-repair-all":
     case "image-approve-all": {
-      const generating=actionName==="image-run-all";
-      const items=imageBatchItems(choice,generating);
+      if (app.ui.startingImages||live(app.flowJob)||live(app.imageJob)) break;
+      const auto=actionName==="image-auto-all"?chapterImagePlan():null;
+      if (auto?.blocked) throw Error(auto.blocked);
+      const items=auto?app.data.images:imageBatchItems(choice,actionName);
+      if (!items.length) throw Error("Không còn ảnh phù hợp cho thao tác này.");
       if (items.some(hasImagePromptDraft)) throw Error("Lưu prompt đã chỉnh trước khi xử lý tất cả.");
       const origin=chapterKey();
-      const revisions=Object.fromEntries(items.map(item=>[item.id,item.imageRevision]));
+      const keyed=(rows,get)=>Object.fromEntries(rows.map(item=>[item.id,get(item)]));
+      const body={revisions:keyed(items,item=>item.imageRevision)};
+      if (!auto) body.kind=choice;
+      if (auto||actionName==="image-repair-all") {
+        const edits=auto?auto.edits:items;
+        body.repairs=keyed(edits,item=>imageRepairText(app.ui,item));
+        body.suggestions=keyed(edits,item=>item.quality.prompt);
+        if (Object.values(body.repairs).some(prompt=>!prompt.trim())) throw Error("Nhập đủ prompt sửa trước khi tạo lại tất cả.");
+      }
       let result;
+      const ui=app.ui;
+      ui.startingImages=true;
+      refreshImageControls();
       try {
-        result=await action(actionName,{kind:choice,revisions});
+        result=await action(actionName,body);
+        if (chapterKey()!==origin) break;
+        if (actionName!=="image-approve-all") applyJob(result);
+        else {
+          await loadView();
+          notice("Đã duyệt "+result.approved+" ảnh.");
+        }
       } catch(error) {
         if (chapterKey()===origin) await loadView().catch(()=>{});
         throw error;
-      }
-      if (chapterKey()!==origin) break;
-      if (generating) applyJob(result);
-      else {
-        await loadView();
-        notice("Đã duyệt "+result.approved+" ảnh.");
+      } finally {
+        ui.startingImages=false;
+        if (app.ui===ui) refreshImageControls();
       }
       break;
     }
@@ -2604,6 +2683,7 @@ document.addEventListener("input",event=>{
     const draft=app.ui.sceneDrafts.get(id);
     const {variant,staging}=Object.fromEntries(new FormData(field.form));
     app.ui.sceneDrafts.set(id,{variant,staging,revision:draft?.revision??field.form.dataset.revision});
+    refreshChapterImageControls();
   }
   if (field.id==="script-json") scriptDraft().json=field.value;
   if (field.dataset.scriptKey) copyScriptField(field);
