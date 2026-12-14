@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from PIL import Image
 
+from . import style_reference
 from .contracts import TEXT, array, obj, validate
 from .prompt_library import prompt as render_prompt
 from .store import StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
@@ -20,7 +21,8 @@ DESIGN_FIELDS = {
     "acting": "Khí chất qua tư thế và biểu cảm", "equipment": "Vũ khí và đạo cụ",
     "costume": "Ngoại trang theo giai đoạn", "limits": "Chi tiết phụ thuộc nguyên tác hoặc cần xác nhận",
 }
-BOARDS = {"scale": "Ảnh so tỷ lệ", "equipment": "Ảnh mẫu vũ khí hoặc đạo cụ"}
+BOARDS = {"scale": "Ảnh so tỷ lệ", "equipment": "Ảnh mẫu đạo cụ", "weapon": "Ảnh mẫu vũ khí"}
+PROP_BOARDS = ("equipment", "weapon")
 RESEARCH_SCHEMA = obj(characters=array(obj(
     id=TEXT, **dict.fromkeys(DESIGN_FIELDS, TEXT),
     sources=array(obj(url=TEXT, title=TEXT, fact=TEXT)),
@@ -35,6 +37,79 @@ def profile_file(run):
 def profiles(run):
     path = profile_file(run)
     return read_json(path) if path.is_file() else {}
+
+
+def _approved_styles(run):
+    return run.store.story_dir(run.story_id) / "studio" / "approved-style-hashes.json"
+
+
+def mark_style(run, reference):
+    """Keep original approvals intact when selecting another drawing style."""
+    path = _approved_styles(run)
+    style = style_reference.style_hash(run)
+    if not style and not path.is_file():
+        return
+    styles = read_json(path) if path.is_file() else {}
+    current = styles.setdefault(reference["file"], [])
+    if style not in current:
+        current.append(style)
+        write_json(path, styles)
+
+
+def approved_references(run):
+    style = style_reference.style_hash(run)
+    path = _approved_styles(run)
+    if not path.is_file():
+        return {} if style else run.store.references(run.story_id)
+    styles = read_json(path)
+    with run.store.db() as db:
+        rows = db.execute("SELECT * FROM reference_images WHERE story_id = ? ORDER BY version", (run.story_id,))
+        return {row["character_id"]: dict(row) for row in rows if style in styles.get(row["file"], [""])}
+
+
+def sync_plans(run, key, *, profile=None, reference=None):
+    """Refresh affected chapter snapshots under the caller's story lock.
+
+    Keep existing picture files and their original image_basis so changed inputs
+    invalidate dependent shots. A new sample draft never replaces an approved one.
+    """
+    aliases = character_aliases(profiles(run)) if profile else {}
+    for chapter in run.store.chapters(run.story_id):
+        number = chapter["number"]
+        if reference and number == run.number:
+            continue  # The caller saves this chapter as part of the approval.
+        path = run.store.chapter_dir(run.story_id, number) / "image-jobs.json"
+        if not path.is_file():
+            continue
+        plan = read_json(path)
+        if not run.style_matches(plan):
+            continue
+        if profile and any(person["character_id"] != aliases.get(raw, raw)
+                           for scene in plan.get("scenes", []) for person in scene["cast"]
+                           if person.get("character_id") and (raw := character_key(person["name"]))):
+            # Rebuild the affected job IDs through prepare(), not by silently
+            # relabelling a reviewed sample as a different character.
+            plan["cast_outdated"] = True
+            write_json(path, plan)
+            continue
+        if key not in plan.get("references", {}):
+            continue
+        if profile:
+            plan.setdefault("character_designs", {})[key] = profile
+            for scene in plan["scenes"]:
+                if any(person.get("character_id") == key for person in scene["cast"]):
+                    scene.setdefault("design_active", True)
+        if reference:
+            plan["references"][key] = reference
+            for job in plan["jobs"]:
+                if job["kind"] == "reference" and job["character_id"] == key:
+                    if job["approved"] or not job["file"] and not job.get("custom_prompt"):
+                        job.update(file=reference["file"], origin=reference["origin"], approved=True)
+                        for field in ("size", "image_repair", "approved_sample", "prior_sample", "needs_regeneration"):
+                            job.pop(field, None)
+                elif key in job["references"] and job["file"] and not job.get("group"):
+                    job.update(approved=False, needs_regeneration=True)
+        write_json(path, plan)
 
 
 def drafts_file(run):
@@ -127,6 +202,8 @@ def research(run, job, provider, options, timeout, *, keys=None, refresh=False):
                 needs_review.pop(key, None)
             needs_review.update(unsourced)
             write_json(profile_file(run), fresh)
+            for key in drafts:
+                sync_plans(run, key, profile=fresh[key])
             write_json(drafts_file(run), needs_review)
         known.update({key: fresh[key] for key in drafts})
         requires_review.extend(cast[key]["name"] for key in unsourced)
@@ -136,8 +213,13 @@ def research(run, job, provider, options, timeout, *, keys=None, refresh=False):
     return {key: known[key] for key in selected if key in known}
 
 
-def design_text(profile):
-    return "\n".join(f"{label} · {profile[key]}" for key, label in DESIGN_FIELDS.items() if profile.get(key))
+def design_text(profile, *, include_equipment=True):
+    return "\n".join(f"{label} · {profile[key]}" for key, label in DESIGN_FIELDS.items()
+                     if profile.get(key) and (include_equipment or key != "equipment"))
+
+
+def prop_board_id(character, board):
+    return character if board == "equipment" else f"{board}:{character}"
 
 
 def search_text(value):
@@ -170,6 +252,7 @@ def upload_board(run, key, board, file, revision):
         write_json(profile_file(run).with_name("design-versions") / f"{key}-{revision}.json", profile)
         library[key] = {**profile, "boards": current, "version": revision + 1}
         write_json(profile_file(run), library)
+        sync_plans(run, key, profile=library[key])
     return library[key]
 
 
@@ -182,9 +265,9 @@ def save_profile(run, key, value, revision):
     draft = {"id": key, **{field: value.get(field, "") for field in DESIGN_FIELDS}, "sources": value.get("sources", [])}
     validate({"characters": [draft]}, RESEARCH_SCHEMA, "Hồ sơ tạo hình")
     sources = draft.pop("sources")
-    if not 1 <= len(sources) <= 6 or any(not _page_key(s["url"]) or not s["title"].strip() or not s["fact"].strip()
-                                         for s in sources):
-        raise StoryError("Nhập nguồn công khai đã kiểm tra, gồm URL, tên và dữ kiện tham khảo.")
+    if len(sources) > 6 or any(not _page_key(s["url"]) or not s["title"].strip() or not s["fact"].strip()
+                               for s in sources):
+        raise StoryError("Có thể để trống nguồn. Mỗi nguồn đã nhập cần URL, tên và dữ kiện tham khảo.")
     draft.pop("id")
     names = value.get("aliases", [])
     if not isinstance(names, list) or len(names) > 20 or any(not isinstance(name, str) or not 0 < len(name.strip()) <= 120 for name in names):
@@ -204,9 +287,10 @@ def save_profile(run, key, value, revision):
         library[key] = {**{field: value.strip()[:800] for field, value in draft.items()},
                         "sources": [{field: value.strip()[:1800] for field, value in row.items()} for row in sources],
                         "version": revision + 1, "name": person["name"], "chapter": run.number,
-                        "researchedAt": time.time(), "origin": "reviewed-links",
+                        "researchedAt": time.time(), "origin": "reviewed-links" if sources else "manual",
                         "boards": old.get("boards", {}), "aliases": list(dict.fromkeys(name.strip() for name in names))}
         write_json(profile_file(run), library)
+        sync_plans(run, key, profile=library[key])
         drafts = source_drafts(run)
         if key in drafts:
             drafts.pop(key)
@@ -227,6 +311,8 @@ def earlier_frames(run):
         if not published.is_file() or not plan_path.is_file():
             continue
         plan = read_json(plan_path)
+        if not run.style_matches(plan):
+            continue
         jobs = {job["id"]: job for job in plan["jobs"] if job["kind"] == "shot" and job["approved"]}
         for scene in plan["scenes"]:
             tag = scene["scene_id"]

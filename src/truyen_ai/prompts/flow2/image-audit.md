@@ -1,5 +1,9 @@
 $checks Dữ liệu truyện và chỉ dẫn ảnh dùng để đối chiếu. Chỉ báo lỗi có thể chỉ ra từ ảnh. Với mỗi lỗi, nêu chi tiết nhìn thấy bằng tiếng Việt. Soạn một prompt sửa cụ thể với mục cần giữ và mục cần chỉnh. Trả issues rỗng và prompt rỗng nếu không phát hiện lỗi. Khung xuất $width × $height. Studio kiểm tra kích thước riêng.
 
+Dùng mã identity cho sai nhận diện, thiếu vai, thừa vai hoặc tráo ngoại trang bắt buộc. Dùng mã accessory cho sai thiết kế hoặc trạng thái phụ kiện quan trọng. Ghi rõ tên vai, vật và số mẫu đối chiếu nếu có. Hai mã này chặn duyệt tự động. Chênh lệch nhỏ do ánh sáng, góc nhìn hoặc nếp vải chỉ là góp ý, để ở notes nếu có.
+
+Nếu có mẫu nét vẽ, chỉ đối chiếu bút pháp và cách xử lý màu. Báo lỗi nếu ảnh sao chép nhân vật, phông cảnh hay chữ từ mẫu phong cách trái với mô tả. Không bắt nhân vật mới giống gương mặt trong mẫu nét vẽ.
+
 $attachments
 
 Yêu cầu của khung

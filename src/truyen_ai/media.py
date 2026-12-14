@@ -9,6 +9,7 @@ import time
 import wave
 from pathlib import Path
 
+
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -271,7 +272,7 @@ def preview(project: Path, voice_id: str, text: str, emotion: str, destination: 
     return destination
 
 
-def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=None, progress=None) -> int:
+def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=None, progress=None, line_ids=None) -> int:
     explicit_model = model.resolve() if model else None
     if explicit_model and not explicit_model.is_file():
         raise StoryError(f"Không tìm thấy model {explicit_model}.")
@@ -281,6 +282,8 @@ def synthesize(run: ChapterRun, model: Path | None = None, log=print, *, cancel=
         choices = settings(run.store, run.story_id)
         pending = []
         for line in audio_lines(run):
+            if line_ids is not None and line["id"] not in line_ids:
+                continue
             current_origin = audio.get(line["id"], {}).get("origin", "")
             voice_id = explicit_model.stem if explicit_model else chosen_voice(choices, line["speaker"])
             engine = "vieneu" if explicit_model is None and voice_id in VIENEU_VOICES else "piper"

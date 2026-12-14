@@ -27,7 +27,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command")
     commands.add_parser("gui", help="Mở ứng dụng")
     web = commands.add_parser("web", help="Mở Truyện AI Studio trên trình duyệt")
-    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--port", type=int, default=8776, help="Cổng Studio cục bộ, mặc định 8776")
     web.add_argument("--open", action="store_true", help="Mở trình duyệt mặc định")
     commands.add_parser("doctor", help="Kiểm tra runtime và đường dẫn công cụ")
     commands.add_parser("list", help="Liệt kê bộ và chương")

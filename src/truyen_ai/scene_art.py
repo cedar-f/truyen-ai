@@ -3,10 +3,10 @@ import re
 from collections import defaultdict
 from itertools import groupby
 
+from . import style_reference
 from .contracts import NARRATIVE_MODES
 from .prompt_library import prompt as render_prompt
 from .store import StoryError, character_key, digest, json_text, read_json, write_json
-from .visual_prompts import language_profile, remember_native
 
 
 PANEL_COMPOSITION = render_prompt("visual-panel")
@@ -75,8 +75,6 @@ def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""
                 for row in proposed["openings"]:
                     last_opening = {field: row[field].strip()[:limit]
                                     for field, limit in (("variant", 100), ("layout", 4000), ("staging", 4000))}
-                    if row.get("layout_en"):
-                        last_opening["layout_en"] = row["layout_en"].strip()[:3000]
                     openings[row["shot"]] = last_opening
         for shot in shots:
             shot_id = shot["scene_id"]
@@ -88,8 +86,6 @@ def scene_groups(scenes, *, runner=None, library=None, style="", instructions=""
                     "shots": [], "variant": opening.get("variant", ""), "layout": opening.get("layout", ""),
                     "staging": opening.get("staging") or opening_staging(shot),
                 }
-                if opening.get("layout_en"):
-                    result[tag]["layout_en"] = opening["layout_en"]
             result[tag]["shots"].append(shot_id)
     return result
 
@@ -128,16 +124,20 @@ def library_file(run):
 
 def background_library(run):
     path = library_file(run)
-    return read_json(path) if path.is_file() else {}
+    if not path.is_file():
+        return {}
+    return {key: row for key, row in read_json(path).items() if run.style_matches(row)}
 
 
 def approve_background(run, job, style):
-    library = background_library(run)
+    library = read_json(library_file(run)) if library_file(run).is_file() else {}
     old = library.get(job["id"], {})
     version = old.get("version", 0)
     if old.get("file") != job["file"] or old.get("prompt") != job["prompt"]:
         version += 1
     entry = {key: job[key] for key in ("id", "location", "variant", "file", "prompt", "origin")}
+    if fingerprint := style_reference.style_hash(run):
+        entry["style_hash"] = fingerprint
     if job.get("landmarks"):
         entry["landmarks"] = job["landmarks"]
     library[job["id"]] = {**entry, "style": style, "version": version}
@@ -149,7 +149,8 @@ def bind_background(run, plan, group, library):
     style = run.plan_style(plan)
     location = group["location"]
     identity = location if location != "Địa điểm chưa xác định" else f"{location} · {run.number} · {group['id']}"
-    tag = background_id(identity, group["variant"], style)
+    design = style + "\n" + plan["style_hash"] if plan.get("style_hash") else style
+    tag = background_id(identity, group["variant"], design)
     group["background"] = tag
     jobs = plan["background_jobs"]
     if tag in jobs:
@@ -163,16 +164,10 @@ def bind_background(run, plan, group, library):
         if saved.get("landmarks"):
             job["landmarks"] = saved["landmarks"]
     elif group["variant"]:
-        job["base_id"] = background_id(identity, "", style)
+        job["base_id"] = background_id(identity, "", design)
         base = library.get(job["base_id"])
         if base and run.store.asset(base["file"]).is_file():
             job["base"] = base
-    if not saved and group.get("layout_en"):
-        profile = language_profile(run.store.story_dir(run.story_id))
-        remember_native(run, plan, job, {
-            "camera": "Wide establishing view of the set", "pose_action": group["layout_en"],
-            "expression": "", "lighting_mood": "", "render_tier": "B", "in_image_text": "",
-        }, profile)
     jobs[tag] = job
 
 

@@ -8,7 +8,8 @@ Chạy các lệnh trong tài liệu từ thư mục repo trên Windows x64. Cá
 | --- | --- |
 | Git, PowerShell và `curl.exe` | Dùng Git để nhận mã và PowerShell để chạy script. Script cài đặt tải công cụ và phụ thuộc qua mạng. |
 | Python và phụ thuộc | `setup.ps1` dùng uv để cài Python 3.12 và môi trường từ `pyproject.toml` cùng `uv.lock` vào `.runtime/`. FFmpeg có sẵn qua `imageio-ffmpeg` hoặc lấy từ PATH nếu máy đã cài. |
-| Codex | Các bước AI cần `codex.exe` trên PATH hoặc đường dẫn truyền bằng `--codex`. Web Studio dùng App Server của Codex và tài khoản ChatGPT đăng nhập trên máy đang chạy. |
+| 9Router | Chuẩn bị API URL và API key có quyền dùng ChatGPT, đọc và tạo ảnh. |
+| Codex | Thêm `codex.exe` vào PATH hoặc truyền đường dẫn qua `--codex`. Studio dùng App Server cho văn bản và kiểm định. Yêu cầu tạo ảnh đi thẳng tới 9Router. |
 | Giọng đọc | Dùng `-Voice` cho Piper, `-ExtraVoices` cho các giọng Piper bổ sung hoặc `-VieNeu` cho Ngọc Huyền và Quỳnh Anh. VieNeu tải model khi tạo giọng lần đầu. Chế độ nhập audio dùng bản cài cơ bản. |
 
 ```powershell
@@ -19,15 +20,18 @@ Chạy các lệnh trong tài liệu từ thư mục repo trên Windows x64. Cá
 
 Nếu máy cần cả hai bộ giọng, thay lệnh cài bằng `.\scripts\setup.ps1 -Voice -VieNeu`. Khi chạy lại lệnh cài, dùng kèm các tùy chọn giọng muốn có trong môi trường dự án. Dùng `.\scripts\run.ps1 voices` để kiểm tra danh sách giọng.
 
-Mở `http://127.0.0.1:8765/` nếu trang chưa tự mở. Studio phục vụ tại loopback của máy chạy. Có thể đổi cổng khi cần, ví dụ `.\scripts\run.ps1 web --port 8766 --open`. GUI desktop mở bằng `.\scripts\run.ps1 gui`.
+Mở `http://127.0.0.1:8776/` nếu trang chưa tự mở. Studio phục vụ tại loopback của máy chạy. GUI desktop mở bằng `.\scripts\run.ps1 gui`.
 
-Mở nút **ChatGPT** trên Studio rồi đăng nhập và kiểm tra kết nối. Với CLI, dùng `codex login status` và `codex login`. Danh sách model và số đo hạn mức lấy từ phiên Codex đang kết nối. ImageGen trong Studio phụ thuộc vào khả năng của phiên đó. Khi tạo ảnh bằng công cụ khác, mở **Dùng AI khác** để lấy prompt, rồi **Nhập ảnh** vào công việc tương ứng. [ChatGPT và model](web-studio.md#chatgpt-và-model).
+Mở **ChatGPT · 9Router** rồi lưu API URL và API key, bật kết nối và chọn **Kiểm tra cấu hình đã lưu**. Windows Credential Manager giữ khóa theo vị trí kho dữ liệu. Khi đổi máy hoặc chuyển sang kho khác, cấu hình lại trên máy đích. [ChatGPT và model](web-studio.md#chatgpt-và-model).
+
+Khi khởi động, `run.ps1` ưu tiên đường dẫn `TRUYEN_AI_PYTHON`, sau đó đến môi trường của dự án. Nếu chưa cài riêng, bản đặt cạnh thư mục `truyen-ai` có thể dùng Python trong `..\truyen-ai\.runtime\venv\Scripts\python.exe`. Mã nguồn và thư mục dữ liệu vẫn lấy từ bản đang chạy. Dùng `doctor` để xác nhận trước khi xử lý chương.
 
 ## Kiểm tra bản cài
 
 ```powershell
 .\scripts\run.ps1 doctor
 .\scripts\run.ps1 list
+$env:PYTHONPATH = (Resolve-Path .\src).Path
 .\.runtime\venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
 ```
 
@@ -122,11 +126,12 @@ Sao lưu dữ liệu khi đổi commit có thay đổi cách lưu hoặc duyệt
 | Triệu chứng | Việc cần kiểm tra |
 | --- | --- |
 | Studio mở nhưng thiếu bộ truyện | Xem `doctor` và `list` với cùng `--data`. Kiểm tra vị trí `project.sqlite3` và mở Thùng rác. |
-| Studio báo cổng đã được dùng | Mở địa chỉ của Studio đang chạy hoặc dùng `web --port 8766 --open`. |
-| Nút ChatGPT báo chưa kết nối | Xem `doctor`, kiểm tra đường dẫn đến `codex.exe`, mở lại **Kiểm tra kết nối** sau khi đăng nhập. Khi bước xử lý ảnh nhận trạng thái chưa kết nối, **Run all with AI** kiểm tra lại trước khi dừng. Xem **Nhật ký** để phân biệt lần kiểm tra kết nối thất bại với trạng thái chờ đăng nhập. Nếu model trong cấu hình đã hết khả dụng, chọn lại model ở dự án hoặc bước. |
-| Một bước AI treo hoặc có lỗi | Mở **Nhật ký** của đúng bước. Studio chờ mặc định 60 phút mỗi lượt AI và thử lại một lần khi Codex xác nhận lượt timeout đã dừng. Chỉnh thời gian theo dự án ở **Run all with AI**. Dùng `--timeout` trước `web` để đặt giới hạn theo giây cho máy chủ trước khi dự án có cấu hình riêng. Xem thời điểm đặt lại hạn mức nếu lỗi báo giới hạn. |
+| Studio báo cổng đã được dùng | Mở `http://127.0.0.1:8776/` để dùng tiến trình đang chạy. |
+| ChatGPT · 9Router báo chưa kết nối | Kiểm tra dịch vụ, API URL, API key và dấu bật kết nối. Đổi URL cần nhập lại khóa. Dùng **Kiểm tra cấu hình đã lưu** để thử đọc model. Nếu bước kiểm định không chạy, xem `doctor` và kiểm tra đường dẫn tới `codex.exe`. |
+| Một bước AI treo hoặc có lỗi | Mở **Nhật ký** của đúng bước. Thời gian chờ mặc định là 60 phút. Có thể chọn thời gian theo dự án hoặc truyền `--timeout` theo giây trước `web`. Lượt tạo ảnh không tự thử lại sau khi mất kết nối. |
 | AI dừng dù kịch bản hết lỗi | Xem điểm của góp ý và loại lượt chạy. **Chạy toàn flow** có thể chờ duyệt khi còn góp ý. **Run all with AI** chờ ở góp ý bằng hoặc trên ngưỡng cho tới khi sửa được. Nếu cùng nhận xét lặp lại hoặc AI giữ nguyên bản, mở **Duyệt kịch bản** để xem, chỉnh hoặc xác nhận bản phù hợp. |
-| Cổng ảnh báo thiếu khả năng tạo tích hợp | Xem tài khoản và model, đọc thông báo từ **Nhật ký**. Có thể lấy bộ tệp **Dùng AI khác**, nhập ảnh đúng mã và duyệt, rồi tiếp tục flow. |
+| Đọc được model nhưng không tạo ảnh | Kiểm tra quyền dùng `cx/gpt-image-2.6-sunburst` trên 9Router và đường dẫn `/images/generations`. Với lỗi 429, chờ theo thông báo của dịch vụ. Nếu hết thời gian chờ, xem lịch sử 9Router trước khi thử lại. |
+| Kiểm định ảnh thất bại | Dùng model có thị giác. Kiểm tra đủ ảnh gốc và ảnh tham chiếu. Chạy lại kiểm định trên ảnh đã lưu. |
 | Khung đang chờ mẫu hoặc bối cảnh | Duyệt mẫu nhân vật và bối cảnh liên quan. Với biến thể chờ ảnh gốc, duyệt ảnh gốc trước rồi chạy tạo phần còn lại. |
 | Kịch bản hoặc ảnh báo đã đổi | Nạp lại bước và duyệt bản đang mở. Sửa nguồn có thể mở lại đọc hiểu. Sửa kịch bản cần duyệt phiên bản mới. Thay ảnh chuẩn hoặc prompt có thể mở lại những khung đang dùng đầu vào đó. |
 | Video thiếu giọng hoặc ảnh | Xem lượt lời trong **Giọng đọc** và khung trong **Duyệt khung truyện**. Kiểm tra tệp đã nhập khớp kịch bản hiện tại và duyệt lại ảnh nếu đầu vào đã đổi. |

@@ -1,6 +1,6 @@
-# Truyện AI Studio
+# Truyện AI Studio v5
 
-Studio v3 thêm hộp đăng nhập **Gemini**, tùy chọn provider cho bước Đọc hiểu và ba bước ảnh, cùng **Nhật ký GPU**. Các bước thao tác cũ bên dưới vẫn là điểm vào của Studio. [Cấu hình v3](v3.md).
+Studio dùng [ChatGPT qua 9Router](#chatgpt-và-model) để tạo và sửa ảnh. Ở bước đọc hiểu, bạn có thể chọn Gemini qua Antigravity. Bật kết nối 9Router trước khi chạy nhánh hình.
 
 Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, Flow 1 và Flow 2 PowerShell. Mở PowerShell tại thư mục repo sau khi [cài runtime](van-hanh.md#cài-đặt-và-khởi-chạy).
 
@@ -8,7 +8,7 @@ Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, 
 .\scripts\run.ps1 web --open
 ```
 
-Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa sổ PowerShell trong lúc làm việc. Dừng server bằng Ctrl+C. Dùng `web --port 8766 --open` nếu muốn đổi cổng. Để tiếp quản công việc trên máy khác, mở bản sao dữ liệu bằng `--data`. [Quy trình khôi phục](van-hanh.md#sao-lưu-và-khôi-phục-dữ-liệu).
+Mở `http://127.0.0.1:8776/` nếu trình duyệt chưa tự mở. Giữ cửa sổ PowerShell trong lúc làm việc. Dừng server bằng Ctrl+C sau khi công việc đã kết thúc. Để tiếp quản công việc trên máy khác, mở bản sao dữ liệu bằng `--data`. [Quy trình khôi phục](van-hanh.md#sao-lưu-và-khôi-phục-dữ-liệu).
 
 ## Quản lý dự án và Thùng rác
 
@@ -16,12 +16,14 @@ Mở `http://127.0.0.1:8765/` nếu trình duyệt chưa tự mở. Giữ cửa 
 - **Xóa dự án** chuyển dự án vào **Thùng rác** cùng toàn bộ nội dung. Mở **Thùng rác** để khôi phục hoặc xác nhận xóa vĩnh viễn. Khi khôi phục mà tên đã có, Studio thêm `(2)`, `(3)` hoặc số còn trống. Studio cấp mã có hậu tố nếu khi tạo mới, mã nhập vào đang nằm trong Thùng rác. Sau khi xóa vĩnh viễn, có thể dùng lại mã đó.
 - Nút **Nhập chương** dùng được khi đang xử lý một chương khác. Studio thêm chương vào danh sách và giữ màn hình hiện tại nếu còn công việc đang chạy.
 
-## Dự án, chương và hai flow
+## Dự án, chương và ba flow
 
-- Cột trái mở các bộ và chương đã có. Dùng dấu cộng để tạo bộ hoặc đưa văn bản UTF-8 vào chương. Mỗi bộ có hồ sơ nhân vật, flow và giọng riêng.
-- **Flow 1 · Cả bộ** mở hồ sơ nhân vật và thư viện bối cảnh, gọi Flow 2 cho chương đã chọn rồi xem kết quả bàn giao. **Chương kế tiếp** tìm chương đầu tiên còn việc theo mục lục.
-- **Flow 2 · Từng chương** đặt nhánh giọng ngang hàng với bước chuẩn bị hình. Mẫu nhân vật và nền đứng cùng tầng, hội tụ tại khung truyện. Bước dựng video nhận cả ảnh lẫn giọng.
-- Dùng **Chỉnh flow** để thêm, xóa, đổi thứ tự hoặc đổi phụ thuộc. Trong panel bên phải, mở **Bước** rồi chọn **Cấu hình bước** để đổi tên, mô tả, prompt và model. Với các bước có phụ thuộc, đổi các ô **Chạy sau các bước** để dời thứ tự thực thi. **Sao chép flow** lấy một flow từ dự án khác đã có chương. Bấm **Lưu flow** để áp dụng phiên bản mới cho dự án hiện tại.
+Chọn chương ở cột trái. Lần đầu mở bộ, Studio vào **Flow 2**. Khi đổi chương, tab đang xem vẫn được chọn.
+
+- **Flow 1 · Cả bộ** mở hồ sơ nhân vật và thư viện bối cảnh của bộ. **Chạy cụm kịch bản** xử lý một khoảng chương liên tiếp. Bảng **Bàn giao theo chương** hiển thị trạng thái nội dung và bản dựng riêng cho từng chương.
+- **Flow 2 · Kịch bản chương** có Đọc hiểu, Biên kịch, Kiểm định và Duyệt kịch bản. Duyệt kịch bản công bố bản bàn giao nội dung để chương sau dùng. Trong phần **Nguồn nối mạch đã dùng**, mở **Xem bản đã dùng** để đối chiếu phiên bản của chương nguồn.
+- **Flow 3 · Dựng hình chương** đọc bản bàn giao của chương đang chọn. Mở **Storyboard**, **Tài sản**, **Khung và kiểm định**, **Bản dựng** hoặc **Các bước sản xuất** để xử lý từng phần.
+- Chọn **Cấu hình bước** để chỉnh chỉ dẫn hoặc model. **Chỉnh flow** mở các bước thuộc tab hiện tại để xem và cập nhật cấu hình.
 
 ## Chỉnh flow và điều kiện chạy lại
 
@@ -47,35 +49,30 @@ Mở dự án và chọn chương ở cột trái. Sơ đồ flow và panel làm
 
 ## Chạy và duyệt
 
-| Nút | Dùng khi nào | Cách đi qua các bước |
-| --- | --- | --- |
-| **Chạy bước** | Chạy riêng bước đang chọn | Dùng cấu hình đã lưu. Bước ảnh Vast.ai tạo và kiểm các ảnh đủ đầu vào, rồi chờ duyệt. |
-| **Chạy toàn flow** | Muốn duyệt các sản phẩm trước khi đi tiếp | Dùng AI sửa ở cổng kịch bản và dừng nếu còn góp ý. Bước Vast.ai tạo, kiểm và sửa ảnh theo cấu hình. Các ảnh và bản dựng chờ duyệt. Các nhánh media đủ điều kiện vẫn có thể tiến hành. |
-| **Run all with AI** | Muốn tự động từ kịch bản đến bàn giao một chương | Dùng ngưỡng ảnh hưởng để xét kịch bản. Tự duyệt ảnh và bản dựng đạt. Có ở cả **Flow 1** và **Flow 2**. |
+| Nút | Cách dùng trong Phase 1 |
+| --- | --- |
+| **Chạy bước** | Thực thi bước kịch bản đã chọn và dùng cấu hình đã lưu. |
+| **Chạy kịch bản chương** | Chạy Flow 2 của chương đang mở đến bàn giao nội dung. |
+| **Chạy cụm kịch bản** | Chọn khoảng chương ở Flow 1. Studio công bố nội dung từng chương và dùng bản bàn giao cho chương sau. |
 
-Dùng **Tiếp tục Flow 1** hoặc **Tiếp tục Flow 2** sau khi xử lý cổng chờ. Studio dùng lại kết quả hợp lệ của chương. Với lượt đang chạy, xem tiến độ ở **Công việc** hoặc chọn node trên sơ đồ.
+Trong hộp thoại chạy, chọn **Timeout mỗi lượt AI** tính theo phút và **Ngưỡng ảnh hưởng** từ 0 đến 10. Khi một chương đang chờ chương liền trước đã nhập bàn giao nội dung, Studio hiển thị chương còn thiếu.
 
-### Cấu hình Run all with AI
+### Vòng kiểm định và lịch sử sửa
 
-1. Mở chương cần chạy và chọn **Run all with AI**. Hộp thoại liệt kê nhà cung cấp đọc, model và các giới hạn GPU đã lưu. Flow 1 gọi Flow 2 cho chương đang chọn.
-2. Nhập **Timeout mỗi lượt AI** tính theo phút và **Ngưỡng ảnh hưởng** từ 0 đến 10. Dự án mới mặc định 60 phút và ngưỡng 4. Với ngưỡng 4, góp ý 3 điểm cho phép đi tiếp, góp ý đúng 4 điểm còn phải sửa.
-3. Bấm **Chạy chương**. Studio lưu hai số theo dự án và giữ cấu hình cho lượt chạy. Xem **Nhật ký** của bước để đối chiếu vòng kiểm định, bản sửa và lý do đi tiếp hoặc dừng.
+Lượt tự động dùng tối đa **ba vòng kiểm định**, gồm một lượt kiểm định đầu và tối đa hai lượt xác minh bản sửa. Bản vá được giữ khi cải thiện báo cáo theo thứ tự số lỗi nặng, số mục chặn và tổng điểm mục chặn. Khi cần quyết định thủ công, Studio giữ bản đang dùng để bạn đối chiếu.
 
-Chế độ này dùng tối đa **3 lượt kiểm định kịch bản và 2 lượt vá**. Lượt đầu so với văn bản nguồn, dữ kiện đã đọc và hồ sơ bộ. Các lượt sau xác minh phần đã sửa và đoạn liền kề khi bản vá chạm đầu hoặc cuối đoạn. Một bản vá chỉ được lưu nếu giảm số lỗi nặng, số mục chặn hoặc tổng điểm chặn theo thứ tự đó. Lỗi nặng thiếu trích dẫn đáng tin cậy vẫn chặn duyệt để bạn xem. Góp ý thuần văn phong chỉ để tham khảo. Mở **Bản vá đã loại khi xác minh** tại bước Duyệt kịch bản để xem giá trị trước và sau.
+Trong **Kiểm định** hoặc **Duyệt kịch bản**, mở **Lịch sử sửa và kiểm định** để xem lỗi, góp ý, nội dung trước/sau, và bản sửa đã giữ hoặc đã loại. **Nhật ký** của bước ghi thông tin thực thi như model, thời gian, token và thông báo.
 
-Khi kịch bản đạt, Studio chuyển sang hình, giọng và dựng video. Với mẫu nhân vật, bối cảnh và khung truyện, tối đa hai lượt sửa dùng ảnh tốt nhất đã kiểm định. Bản lặp hoặc không cải thiện trả về ảnh trước để bạn so sánh. Khi cùng ảnh còn vướng, Studio hiển thị cổng cần xem ngay cả khi bạn chạy tiếp. Bản MP4 phải qua kiểm tra kỹ thuật trước khi bàn giao. Nếu bị đánh dấu lỗi, mở bước **Dựng video** và chạy lại bước đó để tạo lại tệp. [Chi tiết kiểm định](v3.md#kiểm-định-và-giữ-bản-tốt-hơn).
+### Đặt model theo bước
 
-### Đặt model và ngân sách theo bước
-
-- Với **Đọc hiểu**, chọn Gemini để hiện danh sách model Antigravity của tài khoản Google. Lựa chọn ChatGPT dùng danh sách Codex. Chạy từ panel chat kế thừa model của flow, còn model trong panel chỉ dùng cho cuộc trò chuyện.
-- Với **Mẫu nhân vật**, **Dựng bối cảnh** hoặc **Duyệt khung truyện**, chọn Vast.ai, nhập tầm giá và bấm **Tải máy và model**. Đề xuất ưu tiên Qwen BF16 khi tìm được máy đủ cấu hình. Có thể ghim một báo giá hoặc chỉ giữ model và để Studio chọn máy theo giá khi chạy.
-- Đặt riêng model ChatGPT kiểm định ảnh. Studio giữ một máy qua lượt tạo và một lượt sửa ảnh nếu còn thời gian, rồi xác nhận thu hồi. Xem ảnh được đánh dấu khi hết giờ hoặc còn lỗi. [Cấu hình và cách tính giá GPU](v3.md#thuê-và-dùng-gpu).
+- Với **Đọc hiểu**, chọn Gemini để xem danh sách model Antigravity hoặc dùng model văn bản của kết nối đang bật.
+- Kiểm định kịch bản và hình ảnh mặc định dùng **GPT-6.3 Astra** (`cx/gpt-6.3-astra`) ở mức suy luận **Rất cao** (`xhigh`). Studio dùng riêng `cx/gpt-image-2.6-sunburst` để vẽ. Hai loại lượt này có thể có hạn mức khác nhau.
 
 Rê chuột vào biểu tượng hoặc dùng Tab để hiện tên trạng thái. Dấu ✓ xanh lá là hoàn tất, dấu × đỏ là lỗi, vòng xoay tím là đang chạy và dấu ! màu hổ phách là cần xử lý. Đồng hồ xám báo thiếu đầu vào, chấm xám báo sẵn sàng. Studio giảm chuyển động theo thiết lập hệ điều hành.
 
-Bấm vào một bước rồi mở **Nhật ký** để xem lần thực thi gần nhất, gồm giờ bắt đầu, giờ kết thúc, thời lượng, model, token và thông báo. Với dữ liệu cũ, Studio hiển thị thông tin đã lưu. Khi Codex hết thời gian chờ và lượt trước đã dừng, Studio tự thử lại một lần và ghi vào log.
+Bấm vào một bước rồi mở **Nhật ký** để xem giờ bắt đầu, thời lượng, model, token và thông báo. Lượt văn bản hết thời gian có thể thử lại sau khi xác nhận lượt cũ đã dừng. Khi lượt tạo ảnh bị mất kết nối hoặc hết thời gian, Studio dừng chờ và không tự gửi lại yêu cầu đó. Kiểm tra lịch sử 9Router trước khi gửi lại để tránh tạo trùng.
 
-Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đoạn kiểm định hoặc mỗi ảnh. Đoạn tiếp theo và lượt thử lại đều có thời gian chờ riêng. Thay thời gian ở **Run all with AI** để lưu cho dự án.
+Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đoạn kiểm định hoặc mỗi ảnh. Đoạn tiếp theo và lượt thử lại đều có thời gian chờ riêng. Thay thời gian trong hộp thoại chạy kịch bản để lưu cho dự án.
 
 ### Xem từng kết quả và dừng công việc
 
@@ -105,20 +102,19 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 
 ## Dựng và duyệt hình
 
-Xem [hướng dẫn Studio v2](v2.md) để thiết lập nguồn tạo hình, mặt bằng, storyboard, model đề xuất và nhật ký token.
+1. Ở **Flow 3 → Các bước sản xuất**, chạy **Chuẩn bị tạo hình** để lập storyboard từ kịch bản đã duyệt. Kiểm tra từng vai và mô tả thực sự xuất hiện trong cảnh. Người chỉ được nhắc trong lời thoại nên ở ngoài khung.
+2. Ở **Tài sản**, bấm **Gắn ảnh phong cách** nếu bộ truyện có mẫu nét vẽ riêng. Vào **Tạo mẫu nhân vật**, xem diện mạo và tỷ lệ rồi **Duyệt mẫu**. Khi cần đổi mẫu, giữ ảnh đã duyệt làm chuẩn cho đến khi chốt phiên bản mới.
+3. Trong **Tài sản → Nhân vật và phụ kiện**, tạo hồ sơ cho vai còn thiếu. Dùng **Gắn ảnh phụ kiện** để thêm ảnh riêng cho từng loại. Chỉ dẫn của khung quyết định phụ kiện nằm ở đâu, được đeo, cầm, đặt xuống hay đã rời khỏi người.
+4. Với **Dựng bối cảnh**, chỉnh vị trí, ánh sáng, trục nhìn và biến thể của cụm cảnh. Duyệt ảnh chuẩn để các khung cùng địa điểm có chung nguồn.
+5. Mở **Storyboard**, chọn khung và xem **Ảnh tham chiếu**. Studio tự chọn ảnh nhân vật, phụ kiện, phong cách và nền theo dữ liệu đã lưu. Dùng **Chỉnh storyboard và phụ kiện** để sửa lựa chọn của khung. Nếu thiếu người trong danh sách nhân vật lên hình, sửa kịch bản và duyệt lại trước khi chuẩn bị hình.
+6. Chọn **Mở prompt và tạo ảnh**. Studio ghép hướng dẫn của cảnh với quy tắc giữ tạo hình và danh sách ảnh đã đánh số. Khi có nhiều hơn bốn tệp, Studio giữ ảnh đầu riêng, ghép các ảnh tiếp theo thành bảng có chỉ dẫn hàng và cột. Bộ ảnh lớn có thể được thu nhỏ hoặc nén trong bản gửi. Tệp nguồn giữ nguyên.
+7. Vào **Khung và kiểm định** để xem ảnh mới cạnh thông tin mẫu. Đối chiếu mặt, dáng, phục trang, vị trí và số lượng phụ kiện, tư thế, tiếp xúc với mặt đất, ánh sáng cùng bố cục. Khi cần sửa, ghi rõ phần cần thay đổi và phần phải giữ. Studio gửi ảnh cần sửa ở vị trí đầu, rồi gửi các mẫu tham chiếu.
 
-1. **Chuẩn bị tạo hình** tạo các cụm và điền prompt từ kịch bản đã duyệt. Ở **Cấu hình bước**, tùy chọn tự động dùng Codex nếu đã kết nối. Chọn **Codex soạn prompt** để yêu cầu AI phân cụm và soạn bố cục. Chọn **Từ kịch bản trên máy** để gom khung theo địa điểm, mạch thời gian và lớp kể. Cấu hình của dự án đang làm được giữ khi cập nhật app.
-2. **Duyệt mẫu nhân vật** xử lý các mẫu còn thiếu. Dùng **Thêm mẫu nhân vật** để tạo mẫu bổ sung cho bộ khi cần.
-3. **Dựng bối cảnh** mở từng cụm cảnh. Trong **Bố trí và biến thể**, chỉnh vị trí, ánh sáng, trục nhìn hoặc chọn biến thể cùng địa điểm. Để trống biến thể để dùng bối cảnh gốc. **Tách cụm** đặt lại nhịp mở từ một khung sau trong cùng địa điểm. Tạo hoặc nhập ảnh chuẩn rồi bấm **Duyệt ảnh** để lưu vào thư viện dùng lại ở **Flow 1 → Hồ sơ bộ truyện**.
-4. **Duyệt khung truyện** đặt ảnh chuẩn, khung trước, khung hiện tại và khung sau cạnh nhau. **Ảnh tham chiếu** liệt kê đúng các ảnh gửi theo prompt. Mở **Chỉnh prompt gốc** nếu muốn sửa chỉ dẫn. **Chạy tất cả** tạo các ảnh còn thiếu hoặc cần tạo lại theo thứ tự. Mỗi khung cần bối cảnh và mẫu của các nhân vật có mặt. Nếu một khung trước bị đánh dấu lỗi hình ảnh, Studio tiếp tục dựa vào ảnh chuẩn và ảnh nhân vật.
+Ví dụ với cảnh Ngộ Không quỳ dưới chân Như Lai, danh sách vai phải có cả hai người. Ghi rõ khoảng cách giữa kim cô và đầu, hai đầu cuộn của vòng, tư thế quỳ và vị trí chân Như Lai trên bệ. Giữ mặt và trang phục theo hai mẫu đã duyệt. Một ảnh mẫu chỉ ghi nhận diện mạo, còn hành động và trạng thái đạo cụ do cảnh quyết định.
 
-Khi kiểm tra mẫu nhân vật, lỗi ảnh hưởng đến nhận diện, độ rõ hoặc các chi tiết bắt buộc có thể yêu cầu tạo lại ảnh. Các sai khác nhỏ như nếp vải hay cách phụ kiện chồng lên nhau được lưu ở **Góp ý về mẫu** và flow có thể đi tiếp với ảnh hiện tại.
+Nếu kiểm định chưa hoàn tất, xem thông báo ở đúng ảnh và chạy lại bước kiểm định khi kết nối đã sẵn sàng. Không cần vẽ lại chỉ vì lượt kiểm định bị gián đoạn.
 
-Khi một vai kể qua nhiều khung, prompt cho từng khung có thể đề xuất cỡ cảnh, góc máy và cử chỉ khác nhau. Các khung vẫn dựa trên cùng ảnh nền và mẫu nhân vật. Ảnh gốc được tạo riêng từng khung để Studio ghép trang.
-
-Trong ba bước duyệt hình, **Tạo trong Studio** gọi Vast.ai và ComfyUI hoặc ImageGen theo cấu hình từng bước. **Dùng AI khác** cho phép lấy prompt và tải ZIP chứa ảnh tham chiếu rồi nhập kết quả PNG, JPEG hoặc WebP. Sau khi tạo hoặc nhập khung trong Studio, Codex tự kiểm tra ảnh nếu tài khoản sẵn sàng. Nhấn **Kiểm tra bằng AI** để chạy lại khi cần. [Tạo ảnh tích hợp trong Codex](https://learn.chatgpt.com/docs/image-generation).
-
-Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ của khung với khổ dựng, gồm mức phóng khi ảnh được đặt vừa trong video. Codex xem thêm độ rõ của gương mặt, sự liên tục của nền, hướng nhìn và diễn xuất. Các lỗi phát hiện hiện cùng **Prompt sửa đề xuất**. Sửa prompt trực tiếp rồi bấm **Áp dụng và tạo lại** để dùng khung hiện tại làm ảnh gốc. **Tăng kích thước ảnh** có thể dùng khi chỉ thiếu điểm ảnh. Nếu ảnh nguồn đã mờ, dùng prompt sửa để tạo lại.
+Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ với khổ dựng. Khi chỉ thiếu điểm ảnh, có thể dùng **Tăng kích thước ảnh**. Nếu ảnh đã nhòe hoặc sai chi tiết, chỉnh **Prompt sửa đề xuất** rồi bấm **Áp dụng và tạo lại**.
 
 **Duyệt tất cả** áp dụng cho ảnh chờ duyệt chưa có cảnh báo. Mở **Khung cần xem** để xem các ảnh còn lại và dùng **Duyệt ảnh** nếu tự kiểm tra thấy phù hợp. Nếu kiểm tra AI gặp lỗi, ảnh vẫn nằm trong Studio để bạn kiểm tra hoặc thử lại.
 
@@ -147,7 +143,10 @@ Studio mặc định ẩn nhãn thời điểm trên hình. Chọn **Nhãn thờ
 
 ## ChatGPT và model
 
-Mở **ChatGPT** ở góc trên để xem trạng thái kết nối hoặc bắt đầu đăng nhập. Trình duyệt mở trang xác thực chính thức của OpenAI. Codex dùng phiên đăng nhập trên máy và Studio đọc trạng thái sau khi bạn quay lại. [Tài liệu Codex App Server](https://learn.chatgpt.com/docs/app-server)
+1. Bấm **ChatGPT · 9Router**. Nhập **API URL** và **API key**. Ví dụ cho máy chạy 9Router cục bộ là `http://127.0.0.1:20128/v1`. Nếu gửi qua mạng, dùng địa chỉ HTTPS của máy chủ bạn tin cậy.
+2. Bật **Dùng ChatGPT qua 9Router** rồi chọn **Lưu cấu hình**. Khóa nằm trong Windows Credential Manager theo thư mục dữ liệu. Để trống khóa khi giữ nguyên URL sẽ dùng lại khóa cũ. Đổi API URL cần nhập lại khóa.
+3. Mở lại và chọn **Kiểm tra cấu hình đã lưu**. Studio đọc danh sách model. Bước này chưa kiểm tra quyền tạo ảnh hoặc khả năng đọc ảnh thực tế.
+4. Chọn model cho bước biên kịch và model có thị giác cho bước kiểm định. Đăng nhập trực tiếp bằng **Codex** chỉ là lựa chọn cho văn bản khi tắt 9Router. Khi mất kết nối, Studio sẽ không chuyển yêu cầu ảnh sang nhà cung cấp khác.
 
 **Cài đặt dự án** đặt model mặc định. Cấu hình bước và tab **Chat AI** chọn model và mức suy luận riêng. Danh sách lấy từ tài khoản đang kết nối.
 
@@ -155,5 +154,5 @@ Mở **ChatGPT** ở góc trên để xem trạng thái kết nối hoặc bắt
 
 Thanh đầu hiện phần trăm hạn mức tài khoản Codex đã dùng. Bấm vào thanh để xem thêm các cửa sổ hạn mức và thời điểm đặt lại. Token vào và ra của từng lượt chat hoặc job cập nhật khi Codex gửi sự kiện. Chỉ số ngữ cảnh tính trên dữ liệu của model nếu có. Lịch sử chat, định nghĩa flow, trạng thái và cấu hình từng lượt chạy lưu dưới thư mục `studio/` của bộ hoặc chương. Video được giữ theo phiên bản.
 
-Web dùng Codex App Server cho ChatGPT và Antigravity CLI cho Gemini đọc hiểu. Tài liệu tích hợp mô tả cách chọn model, xem hạn mức và dùng các công cụ ngoài Studio cho hình hoặc giọng. [Tích hợp và API](tich-hop.md).
+Studio gửi văn bản và báo cáo kiểm định qua Codex App Server. Lượt vẽ gửi thẳng đến API ảnh của 9Router. [Tích hợp và API](tich-hop.md).
 

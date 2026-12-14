@@ -9,6 +9,8 @@ flowchart LR
     Web --> Core
     Core --> Store["Store · SQLite và tệp của từng bộ"]
     Web <-->|"JSON qua stdin và stdout"| Codex["Codex App Server"]
+    Codex <-->|"Văn bản và kiểm định qua Responses"| Router["ChatGPT qua 9Router"]
+    Web <-->|"Tạo và sửa ảnh"| Router
     CLI --> Exec["Codex CLI · exec"]
     Core --> Video["Giọng cục bộ và FFmpeg"]
 ```
@@ -20,12 +22,14 @@ flowchart LR
 | Loại bước, phụ thuộc, tiến độ và lịch sử chạy | [`studio_flow.py`](../src/truyen_ai/studio_flow.py), [`studio_state.py`](../src/truyen_ai/studio_state.py), [`studio.py`](../src/truyen_ai/studio.py), [`studio_jobs.py`](../src/truyen_ai/studio_jobs.py) |
 | Kịch bản, chia cụm, prompt và rà ảnh | [`workflow.py`](../src/truyen_ai/workflow.py), [`contracts.py`](../src/truyen_ai/contracts.py), [`scene_art.py`](../src/truyen_ai/scene_art.py), [`image_review.py`](../src/truyen_ai/image_review.py), [`studio_repairs.py`](../src/truyen_ai/studio_repairs.py) |
 | Codex, lịch sử chat, giọng và bản dựng | [`agents.py`](../src/truyen_ai/agents.py), [`web_auth.py`](../src/truyen_ai/web_auth.py), [`studio_chats.py`](../src/truyen_ai/studio_chats.py), [`voices.py`](../src/truyen_ai/voices.py), [`media.py`](../src/truyen_ai/media.py), [`comic.py`](../src/truyen_ai/comic.py) |
+| ChatGPT và ảnh đính kèm | [`nine_router.py`](../src/truyen_ai/providers/nine_router.py), [`nine_router_image.py`](../src/truyen_ai/providers/nine_router_image.py), [`flow_three.js`](../src/truyen_ai/web_ui/flow_three.js) |
 | Danh mục, mẫu nhân vật và đường dẫn dữ liệu | [`store.py`](../src/truyen_ai/store.py) |
 
-## Hai flow trong mã
+## Ba flow trên giao diện và hai phạm vi trong dữ liệu
 
 - **Flow 1** dùng `Store` và SQLite để chọn bộ, tìm chương còn chờ, nạp ảnh mẫu, thư viện bối cảnh và bản bàn giao. Một số bản bàn giao cũ được lấy thêm khi tên nhân vật xuất hiện trong đoạn hiện tại.
-- **Flow 2** dùng `ChapterRun` và các mô-đun media. CLI chạy `codex exec`, Web Studio dùng Codex App Server. Các bước tạo ảnh dùng chung kế hoạch, ảnh tham chiếu và phiên bản trước khi duyệt.
+- **Flow 2** xử lý kịch bản từng chương với `contentOnly=true`. **Flow 3** tiếp tục trên cùng chương với `phase="production"`. Cả hai dùng phạm vi `"2"` trong tài liệu flow để giữ cấu hình và trạng thái đã lưu.
+- CLI chạy `codex exec`. Web Studio gọi Codex App Server cho văn bản và kiểm định ảnh. Lượt vẽ đi thẳng tới API ảnh của 9Router.
 
 | Vai | Đầu vào | Đầu ra |
 | --- | --- | --- |
@@ -78,7 +82,7 @@ flowchart TD
 - `workflow.review` lưu báo cáo theo `script_hash`. Mỗi lượt kiểm định nhận các cảnh cần chấm và trích cảnh trước, cảnh sau để đối chiếu chỗ nối giữa hai đoạn. Một nhận xét lưu `scene` tính từ 1 trong đoạn, hoặc 0 cho toàn đoạn, cùng `severity`, `message` và `impact`. Mỗi phần còn có `segment_id`, `events`, `open_threads` và `revealed`. Backend chuẩn hóa lỗi thành 10 và giới hạn góp ý ở 0–9. Báo cáo cũ chưa có điểm vẫn đọc được. Chế độ AI kiểm định lại khi còn góp ý chưa chấm.
 - `Studio._repair_script_gate` lấy mục đạt hoặc vượt ngưỡng, phân nhóm theo cảnh, áp dụng bản sửa theo đúng `reviewRevision`, rồi kiểm định lại. Nếu đầu vào đoạn còn khớp, agent dùng cache. Studio dừng khi không có bản sửa khả thi, bản sửa quay lại phiên bản đã kiểm định hoặc cùng nhóm nhận xét và điểm vẫn lặp lại sau hai vòng. Báo cáo còn mục chặn nằm ở cổng duyệt để người dùng xem.
 - `ChapterRun.approve` xác nhận lại báo cáo dưới khóa ghi. Duyệt theo chế độ AI ghi `approval_method=automatic` và `approval_impact_limit`. Chạy toàn flow thường cũng có thể ghi `automatic` khi báo cáo sạch. `approval_method=manual` ghi bản duyệt bằng mắt, có thể dùng dữ kiện đọc hiểu cho bàn giao nếu chưa có báo cáo phù hợp.
-- Studio lưu ngưỡng và timeout theo bộ ở `studio/automation.json`, mặc định 4/10 và 60 phút mỗi lượt AI. Lượt đang chạy dùng snapshot trong `studio/runs/`. Đặt `--timeout <giây>` trước `web` để cấu hình máy chủ khi bộ chưa lưu timeout riêng. Codex cho mỗi lần thử một khoảng timeout riêng. Studio thử lại một lần khi Codex xác nhận lượt hết thời gian đã dừng.
+- Studio lưu ngưỡng và timeout theo bộ ở `studio/automation.json`, mặc định 5/10 và 60 phút mỗi lượt AI. Lượt đang chạy dùng bản ghi trong `studio/runs/`. Đặt `--timeout <giây>` trước `web` để cấu hình thời gian chờ khi bộ chưa lưu giá trị riêng. Lượt văn bản được thử lại một lần khi Codex xác nhận đã dừng. Lượt tạo ảnh hết thời gian chờ không tự gửi lại.
 - Ảnh đã duyệt và còn hiệu lực được dùng lại. Auto tạo hoặc lấy ảnh chờ, kiểm tra nhận diện, bối cảnh và độ rõ theo loại công việc. Nếu còn vấn đề, Studio thử sửa hoặc tăng kích thước khi chỉ thiếu điểm ảnh rồi kiểm tra lại. Các trường hợp còn vướng dừng tại cổng ảnh. Cổng thủ công hoặc voice yêu cầu nhập tệp giữ trạng thái chờ tới khi có đầu vào. Khi hoàn tất render, Studio xác nhận MP4 có hình, audio và phụ đề đọc được cùng tệp SRT trước khi ghi bàn giao.
 
 ## Tổ chức dữ liệu
@@ -140,7 +144,7 @@ Thùng rác video ghi dấu theo số tập và mã bản xuất. Danh sách vid
 - Khoá `timeline` biểu thị mạch thời gian. Một giá trị trang phục, đạo cụ hoặc địa điểm rỗng sẽ lấy trạng thái gần nhất trong mạch tương ứng. Đặt khóa khác cho một hồi tưởng độc lập. Ghi một giá trị cụ thể khi ngoại trang hoặc vị trí đạo cụ đổi.
 - Mỗi kế hoạch ảnh giữ phiên bản mẫu đã duyệt đang được dùng. Ảnh mẫu tạo lại đi qua bước duyệt trước khi thay phiên bản đó. Studio đánh dấu riêng các khung có mã nhân vật trong danh sách tham chiếu, kể cả với kế hoạch ảnh cũ chưa chia cụm. Các ảnh phiên bản trước vẫn còn trên đĩa.
 - Mỗi cụm liên kết ảnh chuẩn đã duyệt. Dấu vết của khung ghi bố trí đầu cảnh, phiên bản mẫu, ảnh chuẩn và prompt. Khi thay đổi một trong các đầu vào đó, khung tương ứng cần tạo lại. Kế hoạch cũ được giữ ở quy trình trước đến khi chạy lại **Chuẩn bị tạo hình**.
-- Kiểm tra ảnh gửi khung hiện tại cùng ảnh chuẩn, mẫu nhân vật và khung trước dùng được cho Codex. Cảnh báo và prompt sửa lưu theo phiên bản đầu vào. Bộ kiểm tra kích thước áp dụng khổ dựng thực tế. Ảnh tăng kích thước bằng Lanczos đi qua bước duyệt như một ảnh mới.
+- Kiểm định ảnh gửi khung hiện tại cùng ảnh chuẩn, mẫu nhân vật, phụ kiện và khung trước phù hợp cho ChatGPT qua 9Router. Cảnh báo và prompt sửa lưu theo phiên bản đầu vào. Bộ kiểm tra kích thước áp dụng khổ dựng thực tế. Ảnh tăng kích thước bằng Lanczos đi qua bước duyệt như một ảnh mới.
 - Một kết quả Codex được tra theo vai, mã đoạn/cảnh, đầu vào, schema và nội dung skill. File JSON được thay thế nguyên tử. Khóa ghi theo mã bộ giữ trạng thái ổn định khi mở nhiều cửa sổ.
 - Sau khi đổi kịch bản, kiểm định và duyệt lại để sinh kế hoạch ảnh tương ứng. Bộ tệp Vbee có mã chương và hash cho từng câu, đối chiếu với kịch bản đã duyệt khi nhập. Giọng cục bộ được tạo lại khi câu, cảm xúc hoặc giọng đã gán thay đổi. Ráp video tạo bản xuất riêng theo tập ảnh và tiếng hiện dùng.
 
@@ -166,7 +170,7 @@ Mỗi cảnh kịch bản có một khung tĩnh. Các khung cùng cụm chia s�
 
 Studio tra chỉ mục FTS5 tạm trên các khung đã duyệt của chương trước trong cùng bộ. Liên kết đã chọn lưu với đường dẫn ảnh bất biến. Job đọc hiểu có thể dùng tối đa hai lượt đồng thời và lưu kết quả theo mã đoạn. Nhánh giọng chạy độc lập với nhánh duyệt hình khi đủ kịch bản. App so hash kịch bản và cấu hình giọng trước khi ghi từng lượt âm thanh. Khi ghép video, Studio chờ cả hai đầu vào. [Hướng dẫn v2](v2.md).
 
-Studio có thể tạo ảnh qua Codex hoặc xuất ZIP để dùng công cụ khác. Giọng cục bộ dùng Piper hoặc VieNeu. Có thể gán giọng cho cả bộ và ghi đè theo vai. Với Vbee, app xuất lời theo mã rồi ánh xạ các tệp âm thanh vào đúng lượt. `media.render` ghép tiếng đã có và SRT theo phút giây thực tế của từng lượt, rồi mã hóa các đoạn video tĩnh bằng FFmpeg. [Ghép hình, tiếng và phụ đề](../src/truyen_ai/media.py).
+Studio tạo và sửa ảnh bằng ChatGPT qua 9Router. Ảnh tham chiếu đi kèm theo vai trò và thứ tự trong prompt. Giọng cục bộ dùng Piper hoặc VieNeu. Có thể gán giọng cho cả bộ và ghi đè theo vai. Với Vbee, ứng dụng xuất lời theo mã rồi ánh xạ âm thanh vào từng lượt. `media.render` ghép tiếng, căn SRT theo thời lượng thực tế và mã hóa video bằng FFmpeg. [Ghép hình, tiếng và phụ đề](../src/truyen_ai/media.py).
 
 ## Phát triển và kiểm thử
 

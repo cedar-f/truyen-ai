@@ -48,7 +48,7 @@ class ChapterState:
         saved_plan = load(run.path / "image-jobs.json")
         self.plan = saved_plan if (
             self.script_ok and saved_plan and saved_plan["script_hash"] == self.script_hash
-            and run.plan_style(saved_plan) == run.story["style"]
+            and run.style_matches(saved_plan) and run.plan_style(saved_plan) == run.story["style"]
         ) else None
         self.images = self.image_jobs()
         self.references_ok = bool(self.plan) and not run.missing_references(self.plan)
@@ -180,7 +180,7 @@ class ChapterState:
         checks = {
             "project": (True, "", ""),
             "chapter": (chapter_done, "", ""),
-            "handoff": (self.published_ok, "Duyệt video để ghi bản bàn giao.", ""),
+            "handoff": (self.script_ok, "Duyệt kịch bản để bàn giao nội dung.", ""),
             "read": (bool(self.reading or self.script), "", ""),
             "write": (bool(self.script), "", ""),
             "review": (self.review_ok, "", ""),
@@ -309,7 +309,7 @@ class ChapterState:
             "voice": (self.script_ok, "Cần duyệt kịch bản trước khi tạo giọng."),
             "render": (self.images_ok and self.audio_ok, "Cần duyệt ảnh và bổ sung tiếng trước khi dựng video."),
             "approve-video": (self.draft_ok or self.published_ok, "Cần dựng video với ảnh và tiếng hiện tại."),
-            "handoff": (self.published_ok, "Cần duyệt bản dựng ở Flow 2 trước khi bàn giao."),
+            "handoff": (self.script_ok, "Cần duyệt kịch bản ở Flow 2 để bàn giao nội dung."),
         }
         valid, message = requirements.get(action, (True, ""))
         return "" if valid else message

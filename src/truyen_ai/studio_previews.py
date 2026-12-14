@@ -1,5 +1,5 @@
 """Saved batch previews. Only complete chapter artifacts can advance the flow."""
-from .store import StoryError, digest, json_text, read_json, write_json
+from .store import StoryError, digest, json_text, read_json, retry_sharing_violation, write_json
 
 PREVIEW_STEPS = ("read", "write", "review", "art")
 
@@ -57,7 +57,7 @@ class BatchPreview:
         self.job.checkpoint(between_sections=self.action == "write")
 
     def complete(self):
-        self.path.unlink(missing_ok=True)
+        retry_sharing_violation(lambda: self.path.unlink(missing_ok=True))
         self.job.result_saved()
 
 

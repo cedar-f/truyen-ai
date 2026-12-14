@@ -23,7 +23,7 @@ if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $runtime 'python'
 $env:UV_CACHE_DIR = Join-Path $runtime 'uv-cache'
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $runtime 'venv'
-$syncArgs = @('sync', '--project', $projectDir, '--python', '3.12', '--managed-python', '--no-progress')
+$syncArgs = @('sync', '--project', $projectDir, '--locked', '--python', '3.12', '--managed-python', '--no-progress')
 if ($VieNeu) { $syncArgs += @('--extra', 'vieneu') }
 if ($Voice) { $syncArgs += @('--extra', 'voice') }
 & $uv @syncArgs

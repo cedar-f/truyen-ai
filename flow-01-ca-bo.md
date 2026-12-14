@@ -1,12 +1,10 @@
 # Flow 1 — Điều phối các bộ truyện
 
-Trong [Studio v3](docs/v3.md), bước chọn chương vẫn gọi Flow 2 với bộ và số chương đã chọn. Gói bàn giao truyện được lưu ngay khi duyệt kịch bản. Ảnh đã duyệt và các bản xuất cập nhật thư viện dùng lại của bộ ở những bước sau.
+Trong [Studio v5](docs/web-studio.md), Flow 1 điều phối các chương. Flow 2 duyệt kịch bản và bàn giao nội dung cho chương sau. Flow 3 dựng hình, âm thanh và bản xuất riêng. Script PowerShell dưới đây giữ cách gọi hai flow của CLI.
 
 Flow 1 gọi [Flow 2 — Dựng một chương](flow-02-tung-chuong.md) cho từng chương của bộ đang chọn. Mã bộ và mã chương đi cùng mỗi lần gọi, bản bàn giao và các tệp được tạo.
 
-Mỗi dự án lưu một cấu hình ảnh dùng chung, khối phong cách tiếng Anh, thuật ngữ Việt–Anh, bảng xưng hô và cách phát âm. Hồ sơ nối mạch chỉ đưa các tài sản và phiên bản có liên quan vào chương đang chạy.
-
-**Thư viện LoRA** hỗ trợ train theo mẫu nhân vật đã duyệt, lưu file cuối trên host Studio và thu hồi máy Vast.ai khi kết thúc. Mỗi bản ghi gắn với model nền và phiên bản mẫu nhân vật hoặc phong cách. Lượt dựng ảnh của Flow 2 tự dùng bản đã bật cho đúng mẫu. [Cách train và quản lý LoRA](docs/v3.md#thư-viện-lora-trên-host-studio).
+Mỗi dự án lưu phong cách, hồ sơ nhân vật và ảnh mẫu đã duyệt. Thay đổi ngoại trang và phụ kiện theo mốc truyện. Studio chỉ gắn các ảnh liên quan tới vai và khung đang vẽ khi gửi yêu cầu tới ChatGPT qua 9Router.
 
 ```mermaid
 flowchart TD
@@ -23,7 +21,7 @@ flowchart TD
 
 ## Chạy Flow 1
 
-Trong Web Studio, chọn bộ rồi mở **Flow 1 · Cả bộ**. **Hồ sơ bộ truyện** hiển thị mẫu và bối cảnh đã duyệt. Node **Dựng và duyệt chương** gọi Flow 2 cho chương đang chọn. **Chương kế tiếp** tìm chương đầu tiên còn việc theo số chương. **Run all with AI** ở Flow 1 chuyển chế độ tự kiểm định và tự duyệt xuống Flow 2 rồi ghi bàn giao cho chương đang chọn. [Các cách chạy trong Web Studio](docs/web-studio.md#chạy-và-duyệt).
+Trong Web Studio, mở **Flow 1 · Cả bộ**. **Hồ sơ bộ truyện** hiển thị mẫu và bối cảnh đã duyệt. **Chạy cụm kịch bản** nhận một khoảng chương. Sau khi từng chương được duyệt và bàn giao, có thể chuyển sang Flow 3 của chương đó. [Các cách chạy trong Web Studio](docs/web-studio.md#chạy-và-duyệt).
 
 Mở PowerShell tại thư mục repo để tiếp tục qua CLI. Với bộ đã có trong app, chạy một lượt bằng [flow-01-ca-bo.ps1](scripts/flow-01-ca-bo.ps1).
 
@@ -41,7 +39,7 @@ Flow 1 PowerShell dùng `next` dựa trên trạng thái xuất của chương v
 
 ## Hồ sơ chuẩn của mỗi bộ
 
-Với Studio v2, hồ sơ của bộ còn lưu nguồn nghiên cứu tạo hình, ảnh so tỷ lệ, ảnh mẫu đạo cụ và phiên bản mặt bằng. Ở hồi tưởng, nguồn đã chọn trỏ đến đúng chương, khung và tệp ảnh. [Cách khai thác hồ sơ trong Studio v2](docs/v2.md#flow-1--hồ-sơ-dùng-lại).
+Hồ sơ của bộ lưu nguồn tạo hình, ảnh so tỷ lệ, mẫu phụ kiện và phiên bản mặt bằng. Ở hồi tưởng, nguồn đã chọn trỏ đến đúng chương, khung và tệp ảnh. [Dựng và duyệt hình](docs/web-studio.md#dựng-và-duyệt-hình).
 
 - **Văn bản và mạch truyện.** Lưu bản văn đã chọn, mã chương và đoạn nguồn, tên riêng, bí danh, các sự kiện theo thời điểm xảy ra, chương tiết lộ và tuyến còn dang dở.
 - **Tạo hình và ngoại trang.** Lưu bộ ảnh nhận diện có phiên bản cho từng nhân vật, mẫu trang phục theo giai đoạn, đạo cụ và phong cách tranh.

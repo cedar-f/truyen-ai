@@ -34,21 +34,24 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def retry_sharing_violation(operation):
+    for attempt in range(5):
+        try:
+            return operation()
+        except PermissionError as exc:
+            # On Windows a concurrent reader can briefly block replacement or deletion.
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(.02 * 2**attempt)
+
+
 def write_bytes(path: Path, contents: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
         temp = Path(stream.name)
         stream.write(contents)
     try:
-        for attempt in range(5):
-            try:
-                temp.replace(path)
-                break
-            except PermissionError as exc:
-                # On Windows a concurrent reader can briefly block atomic replacement.
-                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
-                    raise
-                time.sleep(.02 * 2**attempt)
+        retry_sharing_violation(lambda: temp.replace(path))
     finally:
         temp.unlink(missing_ok=True)
 
@@ -322,34 +325,111 @@ class Store:
                 )
         return {"character_id": key, "name": name, "version": version, "file": file, "origin": origin}
 
-    def continuity(self, story_id: str, number: int, excerpt: str = "") -> dict:
+    def handoff_record(self, story_id: str, number: int, approval: dict, handoff: dict) -> dict:
+        script_hash = approval.get("script_hash", "")
+        revision = digest(json_text({
+            "story": story_id, "chapter": number, "script_hash": script_hash, "handoff": handoff,
+        }))
+        return {
+            "story": story_id, "chapter": number, "script_hash": script_hash, "revision": revision,
+            "approved_at": approval.get("approved_at"),
+            "approval_method": approval.get("approval_method", "reviewed"), "handoff": handoff,
+        }
+
+    def archive_handoff(self, record: dict) -> None:
+        folder = self.chapter_dir(record["story"], record["chapter"])
+        path = folder / "versions" / "handoffs" / (record["revision"] + ".json")
+        if not path.is_file():
+            write_json(path, record)
+
+    def narrative_handoff(self, story_id: str, number: int, *, current=True) -> dict | None:
+        folder = self.chapter_dir(story_id, number)
+        approved_path = folder / "approved.json"
+        try:
+            approval = read_json(approved_path)
+            script_hash = approval["script_hash"]
+            if current and script_hash != digest(json_text(read_json(folder / "script.json"))):
+                return None
+            handoff = approval.get("narrative_handoff")
+            if handoff is None:
+                saved = read_json(folder / "narrative-handoff.json")
+                if saved["script_hash"] != script_hash:
+                    return None
+                handoff = saved["handoff"]
+            if "approved_at" not in approval:
+                approval["approved_at"] = approved_path.stat().st_mtime
+        except FileNotFoundError:
+            return None
+        return self.handoff_record(story_id, number, approval, handoff)
+
+    def handoff_version(self, story_id: str, number: int, revision: str) -> dict:
+        if len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision):
+            raise StoryError("Chọn phiên bản bàn giao hợp lệ.")
+        folder = self.chapter_dir(story_id, number)
+        path = folder / "versions" / "handoffs" / (revision + ".json")
+        if path.is_file():
+            return read_json(path)
+        current = self._content_record(story_id, number)
+        if current and current["revision"] == revision:
+            return current
+        raise StoryError("Chưa tìm thấy bản bàn giao này.")
+
+    def awaiting_handoff(self, story_id: str, number: int) -> int | None:
+        previous = number - 1
+        if previous > 0 and any(chapter["number"] == previous for chapter in self.chapters(story_id)):
+            if self._content_record(story_id, previous) is None:
+                return previous
+        return None
+
+    def _content_record(self, story_id: str, number: int) -> dict | None:
+        record = self.narrative_handoff(story_id, number)
+        if record:
+            return record
+        published_path = self.chapter_dir(story_id, number) / "published.json"
+        try:
+            published = read_json(published_path)
+            if published.get("handoff"):
+                return self.handoff_record(story_id, number, {
+                    "script_hash": published.get("script_hash", ""),
+                    "approved_at": published_path.stat().st_mtime,
+                    "approval_method": "published",
+                }, published["handoff"])
+        except FileNotFoundError:
+            pass
+        return None
+
+    def continuity(self, story_id: str, number: int, excerpt: str = "", *, content_only=False) -> dict:
         reports = []
         for chapter in reversed(self.chapters(story_id)):
-            if chapter["number"] >= number:
+            previous = chapter["number"]
+            if previous >= number:
                 continue
-            folder = self.chapter_dir(story_id, chapter["number"])
+            if content_only:
+                record = self._content_record(story_id, previous)
+                if record:
+                    reports.append((previous, record["handoff"], record))
+                continue
+            folder = self.chapter_dir(story_id, previous)
             path = folder / "published.json"
             approved_path = folder / "approved.json"
-            narrative_path = folder / "narrative-handoff.json"
-            script_path = folder / "script.json"
             published = read_json(path) if path.is_file() else {}
             handoff = published.get("handoff")
-            if narrative_path.is_file() and approved_path.is_file() and script_path.is_file():
-                narrative = read_json(narrative_path)
+            narrative = self.narrative_handoff(story_id, previous)
+            if narrative:
                 published_script = published.get("script_hash")
                 if handoff and not published_script and path.stat().st_mtime >= approved_path.stat().st_mtime:
                     published_script = narrative["script_hash"]
-                if (narrative["script_hash"] != published_script and
-                        narrative["script_hash"] == digest(json_text(read_json(script_path)))):
+                if narrative["script_hash"] != published_script:
                     handoff = narrative["handoff"]
             if handoff:
-                reports.append((chapter["number"], handoff))
+                reports.append((previous, handoff, None))
+
         snapshots = reports[0][1]["states"] if reports else []
         keywords = excerpt.casefold()
         matching = [state for state in snapshots if state["name"].casefold() in keywords]
         # Start with the previous chapter, then include relevant older handoffs.
-        context_reports = []
-        for chapter, handoff in reports:
+        context_reports, sources = [], []
+        for chapter, handoff, record in reports:
             if context_reports and not any(name.casefold() in keywords for name in handoff["characters"]):
                 continue
             context_reports.append({
@@ -358,6 +438,20 @@ class Store:
                 "open_threads": handoff["open_threads"][-5:],
                 "revealed": handoff["revealed"][-5:],
             })
+            if record:
+                sources.append(record)
             if len(context_reports) == 3:
                 break
-        return {"reports": context_reports, "relevant_states": matching, "all_states": snapshots}
+        result = {"reports": context_reports, "relevant_states": matching, "all_states": snapshots}
+        if content_only:
+            result["sources"] = sources
+        return result
+
+    def handoff_sources(self, story_id: str, sources: list[dict]) -> list[dict]:
+        current = {number: self._content_record(story_id, number)
+                   for number in {item["chapter"] for item in sources}}
+        return [
+            {**item, "current_revision": (current[item["chapter"]] or {}).get("revision", ""),
+             "stale": item["revision"] != (current[item["chapter"]] or {}).get("revision")}
+            for item in sources
+        ]

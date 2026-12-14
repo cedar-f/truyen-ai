@@ -1,6 +1,6 @@
 # Hướng dẫn chạy và duyệt chương
 
-Dùng [hướng dẫn v3](v3.md) để cấu hình Gemini, Vast.ai và chạy song song với Studio v2. Các lệnh quản lý chương, nhập ảnh, giọng và dựng video dưới đây cũng dùng được trên v3.
+Các lệnh dưới đây quản lý chương, xuất prompt, nhập ảnh, xử lý giọng và dựng video. Để Studio tự gửi ảnh tham chiếu khi vẽ hoặc sửa, mở [Flow 3 với ChatGPT qua 9Router](web-studio.md#dựng-và-duyệt-hình).
 
 ## Cài trên Windows
 
@@ -48,7 +48,7 @@ Khi chạy vào bản sao để thử, dùng cùng `--data` trước mỗi lện
 
 1. Dùng `jobs` hoặc tab hình ảnh để xem các việc của chương. Chạy `prepare <mã-bộ> <chương> --local-prompts` để chia cụm và soạn prompt từ kịch bản trên máy.
 2. Duyệt mẫu nhân vật mới có mã `ref-…` và ảnh chuẩn bối cảnh mới có mã `nen-…`. Khi dùng biến thể từ bối cảnh gốc trong cùng chương, duyệt ảnh gốc trước để đưa vào bộ tham chiếu của biến thể.
-3. Khi khung sẵn sàng, xuất bộ tệp chứa prompt và ảnh tham chiếu. Gửi đúng bộ ảnh vào công cụ tạo ảnh đã chọn. Trong Web Studio, dùng **Tạo trong Studio** để tạo và kiểm tra ảnh từ Codex ngay tại bước đang mở. [Hướng dẫn Web Studio](web-studio.md#dựng-và-duyệt-hình).
+3. Khi khung sẵn sàng, xuất bộ tệp chứa prompt và ảnh tham chiếu để đối chiếu. Trong Web Studio, mở **Flow 3 → Storyboard** và chọn **Mở prompt và tạo ảnh** để gửi yêu cầu qua 9Router. [Hướng dẫn Web Studio](web-studio.md#dựng-và-duyệt-hình).
 4. Nhập ảnh vào đúng mã, so với ảnh chuẩn và mẫu nhân vật rồi duyệt. Các tệp đã nhập khác nội dung được lưu theo phiên bản.
 
 ```powershell

@@ -5,33 +5,25 @@ import io
 import tempfile
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from pathlib import Path
 
-from . import design_library, image_review, image_routing, lora_training, scene_art, script_quality, style_trials, visual_prompts
-from .agents import retry_timeout
+from . import design_library, image_review, scene_art, script_quality
+from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
-from .image_masks import mask_box
-from .lora_automation import AUTO_MINUTES, supported as supports_auto_lora
-from .lora_library import LoraLibrary, STYLE_MODES
+from .image_masks import mask_box, repair_crop, stitch_crop
 from .media import (VIDEO_SIZES, VideoReviewError, export_vbee, import_audio, preview, render, synthesize,
                     verify_video, video_review_key, video_review_result)
 from .model_suggestions import MODEL_SUGGESTIONS
-from .prompt_library import prompt as render_prompt
+from .script_history import history as script_history, preserve_previous_review, record_edit, record_review
 from .providers.gemini import Antigravity
-from .providers.gpu_profiles import PROFILES, QWEN, QWEN_2512, QWEN_DUAL, QWEN_EN_PROFILES, QWEN_FP8
-from .providers.lora_collect import collect as collect_lora, training_output
-from .providers.lora_train import limits_for as lora_limits, train as train_lora
-from .providers.vast import VastDeadline, VastLimits, VastUnavailable, utc_now
-from .providers.worker import GPUWorker, SharedRental
-from .store import StoryError, digest, json_text, write_bytes, write_json
+from .providers.nine_router import NineRouterLogin, RouterConfig
+from .store import StoryError, character_key, digest, json_text, write_bytes, write_json
 from .studio_chats import ChapterChats
+from .studio_clusters import StudioClusters
 from .studio_flow import (
-    ACTIONS, AI_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_ACTIONS, IMAGE_CREATES, IMAGE_GATES, VAST_FIELDS,
-    image_step, load_flow, save_flow, settings, step_inputs, text, writer_key,
+    ACTIONS, AI_ACTIONS, CONTENT_ACTIONS, FLOW_ACTIONS, GATES, IMAGE_ACTIONS, IMAGE_CREATES, IMAGE_GATES,
+    cluster_phase_nodes, content_nodes, load_flow, save_flow, settings, step_inputs, text, writer_key,
 )
-from .studio_image_run import VastImageRun
 from .studio_jobs import StudioAgent, StudioJobs
 from .studio_previews import PREVIEW_STEPS, BatchPreview, batch_previews, edit_writing_preview
 from .studio_repairs import REPAIR_PROMPT, REPAIR_SCHEMA, repair_comparisons, repair_targets, revised_script, suggest_repairs
@@ -66,130 +58,67 @@ class Studio:
         self.timeout = AI_TIMEOUT_MINUTES * 60 if config.timeout is None else config.timeout
         self.usage = UsageLedger(store)
         self.jobs = StudioJobs(self.usage)
-        self.provider = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
+        self.clusters = StudioClusters(self)
+        self.codex = provider or ChatGPTLogin(config.codex, store.project / ".runtime" / "studio-codex")
+        self.router_target = "TruyenAIStudio.9Router." + digest(str(store.data).casefold())[:16]
+        self.router_config = RouterConfig() if provider else RouterConfig.load(self.router_target)
+        self.provider = self._codex_provider(self.router_config)
         self.gemini = Antigravity(store.project / ".runtime" / "studio-gemini")
-        self.gpu_worker = GPUWorker(store)
-        self.gpu_journal = self.gpu_worker.journal
+
+    def _codex_provider(self, config: RouterConfig):
+        if config.enabled:
+            return NineRouterLogin(self.codex.executable, self.store.project / ".runtime" / "studio-codex", config)
+        return self.codex
+
+    def set_router(self, body: dict) -> dict:
+        with self.jobs.lock:
+            config = self.router_config.update(body)
+            if config == self.router_config:
+                return config.public()
+            if self.jobs.active and (self.router_config.enabled or config.enabled):
+                raise StoryError("Chờ công việc Studio hoàn tất trước khi đổi kết nối Codex.")
+            provider = self._codex_provider(config)
+            config.save(self.router_target)
+            previous = self.provider
+            self.provider = provider
+            self.router_config = config
+            if previous is not self.codex:
+                previous.close()
+            return config.public()
+
+    def check_router(self) -> dict:
+        with self.jobs.lock:
+            config = self.router_config
+            provider = self.provider
+        if not config.key:
+            raise StoryError("Lưu API URL và API key của 9Router trước khi kiểm tra.")
+        if not config.enabled:
+            provider = NineRouterLogin(self.codex.executable, self.store.project / ".runtime" / "studio-codex", config)
+        return {"count": len(provider.model_list(refresh=True))}
 
     def _story(self, story: str) -> Path:
         self.store.story(story)
         return self.store.story_dir(story)
 
-    def start_lora_collection(self, story, chapter, body):
-        instance, wait = body.get("instance"), body.get("minutes", 45)
-        if type(instance) is not int or not 0 < instance < 10**12:
-            raise StoryError("Nhập ID của máy train Vast.ai.")
-        if type(wait) is not int or not 1 <= wait <= 120:
-            raise StoryError("Thời gian nhận LoRA cần từ 1 đến 120 phút.")
-        path = training_output(body.get("path"))
-        library = LoraLibrary(self.store, story)
-        binding = library.binding(body, Path(path).stem)
-
-        def perform(job):
-            row = collect_lora(library, binding, instance, path, wait, job)
-            job.update(value={"loraId": row["id"]}, message="Đã lưu LoRA trên host Studio. Mở thư viện để duyệt.")
-
-        return self.jobs.start(story, chapter, "lora", perform, scope="1")
-
-    def lora_view(self, story, chapter=0):
-        library = LoraLibrary(self.store, story)
-        view = library.view()
-        refs = {row["character_id"]: row for row in view["characters"] if self.store.asset(row["file"]).is_file()}
-        examples = lora_training.approved_examples(self.store, story, refs)
-        try:
-            limits = lora_limits(self.get_image_settings(story), 90)
-            ready, reason, rate = True, "", limits.rate
-        except StoryError as exc:
-            ready, reason, rate = False, str(exc), None
-        view["training"] = {
-            "ready": ready, "reason": reason, "rate": rate, "minimum": lora_training.MIN_IMAGES,
-            "maximum": lora_training.MAX_IMAGES, "maxUpload": lora_training.MAX_UPLOAD_BYTES,
-            "maxImageBytes": lora_training.MAX_IMAGE_BYTES,
-            "characters": [{**row, "examples": len(examples[key])} for key, row in refs.items()],
-        }
-        shots = []
-        if chapter:
-            try:
-                shots = style_trials.approved_images(self.chapter(story, chapter))
-            except (StoryError, FileNotFoundError):
-                pass
-        return {**view, "job": self.jobs.latest(story, "lora"), "styleModes": STYLE_MODES,
-                "styleShots": shots, "sharedStyles": library.shared_styles()}
-
-    def start_lora_training(self, story, body, uploads):
-        character = text(body.get("character", ""), 140, "Mã nhân vật")
-        steps, auto_enable = body.get("steps"), body.get("autoEnable", False)
-        if type(steps) is not int or not 50 <= steps <= 1500 or type(auto_enable) is not bool:
-            raise StoryError("Nhập số bước train từ 50 đến 1.500.")
-        library = LoraLibrary(self.store, story)
-        with self.jobs.while_idle(story, include_images=True):
-            limits = lora_limits(self.get_image_settings(story), body.get("minutes"))
-            with self.store.lock(story, timeout=3):
-                reference = self.store.references(story).get(character)
-                if not reference:
-                    raise StoryError("Duyệt mẫu nhân vật trước khi train LoRA.")
-                binding = library.training_binding(reference)
-
-            def perform(job):
-                job.log("Đang gom các khung đã duyệt và kiểm tra ảnh train trên host Studio.")
-                examples = lora_training.approved_examples(self.store, story, {character: reference})[character]
-                with tempfile.TemporaryDirectory(prefix="studio-lora-train-") as folder:
-                    folder = Path(folder)
-                    archive, recipe = lora_training.prepare(folder, self.store, reference, examples, uploads,
-                                                            binding, steps, job.checkpoint)
-                    job.checkpoint()
-                    if not library._current(binding, self.store.references(story), ""):
-                        raise StoryError("Mẫu nhân vật vừa thay đổi. Mở lại Thư viện LoRA để train theo mẫu mới.")
-                    row = train_lora(self.gpu_worker, library, recipe, folder, archive, limits, job)
-                job.checkpoint()
-                message = "Đã lưu LoRA trên host Studio. Duyệt và bật trong thư viện để dùng khi dựng ảnh."
-                if auto_enable:
-                    try:
-                        with self.jobs.while_idle(story, include_images=True):
-                            library.approve(row["id"], True)
-                    except StoryError as exc:
-                        message = f"Đã lưu LoRA trên host Studio và cần xem lại trước khi bật. {exc}"
-                    else:
-                        message = "Đã lưu và bật LoRA cho lượt dựng ảnh tiếp theo."
-                elif row["approved"]:
-                    message = "Đã dùng lại bản LoRA đang bật trong thư viện."
-                job.update(value={"loraId": row["id"]}, message=message)
-
-            return self.jobs.start(story, 0, "lora", perform, scope="1", surface="train-lora")
+    def create_project(self, story: str, title: str, style: str) -> str:
+        story = self.store.add_story(story, title, style)
+        folder = self.store.story_dir(story)
+        flow = load_flow(folder, "2")
+        for node in flow["nodes"]:
+            if node["action"] == "read":
+                node["settings"]["provider"] = "gemini"
+            elif node["action"] == "voice":
+                node["after"] = ["gemini"]
+        save_flow(folder, "2", flow)
+        return story
 
     def get_defaults(self, story: str) -> dict:
         return load(self.store.story_dir(story) / "studio" / "settings.json", {})
 
-    def get_image_settings(self, story: str, flow=None) -> dict:
-        folder = self._story(story)
-        saved = load(folder / "studio" / "image-settings.json")
-        if saved is not None:
-            return {"settings": saved, "needsReview": False}
-        if flow is None:
-            flow = load_flow(folder, "2")
-        legacy = {}
-        for node in flow["nodes"]:
-            if node["action"] not in IMAGE_KIND_BY_GATE or node["settings"].get("imageProvider") != "vast":
-                continue
-            config = {key: node["settings"][key] for key in VAST_FIELDS if key in node["settings"]}
-            if config:
-                legacy[VastLimits.from_settings(config)] = config
-        # Seed the form with the old limits. Conflicting preferences require one shared selection before renting.
-        preferred = min(legacy, key=lambda limits: (limits.rate, limits.minutes), default=None)
-        return {"settings": legacy.get(preferred, {}), "needsReview": len(legacy) > 1}
-
-    def set_image_settings(self, story: str, value: dict) -> dict:
-        choices = {key: val for key, val in settings(value).items() if key in VAST_FIELDS or key == "imageProvider"}
-        if choices.get("imageProvider") == "vast" and not choices.get("vastModel"):
-            choices["vastModel"] = QWEN_FP8.id
-        with self.jobs.while_idle(story, include_images=True):
-            self._upgrade_step_records(story, self._flows(story), self.get_defaults(story))
-            write_json(self._story(story) / "studio" / "image-settings.json", choices)
-        return {"settings": choices, "needsReview": False}
-
     def automation(self, story: str) -> dict:
-        return {"timeoutMinutes": AI_TIMEOUT_MINUTES, "impactLimit": SCRIPT_IMPACT_LIMIT,
-                **load(self.store.story_dir(story) / "studio" / "automation.json", {})}
+        saved = load(self.store.story_dir(story) / "studio" / "automation.json", {})
+        return {"timeoutMinutes": saved.get("timeoutMinutes", AI_TIMEOUT_MINUTES),
+                "impactLimit": saved.get("impactLimit", 5)}
 
     def _ai_timeout(self, run, job) -> int:
         if "timeoutMinutes" in job.data.get("automation", {}):
@@ -236,20 +165,41 @@ class Studio:
             projects.append({**story, "chapters": chapters})
         return {
             "projects": projects,
-            "loraLibrary": True,
-            "loraAutomation": True,
             "actions": {key: {"title": row[0], "description": row[1], "kind": row[2]}
                         for key, row in ACTIONS.items()},
             "flowActions": FLOW_ACTIONS,
             "modelSuggestions": MODEL_SUGGESTIONS,
-            "vastModels": [{"id": profile.id, "label": profile.label, "batchMax": profile.max_batch}
-                           for profile in PROFILES.values()],
-            "vastDefaults": {"vastMinRate": VastLimits.min_rate, "vastRate": VastLimits.rate,
-                             "vastMinutes": VastLimits.minutes, "vastBatch": VastLimits.batch},
             "voices": [{"id": key, "name": voice_label(key)} for key in available_voices(self.store.project)],
             "auditionText": AUDITION_TEXT, "lineKinds": LINE_KINDS, "narrativeModes": NARRATIVE_MODES,
             "emotions": {key: label for key, (label, _) in EMOTIONS.items()},
         }
+
+    def _render_handoff(self, story, chapter, narrative):
+        folder = self.store.chapter_dir(story, chapter)
+        published = load(folder / "published.json", {})
+        video, subtitles = published.get("video"), published.get("subtitles")
+        if not video or not self.store.asset(video).is_file():
+            return None
+        current = bool(narrative and published.get("script_hash") == narrative["script_hash"])
+        return {
+            "script_hash": published.get("script_hash", ""),
+            "current": current,
+            "video": media_url(video),
+            "subtitles": media_url(subtitles) if subtitles and self.store.asset(subtitles).is_file() else "",
+        }
+
+    def handoffs(self, story: str) -> list[dict]:
+        self.store.story(story)
+        rows = []
+        for chapter in self.store.chapters(story):
+            number = chapter["number"]
+            narrative = self.store.narrative_handoff(story, number)
+            rows.append({
+                "chapter": number, "title": chapter["title"],
+                "content": {key: narrative[key] for key in ("revision", "approved_at")} if narrative else None,
+                "render": self._render_handoff(story, number, narrative),
+            })
+        return rows
 
     def view(self, story: str, chapter: int, chat_id: str = "") -> dict:
         run = self.chapter(story, chapter)
@@ -257,11 +207,26 @@ class Studio:
         flows = self._flows(story)
         defaults = self.get_defaults(story)
         rows = snapshot.nodes("2", flows["2"], defaults)
-        image_settings = self.get_image_settings(story, flows["2"])
-        rows = [image_step(row, image_settings["settings"]) if row["action"] in IMAGE_ACTIONS else row for row in rows]
-        overall = snapshot.nodes("1", flows["1"], defaults, chapter_done=all(
-            row["status"] == "done" for row in rows
-        ))
+        overall = snapshot.nodes("1", flows["1"], defaults, chapter_done=snapshot.script_ok)
+        try:
+            content_ids = content_nodes(flows["2"], require_standard=False)
+        except StoryError:
+            content_ids = {row["id"] for row in rows if row["action"] in CONTENT_ACTIONS}
+        narrative = self.store.narrative_handoff(story, chapter) if snapshot.script_ok else None
+        source_records = run.script_handoff_sources(snapshot.script_hash) if snapshot.script else (
+            (snapshot.reading or {}).get("handoff_sources", [])
+        )
+        if snapshot.review_ok:
+            source_records = [*source_records, *snapshot.review.get("handoff_sources", [])]
+        used_handoffs = {item["revision"]: item for item in source_records}
+        aliases = design_library.character_aliases(design_library.profiles(run)) if narrative else {}
+        storyboard = [{
+            **{field: scene.get(field, "") for field in (
+                "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
+            )},
+            "cast": [{**person, "id": aliases.get(key, key)}
+                     for person in scene["cast"] if (key := character_key(person["name"]))],
+        } for scene in run.scenes(snapshot.approval)] if narrative else []
         source = run.source()
         revision = digest(source)
         flow_job = self.jobs.latest(story, "flow", chapter) or load(snapshot.folder / "flow-status.json")
@@ -278,26 +243,20 @@ class Studio:
                 repair_job = self.jobs.latest(story, "repair", chapter)
                 if repair_job and repair_job.get("reviewRevision") != snapshot.review_revision:
                     repair_job = None
-        references = [{**ref, "image": media_url(ref["file"])} for ref in self.store.references(story).values()]
+        references = [{**ref, "image": media_url(ref["file"])} for ref in run.approved_references().values()]
+        style_reference = load_style(run)
         backgrounds = [{**entry, "image": media_url(entry["file"])} for entry in scene_art.background_library(run).values()
                        if self.store.asset(entry["file"]).is_file()]
         target = self._video_size(flows["2"])
         limit = self.automation(story)["impactLimit"]
-        language = visual_prompts.language_profile(self.store.story_dir(story))
-        guidance = {kind: next((row["prompt"] for row in rows if row["action"] == action), "")
-                    for kind, action in IMAGE_CREATES.items()}
+        guidance = {kind: next((node["prompt"] for node in rows if node["action"] == create), "")
+                    for kind, create in IMAGE_CREATES.items()}
         for image in snapshot.images:
+            if instruction := guidance[image["kind"]]:
+                image["detailedPrompt"] += "\n\n" + instruction
             if quality := image_review.summary(run, snapshot.plan, image, target,
                                                impact_limit=limit):
                 image["quality"] = quality
-            execution = image.pop("prompt_exec", {})
-            if image_settings["settings"].get("vastModel") in QWEN_EN_PROFILES:
-                image["execEn"] = execution.get("exec_en")
-                image["execSync"] = "override" if execution.get("mode") == "override" else (
-                    "pending" if visual_prompts.pending_prompt(
-                        run, snapshot.plan, {**image, "prompt_exec": execution}, guidance[image["kind"]], language)
-                    else "synced"
-                )
         with self.jobs.lock:
             conversations = ChapterChats(snapshot.folder)
             chats = conversations.summaries()
@@ -307,10 +266,15 @@ class Studio:
             chat_job = self.jobs.latest(story, "chat", chapter, chat_id=selected_id) if selected else None
         return {
             "story": run.story, "chapter": run.chapter, "flows": flows,
-            "steps": {"1": overall, "2": rows}, "defaults": defaults, "automation": self.automation(story),
-            "imageSettings": image_settings,
+            "steps": {"1": overall, "2": rows}, "contentSteps": [row["id"] for row in rows if row["id"] in content_ids],
+            "defaults": defaults, "automation": self.automation(story),
+            "imageSettings": {"imageProvider": "9router"},
+            "styleCharacter": (style_reference or {}).get("identity", ""),
+            "styleReference": media_url(style_reference["file"]) if style_reference else "",
             "source": source, "sourceRevision": revision,
             "script": snapshot.script, "scriptRevision": snapshot.script_hash, "review": snapshot.review,
+            "scriptHistory": script_history(run.path, snapshot.review),
+            "scriptReviewMaxRounds": script_quality.MAX_ROUNDS,
             "batchPreviews": batch_previews(run, revision, snapshot.script_hash),
             "reviewRevision": snapshot.review_revision, "scriptRepairs": repairs, "repairJob": repair_job,
             "appliedRepairs": self._applied_repairs(run, snapshot),
@@ -320,10 +284,12 @@ class Studio:
             "canApproveManually": bool(snapshot.script and not snapshot.script_ok and
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
+            "storyboard": storyboard,
             "backgrounds": backgrounds, "videoSize": target,
             "designProfiles": design_library.profiles(run),
             "designDrafts": design_library.source_drafts(run),
             "designFields": design_library.DESIGN_FIELDS,
+            "designBoardTypes": design_library.BOARDS,
             "designCast": [{"id": item["id"], "name": item["name"]} for item in design_library.chapter_cast(run).values()]
             if snapshot.script_ok else [],
             "researchJob": self.jobs.latest(story, "research", chapter),
@@ -331,9 +297,11 @@ class Studio:
                                   for ref in (snapshot.plan or {}).get("references", {}).values()
                                   if ref["file"] and self.store.asset(ref["file"]).is_file()],
             "lines": snapshot.lines, "voices": snapshot.voices, "videos": snapshot.versions(),
-            "handoff": (snapshot.published or {}).get("handoff") or (
-                snapshot.approval.get("narrative_handoff") if snapshot.script_ok else None
-            ),
+            "handoff": narrative["handoff"] if narrative else (snapshot.published or {}).get("handoff"),
+            "narrativeHandoff": narrative,
+            "renderHandoff": self._render_handoff(story, chapter, narrative),
+            "handoffSources": self.store.handoff_sources(story, list(used_handoffs.values())),
+            "awaitingHandoff": self.store.awaiting_handoff(story, chapter),
             "candidateRevision": snapshot.candidate_revision, "references": references,
             "flowJob": flow_job, "imageJob": image_job, "voiceJob": self.jobs.latest(story, "voice", chapter),
             "chats": chats, "chatId": selected_id, "chatJob": chat_job, "chat": messages,
@@ -405,19 +373,19 @@ class Studio:
             return save_flow(folder, scope, value)
 
     def update_source(self, run: ChapterRun, contents: str, revision: str) -> bool:
-        with self.jobs.while_idle(run.story_id):
+        with self.jobs.while_idle(run.story_id, chapter=run.number):
             return run.update_source(contents, revision)
 
     def update_script(self, run: ChapterRun, value: dict, revision: str | None) -> bool:
-        with self.jobs.while_idle(run.story_id), self.store.lock(run.story_id):
+        with self.jobs.while_idle(run.story_id, chapter=run.number), self.store.lock(run.story_id):
             return self._save_script(run, value, revision)
 
     def update_script_preview(self, run, value, revision):
-        with self.jobs.while_idle(run.story_id), self.store.lock(run.story_id):
+        with self.jobs.while_idle(run.story_id, chapter=run.number), self.store.lock(run.story_id):
             script = load(run.path / "script.json")
             return edit_writing_preview(run, value, revision, digest(json_text(script)) if script else "")
 
-    def _save_script(self, run, value, revision, *, repair_ids=(), repair_before=""):
+    def _save_script(self, run, value, revision, *, repair_ids=(), repair_before="", record_history=True):
         script_path = run.path / "script.json"
         previous = load(script_path)
         writer = next((step for step in self._flows(run.story_id)["2"]["nodes"] if step["action"] == "write"), None)
@@ -439,6 +407,8 @@ class Studio:
             else:
                 script_path.unlink()
             raise
+        if previous and record_history:
+            record_edit(run.path, previous, value, checksum, repaired=bool(repair_ids))
         return True
 
     @staticmethod
@@ -643,10 +613,19 @@ class Studio:
             raise StoryError("Các chương đã nhập đều hoàn tất Flow 1.")
         return self.chapter(story, number)
 
-    def start_flow(self, story: str, number: int, body: dict) -> dict:
+    def start_flow(self, story: str, number: int, body: dict, *, cluster_job=None, phase="", expected_source="") -> dict:
         scope = body.get("scope", "2")
         if scope not in FLOW_ACTIONS:
             raise StoryError("Chọn Flow 1 hoặc Flow 2.")
+        content_only = body.get("contentOnly", False)
+        if type(content_only) is not bool or content_only and scope != "2":
+            raise StoryError("Chọn Flow 2 để chỉ chạy nội dung.")
+        if content_only:
+            phase = "content"
+        if body.get("phase"):
+            if body["phase"] != "production" or scope != "2" or content_only or cluster_job:
+                raise StoryError("Chọn riêng Flow 3 để chạy phần sản xuất.")
+            phase = "production"
         target = text(body.get("step", ""), 60, "Mã bước")
         instruction = text(body.get("instruction", ""), 10000, "Yêu cầu")
         requested = {key: val for key, val in settings(body.get("settings", {})).items()
@@ -664,23 +643,30 @@ class Studio:
         def perform(job):
             write_json(run.path / "studio" / "runs" / f"{job.id}.json", {
                 "started": time.time(), "flows": flows, "defaults": defaults,
-                "imageSettings": image_settings["settings"],
                 "scope": scope, "step": target, "instruction": instruction, "settings": requested,
                 "surface": "chat" if from_chat else "", "chatId": chat_id,
                 "autoRepair": auto_repair, "repairMode": repair_mode, "reviewRevision": review_revision,
-                "autoAll": auto_all, "automation": automation,
+                "autoAll": auto_all, "automation": automation, "phase": phase,
             })
             job.update(autoAll=auto_all, automation=automation)
             if already_applied:
                 job.update(scriptRepairApplied=already_applied)
-            with SharedRental(self.gpu_worker, job, image_settings) as gpu:
-                self._execute(run, job, scope, target, instruction, requested,
-                              auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
-                              auto_all=auto_all, gpu=gpu)
+            if phase == "images" and cluster_job and (count := run.inherit_ready_visuals()):
+                job.log(f"Dùng lại {count} mẫu nhân vật hoặc bối cảnh đã duyệt trong bộ truyện.")
+                job.result_saved()
+            self._execute(run, job, scope, target, instruction, requested,
+                          auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
+                          auto_all=auto_all, phase=phase)
 
-        with self.jobs.while_idle(story, include_images=True):
+        with self.jobs.while_idle(story, include_images=True, chapter=number if cluster_job else None):
+            if cluster_job:
+                cluster_job.checkpoint()
             run = self._start_chapter(story, number, scope, target, body.get("next", False))
+            if content_only and (previous := self.store.awaiting_handoff(story, run.number)):
+                raise StoryError(f"Chờ Chương {previous} bàn giao nội dung trước khi chạy kịch bản.")
             source_revision = digest(run.source())
+            if expected_source and source_revision != expected_source:
+                raise StoryError(f"Văn bản Chương {number} vừa đổi. Mở lại Run ALL để tiếp tục.")
             if resume_id:
                 previous = self.jobs.latest(story, "flow", run.number) or load(run.path / "studio" / "flow-status.json", {})
                 allowed_states = {"paused", "cancelled", "error"} | ({"waiting"} if previous.get("autoAll") else set())
@@ -694,6 +680,7 @@ class Studio:
                     config["scope"], config["step"], config["instruction"], config["settings"],
                 )
                 from_chat = config.get("surface") == "chat"
+                phase = "content" if content_only else config.get("phase", phase)
                 auto_repair, repair_mode = config.get("autoRepair", False), config.get("repairMode", "")
                 auto_all = config.get("autoAll", False)
                 review_revision = config.get("reviewRevision", "")
@@ -702,10 +689,11 @@ class Studio:
                     already_applied = saved_apply
             flows = self._flows(story)
             defaults = self.get_defaults(story)
-            image_settings = self.get_image_settings(story, flows["2"])
             target_node = next((node for node in flows[scope]["nodes"] if node["id"] == target), None)
             if target and not target_node:
                 raise StoryError("Bước không còn trong phiên bản flow.")
+            if content_only and target and target not in content_nodes(flows["2"]):
+                raise StoryError("Bước này thuộc phần sản xuất của chương.")
             if repair_mode:
                 if scope != "2" or not target_node or target_node["action"] != "approve-script":
                     raise StoryError("Mở bước Duyệt kịch bản để sửa hàng loạt.")
@@ -731,26 +719,19 @@ class Studio:
                 defaults_for_ai = self.automation(story)
                 minutes = choices.get("timeoutMinutes", defaults_for_ai["timeoutMinutes"])
                 limit = choices.get("impactLimit", defaults_for_ai["impactLimit"])
-                enabled = choices.get("autoLora", False if resume_id else defaults_for_ai.get("autoLora", False))
-                lora_minutes = choices.get("loraMinutes", defaults_for_ai.get("loraMinutes", AUTO_MINUTES))
                 if type(minutes) is not int or not 1 <= minutes <= 1440:
                     raise StoryError("Timeout mỗi lượt AI cần là số nguyên từ 1 đến 1440 phút.")
                 if type(limit) is not int or not 0 <= limit <= 10:
                     raise StoryError("Ngưỡng ảnh hưởng cần là số nguyên từ 0 đến 10.")
                 automation = {"timeoutMinutes": minutes, "impactLimit": limit}
-                if type(enabled) is not bool or type(lora_minutes) is not int or not 20 <= lora_minutes <= 180:
-                    raise StoryError("Giới hạn thuê khi tự train LoRA cần từ 20 đến 180 phút.")
-                if enabled and not supports_auto_lora(image_settings):
-                    raise StoryError("Tự tạo LoRA cần cấu hình Vast.ai và Qwen-Image-Edit-2511 FP8 mixed.")
-                if "autoLora" in choices or "loraMinutes" in choices or enabled:
-                    automation.update(autoLora=enabled, loraMinutes=lora_minutes)
-                if not resume_id:
+                if not resume_id and not cluster_job:
                     write_json(self.store.story_dir(story) / "studio" / "automation.json", automation)
             return self.jobs.start(
                 story, run.number, "flow", perform, scope=scope, step=target,
                 summary=run.path / "studio" / "flow-status.json",
                 surface="chat" if from_chat else "", request_text=instruction if from_chat else "",
                 source_revision=source_revision, chat_id=chat_id,
+                parent_job=cluster_job.id if cluster_job else "",
             )
 
     def _rows(self, snapshot, flows, defaults, scope):
@@ -787,9 +768,8 @@ class Studio:
                                    source_revision=job.data["sourceRevision"], parent_job=job.id)["id"]
 
     def _execute(self, run, job, scope, target, instruction, requested, *,
-                 auto_repair=False, repair_mode="", review_revision="", auto_all=False, gpu=None) -> bool:
+                 auto_repair=False, repair_mode="", review_revision="", auto_all=False, phase="") -> bool:
         attempted = set()
-        held_media = {}
         voice_job = ""
         impact_limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT) if auto_all else None
         while True:
@@ -799,14 +779,16 @@ class Studio:
                 defaults = self.get_defaults(run.story_id)
                 snapshot = ChapterState(run)
                 rows = self._rows(snapshot, flows, defaults, scope)
+                if phase:
+                    if phase == "content" and snapshot.script_ok and not target:
+                        return True
+                    if phase != "content" and not snapshot.script_ok:
+                        job.update(state="waiting", message="Kịch bản đã đổi. Duyệt lại nội dung trước khi dựng hình.")
+                        return False
+                    selected = cluster_phase_nodes(flows[scope], phase)
+                    rows = [row for row in rows if row["id"] in selected]
                 versions = {key: entry["version"] for key, entry in flows.items()}
                 job.update(flowVersions=versions)
-            vast_steps = set()
-            if gpu and scope == "2":
-                rows = [image_step(row, gpu.config["settings"]) if row["action"] in IMAGE_ACTIONS else row
-                        for row in rows]
-                vast_steps = {row["id"] for row in rows if row["action"] in IMAGE_ACTIONS
-                              and row["settings"]["imageProvider"] == "vast"}
             if target:
                 step = next((row for row in rows if row["id"] == target), None)
                 if step is None:
@@ -822,28 +804,16 @@ class Studio:
                         revisit.add("review")
                     if blocking:
                         revisit.add("approve-script")
-                candidates = [row for row in rows if row["id"] not in held_media and (
+                candidates = [row for row in rows if (
                     row["status"] in {"ready", "waiting"} or (row["status"] == "done" and row["action"] in revisit)
                 )]
                 step = next(iter(candidates), None)
-                if gpu and gpu.session and step and (step["action"] == "voice" or step["action"] in IMAGE_KIND_BY_GATE):
-                    step = next((row for row in candidates if row["id"] in vast_steps), step)
-                elif gpu and not gpu.requested and auto_all and step and step["id"] in vast_steps:
-                    # Finish independent ImageGen work before starting the paid GPU clock.
-                    step = next((row for row in candidates if row["action"] in IMAGE_ACTIONS
-                                 and row["id"] not in vast_steps), step)
                 if step is None:
-                    hold = next((row for row in rows if row["id"] in held_media and row["status"] != "done"), None)
-                    if hold:
-                        job.update(state="waiting", scope=scope, step=hold["id"], stepAction=hold["action"],
-                                   message=held_media[hold["id"]])
-                        return False
                     step = next((row for row in rows if row["status"] != "done"), None)
                     if step is None:
                         return True
             tag, action = step["id"], step["action"]
-            gpu_flow = bool(vast_steps)
-            if (auto_all or gpu_flow) and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
+            if not phase and auto_all and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
                 voice_job = self._start_parallel_voice(run, job, rows, versions["2"])
                 if voice_job:
                     job.log("Tạo giọng song song với nhánh hình ảnh.")
@@ -862,28 +832,6 @@ class Studio:
                     continue
             if action in GATES and step["status"] == "done" and not (auto_all and action == "approve-script"):
                 return True
-            split_images = any(row["action"] in IMAGE_CREATES.values() for row in rows)
-            if tag in vast_steps and split_images:
-                if step["status"] == "done":
-                    return True
-                if step["status"] == "blocked" and not snapshot.plan:
-                    raise StoryError(step["message"])
-                branch = VastImageRun(self, run, job, gpu, flows["2"], rows, defaults, target=target, automatic=auto_all)
-                if action not in branch.stages:
-                    job.update(state="waiting", scope="2", step=tag, stepAction=action, message=step["message"])
-                    return False
-                hold, message = branch.execute(rows)
-                if ChapterState(run).images_ok:
-                    gpu.close()
-                    self.gpu_worker.control.close_parked(run.story_id, run.number)
-                if hold or message:
-                    hold = hold or step
-                    job.log(message)
-                    job.update(state="waiting", scope="2", step=hold["id"], stepAction=hold["action"], message=message)
-                    return False
-                if target:
-                    return True
-                continue
             if action == "approve-script" and (repair_mode or ((auto_repair or auto_all) and not target)):
                 attempt = (tag, snapshot.review_revision)
                 if attempt in attempted:
@@ -906,37 +854,20 @@ class Studio:
                     raise StoryError("Bước chưa có đầu ra hợp lệ sau khi chạy.")
                 attempted.add(attempt)
                 result, wait_message = None, ""
-                if action in IMAGE_KIND_BY_GATE and (auto_all or tag in vast_steps):
-                    try:
-                        wait_message = self._auto_image_gate(run, snapshot, step, defaults, flows[scope], job, requested,
-                                                             approve=auto_all, gpu=gpu)
-                    except (VastUnavailable, VastDeadline) as exc:
-                        wait_message = str(exc)
+                if action in IMAGE_KIND_BY_GATE and auto_all:
+                    wait_message = self._auto_image_gate(run, snapshot, step, defaults, flows[scope], job, requested)
                 elif auto_all and action == "approve-video":
                     try:
                         self._approve_render(run, snapshot, snapshot.candidate_revision, job=job)
                     except VideoReviewError as exc:
                         wait_message = str(exc)
                 elif action in IMAGE_CREATES.values():
-                    kind = next(kind for kind, create in IMAGE_CREATES.items() if create == action)
-                    plan = self._require_image_plan(snapshot)
-                    tags = [item["id"] for item in run.image_jobs(plan) if item["kind"] == kind
-                            and run.job_status(plan, item) in {"Chờ ảnh", "Cần tạo lại"}]
-                    choices = model_choices(defaults, step["settings"], requested)
-                    options, _ = self._image_options(job, step, choices)
-                    for tag in tags:
-                        plan = run.plan()
-                        item = run.job(plan, tag)
-                        revision = run.image_request(plan, item)["revision"]
-                        request, refs = self._image_inputs(run, plan, item, revision)
-                        request["prompt"] += "\n\n" + step["prompt"]
-                        self._generate_image(run, job, tag, request, refs, options, self._video_size(flows[scope]),
-                                             audit=False)
+                    wait_message = self._create_images(run, snapshot, job, step, defaults, requested, flows[scope])
                 elif action in GATES or step["status"] == "waiting":
                     wait_message = step["message"]
                 elif action == "chapter":
                     if not self._execute(run, job, "2", "", instruction, requested,
-                                         auto_repair=auto_repair and not target, auto_all=auto_all, gpu=gpu):
+                                         auto_repair=auto_repair and not target, auto_all=auto_all):
                         stopped = self.jobs.get(job.id)
                         self._finish_step(run, job, scope, tag, stopped["state"], stopped["message"])
                         return False
@@ -946,16 +877,9 @@ class Studio:
                 if wait_message:
                     job.log(wait_message)
                     self._finish_step(run, job, scope, tag, "waiting", wait_message)
-                    if gpu_flow and not auto_all and not target and (action in IMAGE_KIND_BY_GATE or action == "voice"):
-                        held_media[tag] = wait_message
-                        continue
                     job.update(state="waiting", message=wait_message)
                     return False
                 report = self._finish_step(run, job, scope, tag, "done")
-                if action == IMAGE_GATES["shot"] and ChapterState(run).images_ok:
-                    if gpu:
-                        gpu.close()
-                    self.gpu_worker.control.close_parked(run.story_id, run.number)
                 self.record(run, scope, step, job.id, usage=report["usage"], result=result,
                             model=report["models"][-1] if report["models"] else None)
                 job.result_saved()
@@ -1139,7 +1063,7 @@ class Studio:
                 round_log = {"round": number, "mode": mode, "score": after}
                 if after >= before:
                     message = "Bản vá chưa cải thiện báo cáo. Studio giữ bản kịch bản tốt hơn để bạn xem."
-                    self._hold_script_quality(run, state, job, message, round_log, patches)
+                    self._hold_script_quality(run, state, job, message, round_log, patches, candidate=verified)
                     break
                 verified["qa"]["rounds"].append(round_log)
                 repair = state.records.get("script-repair", {})
@@ -1150,12 +1074,15 @@ class Studio:
                     job.checkpoint()
                     self._repair_state(run, state.review_revision, allow_approved=True)
                     report_path = run.path / "review.json"
+                    preserve_previous_review(run.path)
                     write_json(report_path, verified)
                     try:
-                        self._save_script(run, candidate, state.script_hash, repair_ids=ids, repair_before=first)
+                        self._save_script(run, candidate, state.script_hash, repair_ids=ids, repair_before=first,
+                                          record_history=False)
                     except (OSError, StoryError):
                         write_json(report_path, report)
                         raise
+                    record_review(run.path, verified, outcome="applied", patches=patches, job=job.id)
                     job.update(scriptRepairApplied={"before": first, "after": verified["script_hash"], "scenes": ids})
                 state = ChapterState(run)
                 current_step = next(row for row in state.nodes("2", flow, defaults) if row["id"] == review["id"])
@@ -1179,14 +1106,18 @@ class Studio:
             self._finish_step(run, job, "2", tag, "error", str(exc))
             raise
 
-    def _hold_script_quality(self, run, state, job, message, round_log=None, patches=()):
+    def _hold_script_quality(self, run, state, job, message, round_log=None, patches=(), *, candidate=None):
         report = {**state.review, "qa": {**state.review["qa"], "hold": message}}
         if round_log:
             report["qa"].update(rounds=[*report["qa"]["rounds"], {**round_log, "rejected": True}], rejected=list(patches))
         with self.jobs.lock, self.store.lock(run.story_id):
             job.checkpoint()
             self._repair_state(run, state.review_revision, allow_approved=True)
+            preserve_previous_review(run.path)
             write_json(run.path / "review.json", report)
+            record_review(run.path, candidate or report, outcome="rejected" if candidate else "stopped",
+                          number=round_log["round"] if round_log else None,
+                          message=message, patches=patches, job=job.id)
 
     def _finish_step(self, run, job, scope, tag, state, message="") -> dict:
         report = job.finish_step(scope, tag, state, message)
@@ -1255,8 +1186,6 @@ class Studio:
             run.runner = StudioAgent(
                 self.store.project, run.path / "studio" / "cache", provider, resolved,
                 guidance, job, self._ai_timeout(run, job),
-                series=visual_prompts.language_profile(self.store.story_dir(run.story_id))
-                if self.get_image_settings(run.story_id)["settings"].get("imageProvider") == "vast" else None,
                 layout_cache_options=self._layout_cache_options(run) if action == "art" else (),
             )
         if action in PREVIEW_STEPS:
@@ -1301,7 +1230,7 @@ class Studio:
                                    timeout=self._ai_timeout(run, job))
             return value["text"]
         elif action == "handoff":
-            job.log("Bản bàn giao nằm trong published.json.")
+            job.log("Đã lưu bản bàn giao nội dung của kịch bản được duyệt.")
         return None
 
     @staticmethod
@@ -1310,7 +1239,7 @@ class Studio:
                      if row["action"] == "approve-script" and row["status"] in {"waiting", "done"}), None)
 
     def approve_script_manually(self, run, revision: str) -> None:
-        with self.jobs.while_idle(run.story_id):
+        with self.jobs.while_idle(run.story_id, chapter=run.number):
             state = ChapterState(run)
             if not revision or revision != state.script_hash:
                 raise StoryError("Kịch bản vừa thay đổi. Mở lại bản hiện tại trước khi duyệt.")
@@ -1326,7 +1255,7 @@ class Studio:
             })
 
     def confirm(self, run, scope: str, tag: str, *, revision="", review_revision="", accept_errors=False) -> None:
-        with self.jobs.while_idle(run.story_id):
+        with self.jobs.while_idle(run.story_id, chapter=run.number):
             self._confirm(run, scope, tag, revision, review_revision, accept_errors)
 
     def _confirm(self, run, scope, tag, revision, review_revision, accept_errors):
@@ -1423,16 +1352,20 @@ class Studio:
 
         def perform(job):
             state = ChapterState(run)
+            connection = getattr(self.provider, "connection_id", "chatgpt")
+            same_connection = connection == chat.get("connection", "chatgpt")
             options = model_choices(self.get_defaults(run.story_id), picks)
             resolved = self.provider.options(options.get("model", ""), options.get("effort", ""))
             job.configure_model(resolved)
             context = self._context(run, state, step)
             turn = job.codex_turn(
                 self.provider, context + "\n\nTin nhắn\n" + prompt, resolved,
-                thread_id=chat["thread"], keep=True, totals=chat.get("totals"), timeout=self._ai_timeout(run, job),
+                thread_id=chat["thread"] if same_connection else "", keep=True,
+                totals=chat.get("totals") if same_connection else None, timeout=self._ai_timeout(run, job),
             )
             job.checkpoint()
-            messages = chats.save(chat_id, chat, prompt, turn, job.snapshot_usage())
+            chat_state = {**chat, "connection": connection, "totals": chat.get("totals") if same_connection else {}}
+            messages = chats.save(chat_id, chat_state, prompt, turn, job.snapshot_usage())
             job.update(answer=turn["text"], value=messages)
 
         with self.jobs.lock:
@@ -1473,21 +1406,12 @@ class Studio:
         return state.plan
 
     @staticmethod
-    def _image_inputs(run, plan, item, revision, *, approved_previous=False):
+    def _image_inputs(run, plan, item, revision):
         if run.job_status(plan, item) in IMAGE_WAIT_STATES:
             raise StoryError("Kiểm tra storyboard, mẫu nhân vật hoặc vật mốc trước khi tạo khung này.")
         request = run.image_request(plan, item)
         if revision != request["revision"]:
             raise StoryError("Cảnh, prompt hoặc ảnh tham chiếu vừa thay đổi. Nạp lại trước khi tạo.")
-        if approved_previous:
-            request = run.image_request(plan, item, with_previous="approved")
-            request["withPrevious"] = "approved"
-        if execution := item.get("prompt_exec", {}).get("exec_en"):
-            request["execEn"] = execution
-        if style := visual_prompts.language_profile(run.store.story_dir(run.story_id)).get("canonical_style_en"):
-            request["styleEn"] = style
-        if route := item.get("render_route"):
-            request["previousRenderRoute"] = route
         return request, [run.store.asset(ref["file"]) for ref in request["references"] if ref["file"]]
 
     @staticmethod
@@ -1502,8 +1426,6 @@ class Studio:
         node = rows.get(IMAGE_CREATES[kind] if create else IMAGE_GATES[kind]) or rows.get(IMAGE_GATES[kind])
         if node is None:
             raise StoryError("Bước ảnh đã thay đổi. Nạp lại flow trước khi chạy.")
-        config = self.get_image_settings(run.story_id, flow)
-        node = image_step(node, config["settings"])
         return flow, node, model_choices(defaults, node["settings"])
 
     def _image_job(self, run, flow, node, perform, *, tag="", batch=""):
@@ -1511,9 +1433,6 @@ class Studio:
             job.begin_step("2", node, flow["version"])
             try:
                 message = perform(job)
-            except (VastUnavailable, VastDeadline) as exc:
-                message = str(exc)
-                job.update(state="waiting")
             except WorkStopped as exc:
                 self._finish_step(run, job, "2", node["id"], exc.state, str(exc))
                 raise
@@ -1527,44 +1446,92 @@ class Studio:
         return self.jobs.start(run.story_id, run.number, "image", record_image_step, step=node["id"],
                                source_revision=digest(run.source()), image_batch=batch, image_id=tag)
 
+    def _create_images(self, run, state, job, step, defaults, requested, flow):
+        kind = next(kind for kind, action in IMAGE_CREATES.items() if action == step["action"])
+        plan = self._require_image_plan(state)
+        needed = set(run.missing_references(plan))
+        jobs = [item for item in run.image_jobs(plan) if item["kind"] == kind
+                and (kind != "reference" or item["id"] in needed)
+                and run.job_status(plan, item) not in {"Chờ duyệt", "Đã duyệt"}]
+        if not jobs:
+            return ""
+        if isinstance(self.provider, ChatGPTLogin) and not isinstance(self.provider, NineRouterLogin):
+            return "Bật 9Router để tạo ảnh bằng ChatGPT hoặc nhập ảnh có sẵn."
+        status = self.provider.status()
+        if status["state"] != "connected":
+            job.checkpoint()
+            status = self.provider.status(refresh=True)
+        if status["state"] != "connected":
+            return "Chưa kết nối ChatGPT qua 9Router. " + status.get("notice", "Kiểm tra cấu hình hoặc nhập ảnh.")
+        choices = model_choices(defaults, step["settings"], requested)
+        options = self._image_options(job, step, choices)
+        blocked = []
+        for index, item in enumerate(jobs):
+            job.checkpoint()
+            tag = item["id"]
+            job.progress("image", tag, index, len(jobs))
+            plan = run.plan()
+            current = run.job(plan, tag)
+            status = run.job_status(plan, current)
+            if status in IMAGE_WAIT_STATES:
+                blocked.append(f"{tag} · {status}")
+                continue
+            if kind == "shot" and run.reuse_recall(tag):
+                job.cache_hit()
+            else:
+                revision = run.image_request(plan, current)["revision"]
+                request, refs = self._image_inputs(run, plan, current, revision)
+                if step["prompt"]:
+                    request["prompt"] += "\n\n" + step["prompt"]
+                self._generate_image(run, job, tag, request, refs, options, self._video_size(flow),
+                                     audit=True)
+            job.progress("image", "", index + 1, len(jobs), saved=True)
+        return "Kiểm tra đầu vào trước khi tạo tiếp. " + ", ".join(blocked) if blocked else ""
+
     def _audit_options(self, node, options):
         settings = node["settings"]
         model, effort = settings.get("auditModel"), settings.get("auditEffort")
-        return self.provider.options(model or options.get("model", ""), effort or "") if model or effort else options
+        return self.provider.options(model or options.get("model", ""), effort or options.get("effort", ""))
+
+    def _require_image_router(self):
+        if isinstance(self.provider, ChatGPTLogin) and not isinstance(self.provider, NineRouterLogin):
+            raise StoryError("Bật 9Router và lưu API URL cùng API key để tạo và kiểm ảnh bằng ChatGPT.")
 
     def _image_options(self, job, node, choices):
-        vast = node["settings"].get("imageProvider") == "vast"
-        if vast:
-            if self.provider.status()["state"] != "connected" and self.provider.status(refresh=True)["state"] != "connected":
-                raise StoryError("Kết nối ChatGPT để kiểm định hình trước khi thuê máy Vast.ai.")
-            config = node["settings"]
-            audit = model_choices(self.get_defaults(job.data["story"]), {
-                "model": config.get("auditModel"), "effort": config.get("auditEffort"),
-            })
-            return {}, self.provider.options(audit.get("model", ""), audit.get("effort", ""))
-        options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
+        self._require_image_router()
+        options = self._audit_options(node, choices)
         job.configure_model(options)
-        return options, self._audit_options(node, options)
+        return options
 
     def _generate_image(self, run, job, tag, request, references, options, target, *,
-                        repair="", audit=True, audit_options=None) -> str:
-        job.log(f"Đang tạo ảnh bằng Codex · {tag}")
+                        repair="", audit=True) -> str:
+        self._require_image_router()
+        job.log(f"Đang tạo ảnh bằng ChatGPT qua 9Router · {tag}")
         prompt = request["prompt"]
         if repair:
-            prompt += "\n\nChỉnh trực tiếp khung cần sửa đã đính kèm\n" + repair
-        def generate():
+            prompt = ("Ảnh 1 là ảnh cần sửa. Các số thứ tự tham chiếu trong mô tả dưới đây tính từ ảnh 2.\n"
+                      + prompt + "\n\nChỉ chỉnh phần sau, giữ nguyên phần còn lại và bố cục.\n" + repair)
+        region = (request.get("imageRepair") or {}).get("box")
+        with tempfile.TemporaryDirectory(prefix="studio-edit-") as folder:
+            if region:
+                crop = repair_crop(references[0], region)
+                path = Path(folder) / "region.png"
+                crop[1].save(path)
+                references = [path, *references[1:]]
+                prompt += "\nẢnh 1 chỉ là vùng cắt. Giữ đúng góc nhìn và tỷ lệ vùng cắt, không vẽ lại toàn cảnh."
             job.checkpoint()
-            return job.model_call(self.provider, options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
-                prompt, options, list(dict.fromkeys(references)), emit=emit, timeout=self._ai_timeout(run, job),
-                cancel=job.cancel,
+            image_options = {"model": getattr(self.provider, "image_model", options.get("model"))}
+            result = job.model_call(self.provider, image_options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
+                prompt, options, references, emit=emit, timeout=self._ai_timeout(run, job), cancel=job.cancel,
             ))
-
-        result = retry_timeout(generate, job.log, f"Tạo ảnh {tag}")
+            data = stitch_crop(crop, result["image"]) if region else result["image"]
         job.checkpoint()
         job.set_model(result.get("model"))
-        output = self._save_generated(run, job, tag, request, result["image"], "codex-imagegen")
+        output = self._save_generated(run, job, tag, request, data, "9router-image")
         if audit:
-            self._audit_image(run, job, tag, audit_options or options, target)
+            report = self._audit_image(run, job, tag, options, target)
+            if report.get("error"):
+                raise StoryError(f"Đã lưu ảnh {tag}. Chỉ cần kiểm định lại. {report['error']}")
         return media_url(self.store.relative(output))
 
     def _save_generated(self, run, job, tag, request, data, origin):
@@ -1578,288 +1545,17 @@ class Studio:
                 current = self.chapter(run.story_id, run.number)
                 self._require_image_plan(ChapterState(current))
                 output = current.import_image(tag, source, origin, expected_revision=request["revision"],
-                                              with_previous=request.get("withPrevious", True),
-                                              repair=request.get("imageRepair"),
-                                              render_route=request.get("renderRoute"))
+                                              repair=request.get("imageRepair"))
         job.result_saved()
         return output
-
-    @staticmethod
-    def check_lora_sources(run, settings, tags, *, allow_missing_character=False):
-        library = LoraLibrary(run.store, run.story_id)
-        if settings.get("vastModel") in QWEN_EN_PROFILES and library.index.is_file():
-            plan = run.plan()
-            verified = set()
-            if settings["vastModel"] == QWEN_DUAL.id:
-                for mode in STYLE_MODES:
-                    _, style = library.style_selection(mode)
-                    if style and style.sha256 not in verified:
-                        library.verify_adapter(style)
-                        verified.add(style.sha256)
-            for tag in tags:
-                adapters = library.for_image(plan, run.job(plan, tag), allow_missing_character=allow_missing_character)
-                for adapter in adapters:
-                    if adapter.sha256 not in verified:
-                        library.verify_adapter(adapter)
-                        verified.add(adapter.sha256)
-
-    def _vast_frames(self, run, tasks, target, profile, guidance, *, allow_missing_character=False):
-        frames = []
-        library = LoraLibrary(run.store, run.story_id)
-        dual = profile == QWEN_DUAL
-        plan = run.plan() if profile.id in QWEN_EN_PROFILES and library.index.is_file() else None
-        language = visual_prompts.language_profile(run.store.story_dir(run.story_id)) if dual else {}
-        for tag, request, references, repair in tasks:
-            names = {self.store.asset(ref["file"]): ref for ref in request["references"] if ref["file"]}
-            references = list(dict.fromkeys(references))
-            current = references[0] if references and request.get("imageRepair") else None
-            edit = bool(repair and (current or any(path not in names for path in references)))
-            region = request.get("imageRepair", {}).get("box")
-            loras = library.for_image(plan, run.job(plan, tag),
-                                      allow_missing_character=allow_missing_character) if plan is not None else ()
-            route, negative, frame_profile = "", None, profile
-            style = request.get("styleEn", "")
-            if dual:
-                previous = request.get("previousRenderRoute", {})
-                repair_character = request.get("repairCharacter", "")
-                character_loras = [adapter for adapter in loras if adapter.id not in {
-                    legacy.id for legacy in library.select("Qwen-Image-Edit-2511", [], plan)
-                }] if loras else []
-                if character_loras and not repair and any(names.get(path, {}).get("role") in {"background", "layout", "event"}
-                                                           for path in references):
-                    references = [path for path in references if names.get(path, {}).get("role") != "character"]
-                selected = image_routing.select(references, names, current=current, mask=bool(region),
-                                                direction=request.get("execEn"), routing=request.get("routing"),
-                                                repair_character=repair_character)
-                route, references = selected.mode, selected.paths
-                if route == "NEW_2512":
-                    frame_profile = QWEN_2512
-                    character_loras = []
-                else:
-                    frame_profile = QWEN_FP8
-                _, style_lora = library.style_selection(route)
-                loras = (*((style_lora,) if style_lora else ()), *character_loras)
-                if style_lora:
-                    style = ""
-                negative = visual_prompts.routed_negative(language, request.get("execEn"), route)
-                request["renderRoute"] = {"mode": route, "model": frame_profile.id, "roles": selected.roles,
-                                          "deferredCharacter": selected.deferred or (
-                                              previous.get("deferredCharacter", "") if repair else ""),
-                                          "loras": [{"id": lora.id, "sha256": lora.sha256, "strength": lora.strength}
-                                                    for lora in loras]}
-            elif profile in (QWEN, QWEN_FP8):
-                order = {"layout": 0, "background": 1, "base": 1, "event": 1, "character": 2, "previous": 3}
-                references.sort(key=lambda path: -2 if path == current else
-                                order.get(names[path]["role"], 4) if path in names else -1)
-                references = references[:3]
-            attachments = []
-            roles = []
-            for index, path in enumerate(references, 1):
-                ref = names.get(path)
-                label = f"{ref['name']} ({ref['role']})" if ref and path != current else "Current image to revise"
-                attachments.append(f"Reference {index}: {label}.")
-                roles.append(ref["role"] if ref and path != current else "repair")
-            if dual:
-                roles = selected.roles
-            triggers = tuple(dict.fromkeys(lora.trigger for lora in loras if lora.trigger))
-            if dual or profile == QWEN_FP8 and (request.get("execEn") or request.get("imageRepair")):
-                description = visual_prompts.qwen_prompt(request.get("execEn"), roles, style,
-                                                           repair=repair, triggers=triggers, route=route)
-                if dual:
-                    visual_prompts.lint_routed(description, language, route)
-                    request["renderRoute"]["promptHash"] = digest(json_text(
-                        [description, negative, frame_profile.id, [self.store.relative(path) for path in references],
-                         request["renderRoute"]["loras"]]))
-            else:
-                description = render_prompt(
-                    "visual-comfy", direction=request["visualDirection"], guidance=guidance,
-                    references="\n".join(attachments), repair=repair,
-                )
-                if triggers:
-                    description = "Active LoRA keywords: " + ", ".join(triggers) + "\n" + description
-            region = region if frame_profile.id in QWEN_EN_PROFILES else None
-            frames.append(self.gpu_worker.frame(tag, description, references, target, profile=frame_profile,
-                                                edit=edit, region=region, loras=loras, negative=negative))
-        return frames
-
-    def _vast_quality(self, run, job, tag, audit_options, target, rental, *, streaming=False, automatic=False):
-        job.checkpoint()
-        plan = run.plan()
-        item = run.job(plan, tag)
-        limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
-        quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
-        if automatic:
-            changed, hold = image_review.finish_repair(run, item, quality, job)
-            if hold:
-                return None, hold
-            if changed:
-                plan = run.plan()
-                item = run.job(plan, tag)
-        if quality.get("checked") and (not automatic or quality["scored"]):
-            return quality, ""
-        timeout = self._ai_timeout(run, job)
-        if rental:
-            # Codex may retry once. Both attempts must fit within the paid window.
-            timeout = min(timeout, (rental.remaining() - 5) // 2)
-            if timeout < 5:
-                return None, f"Hết thời gian thuê để kiểm tra ảnh {tag}. Ảnh đã được lưu."
-        try:
-            report = image_review.inspect(run, plan, item, self.provider, job, audit_options, timeout, target, scored=automatic)
-        except image_review.ImageReviewChanged as exc:
-            return None, "" if streaming else str(exc)
-        job.result_saved()
-        if report.get("error"):
-            return None, f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
-        quality = image_review.summary(run, run.plan(), item, target, impact_limit=limit)
-        if not quality or not quality["checked"]:
-            return None, "" if streaming else f"Cần kiểm tra lại ảnh {tag} theo bộ tham chiếu hiện tại."
-        if automatic:
-            _, hold = image_review.finish_repair(run, item, quality, job)
-            if hold:
-                return None, hold
-        return quality, ""
-
-    def _review_vast(self, run, job, tags, audit_options, target, *, repair, approve, rental=None, failures=None,
-                     automatic=False):
-        retry, problems = [], []
-        for index, tag in enumerate(tags, 1):
-            job.checkpoint()
-            plan = run.plan()
-            item = run.job(plan, tag)
-            if run.job_status(plan, item) == "Đã duyệt":
-                continue
-            if failures and tag in failures:
-                continue
-            quality, message = self._vast_quality(run, job, tag, audit_options, target, rental, automatic=automatic)
-            if message:
-                problems.append(message)
-                continue
-            revision = run.image_request(plan, item)["revision"]
-            if not quality["issues"]:
-                if approve:
-                    run.approve_image(tag, expected_revision=revision)
-                if not repair or approve:
-                    job.log(f"ChatGPT đã kiểm tra ảnh · {tag}")
-            elif repair and (not automatic or (quality["repairScope"] != "FIX_BASE_ASSET" and
-                    item.get("image_repair", {}).get("auto_attempts", 0) < image_review.MAX_REPAIRS)):
-                request, references = self._image_inputs(run, plan, item, revision, approved_previous=True)
-                if automatic:
-                    request["imageRepair"] = image_review.guarded_repair(run, item, quality)
-                retry.append((tag, request, [run.store.asset(item["file"]), *references], quality["prompt"]))
-            else:
-                problems.append(f"Ảnh {tag} còn vấn đề sau lượt sửa. Mở báo cáo để xem góp ý.")
-            job.progress("image", "", index, len(tags), saved=True)
-        return retry, problems
-
-    def _vast_images(self, run, job, tasks, node, target, audit_options, *, tags=None, approve=False, gpu=None):
-        tags = [task[0] for task in tasks] if tags is None else tags
-        images = {}
-        problems = []
-        if not tasks:
-            tasks, problems = self._review_vast(run, job, tags, audit_options, target, repair=True, approve=approve,
-                                               automatic=approve)
-            tags = [task[0] for task in tasks]
-        if not tasks:
-            return images, problems
-
-        config = self.get_image_settings(run.story_id)
-        if not gpu and config["needsReview"]:
-            raise VastUnavailable("Lưu giới hạn chung tại Cấu hình ảnh của dự án trước khi chạy.")
-        image_settings = config["settings"] or node["settings"]
-        self.check_lora_sources(run, image_settings, (tag for tag, *_ in tasks))
-        with (nullcontext(gpu) if gpu else SharedRental(self.gpu_worker, job, {
-                "settings": image_settings, "needsReview": False})) as shared:
-            session = shared.acquire()
-            rental, render_frames = session.rental, session.draw
-            job.configure_model({"model": rental.profile.label})
-            job.set_model(rental.profile.label)
-
-            def render_pass(batch):
-                requests = {task[0]: task[1] for task in batch}
-                checks = {}
-                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-audit") as auditor:
-                    def accept(tag, data):
-                        output = self._save_generated(run, job, tag, requests[tag], data, "vast-comfy")
-                        images[tag] = media_url(self.store.relative(output))
-                        if not rental.row.get("reviewStartedAt"):
-                            rental.save(reviewStartedAt=utc_now())
-                            job.log("ChatGPT kiểm ảnh đã lưu trong lúc Vast.ai dựng các ảnh tiếp theo.")
-                        checks[tag] = auditor.submit(self._vast_quality, run, job, tag, audit_options, target, rental,
-                                                     streaming=True, automatic=approve)
-                        job.progress("image", tag, len(checks), len(batch), saved=True)
-
-                    try:
-                        render_frames(self._vast_frames(run, batch, target, rental.profile, node["prompt"]), accept)
-                    except VastDeadline:
-                        problems.append("Đã đến giới hạn thuê máy. Studio giữ ảnh đã lưu để bạn chạy tiếp.")
-                    rental.save(state="reviewing")
-                    failures = {tag: message for tag, check in checks.items() if (message := check.result()[1])}
-                problems.extend(failures.values())
-                return failures | {tag: "Chưa dựng" for tag in requests.keys() - checks.keys()}
-
-            failures = render_pass(tasks)
-            retry, first_problems = self._review_vast(run, job, tags, audit_options, target, repair=True,
-                                                      approve=False, rental=rental, failures=failures, automatic=approve)
-            problems.extend(first_problems)
-            if retry and rental.remaining() >= 15:
-                rental.save(repairImages=len(retry))
-                job.log(f"Sửa {len(retry)} ảnh trên máy đang thuê.")
-                failures.update(render_pass(retry))
-            elif retry:
-                problems.append(f"Còn {len(retry)} ảnh cần sửa. Đã lưu góp ý trước khi thu hồi máy.")
-                failures.update({task[0]: "Chưa sửa" for task in retry})
-            _, final_problems = self._review_vast(run, job, tags, audit_options, target, repair=False,
-                                                  approve=approve, rental=rental, failures=failures, automatic=approve)
-            problems.extend(msg for msg in final_problems if msg not in problems)
-            rental.save(reviewFinishedAt=utc_now(), reviewIssues=problems)
-        return images, problems
-
-    def _vast_render_only(self, run, job, tasks, node, target):
-        config = self.get_image_settings(run.story_id)
-        if config["settings"].get("vastModel") in QWEN_EN_PROFILES:
-            task_tags = {tag for tag, _, _, repair in tasks if not repair}
-            plan = run.plan()
-            options = self.provider.options(self.get_defaults(run.story_id).get("model", ""), "")
-            candidates = [item for item in run.image_jobs(plan) if item["id"] in task_tags]
-            visual_prompts.compile_pending(run, self.provider, job, options, candidates,
-                                           {item["kind"]: node["prompt"] for item in candidates}, self._ai_timeout(run, job))
-            plan = run.plan()
-            prepared = []
-            for tag, request, refs, repair in tasks:
-                if repair:
-                    current = run.job(plan, tag)
-                    quality = image_review.summary(run, plan, current, target) or {}
-                    repair = quality.get("editInstructionEn") if repair == quality.get("prompt") else ""
-                    if not repair:
-                        requested = request["imageRepair"]["instruction"]
-                        repair = visual_prompts.compile_repair(run, self.provider, job, options, requested,
-                                                               self._ai_timeout(run, job))
-                else:
-                    request["execEn"] = run.job(plan, tag)["prompt_exec"]["exec_en"]
-                prepared.append((tag, request, refs, repair))
-            tasks = prepared
-        images, requests = {}, {tag: request for tag, request, _, _ in tasks}
-        self.check_lora_sources(run, config["settings"], requests)
-        with SharedRental(self.gpu_worker, job, config) as gpu:
-            session = gpu.acquire()
-            rental, render_frames = session.rental, session.draw
-            job.configure_model({"model": rental.profile.label})
-            job.set_model(rental.profile.label)
-
-            def save(tag, data):
-                output = self._save_generated(run, job, tag, requests[tag], data, "vast-comfy")
-                images[tag] = media_url(self.store.relative(output))
-                job.progress("image", tag, len(images), len(tasks), saved=True)
-
-            render_frames(self._vast_frames(run, tasks, target, rental.profile, node["prompt"]), save)
-        return images
 
     def _audit_image(self, run, job, tag, options, target):
         plan = run.plan()
         item = run.job(plan, tag)
-        if item.get("group") or item["kind"] in {"reference", "background"}:
-            return image_review.inspect(run, plan, item, self.provider, job, options, self._ai_timeout(run, job), target)
-        return {}
+        gate = next((node for node in self._flows(run.story_id)["2"]["nodes"]
+                     if node["action"] == IMAGE_GATES[item["kind"]]), {})
+        return image_review.inspect(run, plan, item, self.provider, job, options,
+                                    self._ai_timeout(run, job), target, scored=True, guidance=gate.get("prompt", ""))
 
     @staticmethod
     def _resize_image(run, job, item, revision, target):
@@ -1872,7 +1568,7 @@ class Studio:
             run.import_image(tag, output, "upscaled", expected_revision=revision)
         job.result_saved()
 
-    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, approve, gpu=None):
+    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested):
         plan = self._require_image_plan(state)
         kind = IMAGE_KIND_BY_GATE[step["action"]]
         missing_refs = set(run.missing_references(plan))
@@ -1881,22 +1577,9 @@ class Studio:
                 and run.job_status(plan, item) != "Đã duyệt"]
         if not tags:
             return step["message"]
-        account = self.provider.status()
-        if account["state"] in {"signed-out", "unavailable"}:
-            job.log("Kiểm tra lại kết nối ChatGPT trước khi xử lý ảnh.")
-            job.checkpoint()
-            account = self.provider.status(refresh=True)
-        if account["state"] != "connected":
-            message = {
-                "unavailable": "Chưa liên lạc được với Codex App Server để xử lý ảnh.",
-                "waiting": "Chờ hoàn tất đăng nhập ChatGPT để xử lý ảnh.",
-            }.get(account["state"], "Cần kết nối ChatGPT để tự tạo và kiểm tra ảnh ở bước này.")
-            return f"{message} {account['notice']}" if account.get("notice") else message
         choices = model_choices(defaults, step["settings"], requested)
-        options, audit_options = self._image_options(job, step, choices)
+        options = self._image_options(job, step, choices)
         target = self._video_size(flow)
-        if step["settings"].get("imageProvider") == "vast":
-            return self._auto_vast_gate(run, job, step, kind, tags, audit_options, target, approve=approve, gpu=gpu)
         for index, tag in enumerate(tags):
             job.checkpoint()
             job.progress("image", tag, index, len(tags))
@@ -1928,8 +1611,7 @@ class Studio:
                     item = run.job(plan, tag)
                     quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
                 if not quality.get("checked") or not quality["scored"]:
-                    report = image_review.inspect(run, plan, item, self.provider, job, audit_options,
-                                                  self._ai_timeout(run, job), target, scored=True)
+                    report = self._audit_image(run, job, tag, options, target)
                     if report.get("error"):
                         return f"Chưa kiểm tra được ảnh {tag}. {report['error']}"
                     quality = image_review.summary(run, plan, item, target, impact_limit=limit)
@@ -1955,40 +1637,11 @@ class Studio:
                     self._resize_image(run, job, item, revision, target)
                 else:
                     request, references = self._image_inputs(run, plan, item, revision)
-                    request["imageRepair"] = image_review.guarded_repair(run, item, quality)
+                    request["imageRepair"] = image_review.guarded_repair(run, item, quality, box=image_review.repair_region(quality))
                     request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
                     self._generate_image(run, job, tag, request, [source, *references], options, target,
                                          repair=quality["prompt"], audit=False)
                 job.result_saved()
-        return ""
-
-    def _auto_vast_gate(self, run, job, node, kind, tags, audit_options, target, *, approve, gpu=None):
-        pending, check = [], []
-        for tag in tags:
-            job.checkpoint()
-            plan = run.plan()
-            item = run.job(plan, tag)
-            status = run.job_status(plan, item)
-            if status in IMAGE_WAIT_STATES:
-                return f"{tag} đang {status.lower()}. Duyệt đầu vào rồi chạy tiếp."
-            if status in {"Chờ ảnh", "Cần tạo lại"}:
-                if kind == "shot" and run.reuse_recall(tag):
-                    job.cache_hit()
-                    continue
-                revision = run.image_request(plan, item)["revision"]
-                request, references = self._image_inputs(run, plan, item, revision, approved_previous=True)
-                pending.append((tag, request, references, ""))
-            elif not approve and (image_review.summary(run, plan, item, target) or {}).get("checked"):
-                continue
-            check.append(tag)
-        _, problems = self._vast_images(run, job, pending, node, target, audit_options,
-                                        tags=check, approve=approve, gpu=gpu)
-        if problems:
-            return problems[0]
-        if not approve:
-            plan = run.plan()
-            if any(run.job_status(plan, run.job(plan, tag)) != "Đã duyệt" for tag in tags):
-                return "Mở Studio của bước để xem kiểm tra và duyệt ảnh."
         return ""
 
     def start_image(self, run, tag: str, revision: str, *, repair="", region=None) -> dict:
@@ -1999,9 +1652,10 @@ class Studio:
             flow, node, choices = self._image_step(run, item["kind"], create=True)
             target = self._video_size(flow)
             region = mask_box(region)
-            config = self.get_image_settings(run.story_id, flow)
-            if region and (not repair or config["settings"].get("vastModel") not in QWEN_EN_PROFILES):
-                raise StoryError("Chọn profile Qwen Edit-2511 FP8 và nhập chỉ dẫn để sửa theo vùng.")
+            if region and not repair:
+                raise StoryError("Nhập chỉ dẫn để sửa theo vùng.")
+            if node["prompt"]:
+                request["prompt"] += "\n\n" + node["prompt"]
             if repair:
                 if run.job_status(plan, item) not in {"Chờ duyệt", "Đã duyệt"}:
                     raise StoryError("Mở ảnh hiện tại trước khi áp dụng prompt sửa.")
@@ -2011,20 +1665,9 @@ class Studio:
                 request["imageRepair"] = {"box": region, "instruction": repair}
 
             def perform(job):
-                options, audit_options = self._image_options(job, node, choices)
-                if node["settings"].get("imageProvider") == "vast":
-                    tasks = [(tag, request, references, repair)]
-                    if node["action"] in IMAGE_CREATES.values():
-                        images, problems = self._vast_render_only(run, job, tasks, node, target), []
-                    else:
-                        images, problems = self._vast_images(run, job, tasks, node, target, audit_options)
-                    image = images.get(tag, "")
-                    if problems:
-                        job.update(state="waiting", value={"image": image})
-                        return problems[0]
-                else:
-                    image = self._generate_image(run, job, tag, request, references, options, target,
-                                                 repair=repair, audit_options=audit_options)
+                options = self._image_options(job, node, choices)
+                image = self._generate_image(run, job, tag, request, references, options, target,
+                                             repair=repair)
                 job.update(value={"image": image})
                 return f"Ảnh {tag} đang chờ bạn duyệt."
 
@@ -2042,9 +1685,7 @@ class Studio:
             def perform(job):
                 progress = {"total": len(items), "completed": 0, "current": ""}
                 job.update(value=progress)
-                options, audit_options = self._image_options(job, node, choices)
-                vast = node["settings"].get("imageProvider") == "vast"
-                pending = []
+                options = self._image_options(job, node, choices)
                 for item in items:
                     job.checkpoint()
                     tag = item["id"]
@@ -2059,24 +1700,13 @@ class Studio:
                             or current.image_request(fresh_plan, fresh_item, with_previous=False)["revision"] != stable[tag]):
                         raise StoryError(f"Công việc {tag} vừa thay đổi. Kiểm tra rồi chạy các ảnh còn thiếu.")
                     revision = current.image_request(fresh_plan, fresh_item)["revision"]
-                    request, references = self._image_inputs(current, fresh_plan, fresh_item, revision,
-                                                             approved_previous=vast)
-                    if vast:
-                        pending.append((tag, request, references, ""))
-                        continue
-                    self._generate_image(current, job, tag, request, references, options, target, audit_options=audit_options)
+                    request, references = self._image_inputs(current, fresh_plan, fresh_item, revision)
+                    if node["prompt"]:
+                        request["prompt"] += "\n\n" + node["prompt"]
+                    self._generate_image(current, job, tag, request, references, options, target)
                     progress = {**progress, "completed": progress["completed"] + 1, "current": ""}
                     job.update(value=progress)
                     job.result_saved()
-                if vast:
-                    if node["action"] in IMAGE_CREATES.values():
-                        self._vast_render_only(run, job, pending, node, target)
-                        problems = []
-                    else:
-                        _, problems = self._vast_images(run, job, pending, node, target, audit_options)
-                    if problems:
-                        job.update(state="waiting")
-                        return problems[0]
                 return f"Đã lưu {len(items)} ảnh để duyệt."
 
             return self._image_job(run, flow, node, perform, batch=kind)
@@ -2089,35 +1719,27 @@ class Studio:
             excluded = {
                 item["id"] for item in run.image_jobs(plan) if item["kind"] == kind
                 if (quality := image_review.summary(run, plan, item, target, impact_limit=limit) or {}).get("issues")
-                or item.get("origin") == "vast-comfy" and not quality.get("checked")
+                or not quality.get("checked")
             }
             approved = run.approve_image_batch(kind, revisions, excluded=excluded)
-        self.release_completed_images(run)
         return approved
 
-    def release_completed_images(self, run):
-        if ChapterState(run).images_ok:
-            self.gpu_worker.control.close_parked(run.story_id, run.number)
+    def approve_image(self, run, tag: str, revision: str):
+        with self.jobs.while_idle(run.story_id, include_images=True):
+            plan = self._require_image_plan(ChapterState(run))
+            item = run.job(plan, tag)
+            self._image_inputs(run, plan, item, revision)
+            target = self._video_size(self._flows(run.story_id)["2"])
+            quality = image_review.summary(run, plan, item, target,
+                                           impact_limit=self.automation(run.story_id)["impactLimit"]) or {}
+            if not quality.get("checked") or quality["issues"]:
+                raise StoryError("Cần kiểm định ảnh và xử lý các lỗi trước khi duyệt.")
+            run.approve_image(tag, expected_revision=revision)
 
     def edit_scene_group(self, run, tag, revision, variant, staging, split_at):
         with self.jobs.while_idle(run.story_id, include_images=True):
             self._require_image_plan(ChapterState(run))
             return run.edit_scene_group(tag, revision, variant, staging, split_at)
-
-    def set_image_execution(self, run, tag, revision, execution):
-        with self.jobs.while_idle(run.story_id, include_images=True), self.store.lock(run.story_id, timeout=3):
-            plan = run.plan()
-            item = run.job(plan, tag)
-            if revision != run.image_request(plan, item)["revision"]:
-                raise StoryError("Ảnh vừa đổi. Nạp lại chỉ dẫn tiếng Anh.")
-            previous = item.get("prompt_exec", {}).get("exec_en")
-            if execution is None:
-                item.pop("prompt_exec", None)
-            else:
-                item["prompt_exec"] = {"mode": "override", "exec_en": visual_prompts.validate_english(execution)}
-            if item["file"] and previous != execution:
-                item["needs_regeneration"] = True
-            write_json(run.path / "image-jobs.json", plan)
 
     def start_image_audit(self, run, tag, revision, *, upscale=False):
         with self.jobs.while_idle(run.story_id, include_images=True):
@@ -2134,17 +1756,10 @@ class Studio:
                 if upscale:
                     self._resize_image(run, job, item, revision, target)
                     return f"Đã tăng kích thước {tag}. Mở ảnh để duyệt."
-                options = self.provider.options(choices.get("model", ""), choices.get("effort", ""))
-                options = self._audit_options(node, options)
+                self._require_image_router()
+                options = self._audit_options(node, choices)
                 job.configure_model(options)
-                if self.get_image_settings(run.story_id, flow)["settings"].get("imageProvider") == "vast":
-                    current = run.plan()
-                    report = image_review.inspect(run, current, run.job(current, tag), self.provider, job, options,
-                                                  min(90, self._ai_timeout(run, job)), target, scored=True,
-                                                  guidance="\n".join(filter(None, (node["description"], node["prompt"]))))
-                    job.result_saved()
-                else:
-                    report = self._audit_image(run, job, tag, options, target)
+                report = self._audit_image(run, job, tag, options, target)
                 if report.get("error"):
                     raise StoryError(report["error"])
                 return f"Đã kiểm tra khung {tag}."
@@ -2180,7 +1795,7 @@ class Studio:
                 plan = run.plan()
                 item = run.job(plan, tag)
                 has_gate = any(node["action"] == IMAGE_GATES["shot"] for node in self._flows(run.story_id)["2"]["nodes"])
-                if item.get("group") and has_gate:
+                if has_gate and (self.router_config.enabled or not isinstance(self.provider, ChatGPTLogin)):
                     self.start_image_audit(run, tag, run.image_request(plan, item)["revision"])
             elif kind == "audio":
                 import_audio(run, tag, path, origin=VBEE_ORIGIN if origin == "vbee" else "nhap-tep")

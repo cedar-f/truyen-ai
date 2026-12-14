@@ -52,9 +52,14 @@ Khởi động với `$duLieuNghiemThu` ở một cổng riêng. Giữ cửa s�
 
 ### Thử một lượt AI thật
 
-Dùng một chương thử ngắn để đo đúng chi phí và thời lượng ở máy nhận. Ví dụ nhập ba câu tự viết có một hành động và một lượt thoại. Mở **ChatGPT** để xác nhận kết nối. Xem tùy chọn model và kiểm tra giọng cục bộ qua **Giọng đọc** nếu muốn chạy đến MP4.
+Dùng một chương thử ngắn để đo thời lượng trên máy nhận. Nhập vài câu có hai nhân vật và một phụ kiện thay đổi trạng thái giữa hai khung. Mở **ChatGPT · 9Router** để kiểm tra kết nối và chọn model hỗ trợ thị giác. Chạy thử chỉ khi sẵn sàng tính lượt gọi thật.
 
-Chạy **Đọc hiểu** hoặc **Kiểm định** để kiểm tra kết nối và nhật ký trước, sau đó chọn **Run all with AI** nếu muốn thử hết chương. Kiểm tra kịch bản và báo cáo theo đoạn, việc lưu timeout và ngưỡng, ảnh đã duyệt, nguồn giọng, MP4/SRT và `published.json`. Chỉ đánh dấu nghiệm thu kết nối tạo ảnh nếu tài khoản và model đã chạy qua bước đó. Nếu quy trình dùng ảnh từ Gemini hoặc giọng nhập tay, xác nhận cổng dừng đúng và chạy tiếp sau khi nhập đầu vào. [Nhà cung cấp và điều kiện](tich-hop.md#nhà-cung-cấp-và-phạm-vi-hỗ-trợ).
+1. Trong Flow 2, kiểm tra vai thực sự lên hình và trạng thái phụ kiện trước khi duyệt.
+2. Trong Flow 3, duyệt mẫu nhân vật, gắn ảnh phụ kiện, duyệt nền. Kiểm tra danh sách tham chiếu của mỗi khung, bao gồm ảnh phong cách nếu đã chọn.
+3. Tạo một khung và đối chiếu nhận diện, vị trí, tư thế cùng trạng thái phụ kiện với ảnh gốc. Xem kiểm định và thử sửa đúng chi tiết cần đổi. Khi kiểm định lỗi, kiểm tra có thể chạy lại trên ảnh đã lưu.
+4. Mở **Giọng đọc** và hoàn tất các lượt lời trước khi dựng. Phát lại MP4, kiểm tra SRT và bản bàn giao. [Nhà cung cấp và điều kiện](tich-hop.md#nhà-cung-cấp-và-phạm-vi-hỗ-trợ).
+
+Chỉ đánh dấu kết nối tạo ảnh đạt khi đã nhận được ảnh thực tế. Phép kiểm tra model và các bài thử mô phỏng chưa xác minh được quyền tạo ảnh của tài khoản.
 
 ## Đối chiếu MP4 và phụ đề
 

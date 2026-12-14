@@ -12,7 +12,7 @@ from .prompt_library import prompt as render_prompt
 from .store import StoryError, digest, json_text, read_json, write_json
 from .visual_prompts import VI_MARKS
 
-REVIEW_CODES = ("background", "identity", "staging", "acting", "clarity", "other")
+REVIEW_CODES = ("background", "identity", "accessory", "staging", "acting", "clarity", "other")
 REVIEW_ISSUES = array(obj(code={"type": "string", "enum": list(REVIEW_CODES)}, message=TEXT))
 REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, prompt=TEXT)
 REFERENCE_REVIEW_SCHEMA = obj(issues=REVIEW_ISSUES, notes=array(TEXT), prompt=TEXT)
@@ -98,14 +98,13 @@ def _outside(first, second):
 
 
 def review_input(run, plan, item):
-    request = run.image_request(plan, item)
+    request = run.image_request(plan, item, for_review=True)
     source = run.store.asset(item["file"])
     references = [ref for ref in request["references"] if ref["file"] and ref["file"] != item["file"]]
-    inputs = [item["file"], item.get("image_basis"), request["prompt"], references]
+    inputs = [item["file"], item.get("image_basis"), request["prompt"], references,
+              render_prompt(f"image-audit-{item['kind']}"), REVIEW_CODES]
     if item["kind"] == "reference":
-        inputs.extend((REFERENCE_CHECKS, REFERENCE_REVIEW_SCHEMA))
-    if route := item.get("render_route"):
-        inputs.append(route)
+        inputs.append(REFERENCE_REVIEW_SCHEMA)
     revision = digest(json_text(inputs))
     return request, source, references, revision
 
@@ -175,19 +174,15 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
     roles = {"background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
-             "event": "Khung hồi tưởng gốc", **BOARDS,
+             "event": "Khung hồi tưởng gốc", "style": "Chỉ đối chiếu nét vẽ", **BOARDS,
              "base": "Ảnh gốc của biến thể bối cảnh", "layout": "Phác thảo bố cục"}
     attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]
-    attachments.extend(f"Ảnh {i}: {roles[ref['role']]} · {ref['name']} · {path.name}"
+    attachments.extend(f"Ảnh {i} (Mẫu {i - 1}) · {roles[ref['role']]} · {ref['name']} · {path.name}"
                        for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
     checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
                            attachments="\n".join(attachments), image=request["prompt"])
     if scored:
-        if deferred := item.get("render_route", {}).get("deferredCharacter"):
-            reference = next((ref for ref in references if ref.get("character_id") == deferred), None)
-            if reference:
-                guidance += "\n" + render_prompt("image-audit-deferred-identity", name=reference["name"], key=deferred)
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     guard = item.get("image_repair", {}).get("guard")
     if guard:
@@ -202,12 +197,16 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         result = json.loads(turn["text"])
         validate(result, schema, "Kiểm tra ảnh")
         issues = []
-        for row in result["issues"][:6]:
+        for row in result["issues"]:
             if not (message := row["message"].strip()[:400]):
-                continue
+                raise StoryError("Báo cáo có lỗi chưa mô tả. Cần kiểm định ảnh lại trước khi duyệt.")
             issue = {"code": row["code"], "message": message}
             if scored:
                 issue.update(severity=row["severity"], impact=issue_impact(row))
+                if row["code"] in {"identity", "accessory"}:
+                    # Only a concrete mismatch belongs to these codes. Cosmetic
+                    # observations go in notes, never through the auto-approval gate.
+                    issue.update(severity="error", impact=10)
                 if box := row["box"]:
                     try:
                         issue["box"] = mask_box([box[key] for key in ("left", "top", "right", "bottom")])

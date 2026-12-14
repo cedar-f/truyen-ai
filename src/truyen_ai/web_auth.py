@@ -100,7 +100,7 @@ class ChatGPTLogin:
             if response is None:
                 raise StoryError("Codex App Server đã dừng.")
             if "error" in response:
-                detail = str(response["error"].get("message", ""))[:420]
+                detail = self._error_text(response["error"].get("message", ""))[:420]
                 raise StoryError(f"Codex · {method} · {detail}")
             return response.get("result") or {}
         except Empty as exc:
@@ -108,6 +108,12 @@ class ChatGPTLogin:
         finally:
             with self.guard:
                 self.requests.pop(request_id, None)
+
+    def _error_text(self, message) -> str:
+        return str(message)
+
+    def _launch_config(self):
+        return [], None
 
     def _start(self) -> None:
         with self.lifecycle:
@@ -118,14 +124,16 @@ class ChatGPTLogin:
                 raise StoryError("Cần codex.exe trên PATH hoặc tham số --codex.")
             if self.scratch:
                 self.scratch.mkdir(parents=True, exist_ok=True)
+            arguments, environment = self._launch_config()
             with self.guard:
                 self.loaded.clear()
                 self.login_id = None
                 self.account_at = self.models_at = self.limits_at = 0
                 self.process = subprocess.Popen(
-                    [binary, "app-server", "--listen", "stdio://"],
+                    [binary, "app-server", "--listen", "stdio://", *arguments],
                     cwd=self.scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    env=environment,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 threading.Thread(target=self._read, args=(self.process,), daemon=True).start()
@@ -384,7 +392,7 @@ class ChatGPTLogin:
                     raise CodexTimeout("Codex hết thời gian chờ.")
                 if status != "completed":
                     error = final.get("error") or {}
-                    raise StoryError(str(error.get("message") or "Codex chưa hoàn tất công việc.")[:700])
+                    raise StoryError(self._error_text(error.get("message") or "Codex chưa hoàn tất công việc.")[:700])
                 result = {"thread": thread_id, "usage": usage, "model": actual_model}
                 if expect_image:
                     image_item = image_item or next((it for it in reversed(final.get("items", []))

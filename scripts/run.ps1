@@ -1,7 +1,13 @@
 $ErrorActionPreference = 'Stop'
 $projectDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$python = if ($env:TRUYEN_AI_PYTHON) { $env:TRUYEN_AI_PYTHON } else {
-    Join-Path $projectDir '.runtime/venv/Scripts/python.exe'
+$runtimePython = '.runtime/venv/Scripts/python.exe'
+$python = if ($env:TRUYEN_AI_PYTHON) {
+    $env:TRUYEN_AI_PYTHON
+} elseif (Test-Path -LiteralPath (Join-Path $projectDir $runtimePython) -PathType Leaf) {
+    Join-Path $projectDir $runtimePython
+} else {
+    # A worktree can share the original installation while loading its own sources and data.
+    Join-Path (Split-Path -Parent $projectDir) "truyen-ai/$runtimePython"
 }
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Chay .\scripts\setup.ps1 truoc.'

@@ -1,0 +1,1 @@
+Mẫu nét vẽ chỉ quyết định cách đi nét, độ đậm nhạt, cách tô màu, chất liệu và xử lý ánh sáng. Không sao chép gương mặt, đặc điểm nhận diện, tóc, quần áo, phụ kiện, dáng, góc máy, bối cảnh hay chữ từ mẫu nét vẽ. Nhận diện từng vai và hình dáng từng phụ kiện luôn theo ảnh đã duyệt riêng của vai đó. Với nhân vật chưa có ảnh gốc, dựng tạo hình mới theo hồ sơ và mô tả của nhân vật.

@@ -1,6 +1,6 @@
 # Flow 2 — Dựng chi tiết một chương
 
-Trong [Studio v3](docs/v3.md), Đọc hiểu có thể dùng Gemini qua Antigravity. Nhánh hình tách bước tạo và duyệt cho từng nhóm mẫu nhân vật, bối cảnh và khung truyện khi dự án chọn Vast.ai. Codex chuẩn bị mô tả tiếng Việt và chỉ dẫn thực thi tiếng Anh. Studio dùng chung một máy trong lượt ảnh và lưu ngay từng kết quả.
+Trong [Studio v5](docs/web-studio.md), Flow 2 đọc, viết và duyệt kịch bản. Flow 3 tiếp nhận nội dung, dựng hình và ráp video. Các lệnh CLI bên dưới tiếp tục dùng chung script từng chương cho cả hai giai đoạn.
 
 Flow 2 nhận một chương và hồ sơ liên quan từ [Flow 1 — Điều phối các bộ truyện](flow-01-ca-bo.md). Kết quả được lưu theo mã bộ, mã chương và mã cảnh.
 
@@ -20,26 +20,21 @@ flowchart TD
 
     T --> E["Tạo hoặc nhập giọng theo từng lượt lời"]
     T --> F["Nạp hồ sơ có nguồn, chia cụm và lập storyboard"]
-    F --> J["Vast.ai tạo hoặc lấy mẫu nhân vật"]
+    F --> J["Lấy mẫu đã duyệt hoặc tạo mẫu nhân vật bằng ChatGPT qua 9Router"]
     J --> JC["ChatGPT duyệt mẫu nhân vật"]
     F --> G{"Cụm cảnh có bối cảnh đã duyệt?"}
     G -->|Có| H["Dùng ảnh chuẩn và phiên bản tương ứng"]
-    G -->|Chưa có| I["Vast.ai dựng bối cảnh mới"]
+    G -->|Chưa có| I["ChatGPT qua 9Router dựng bối cảnh mới"]
     I --> IC["ChatGPT duyệt bối cảnh"]
     JC --> Y{"Cách gắn nguồn của khung"}
     H --> Y
     IC --> Y
     Y -->|Chiếu lại sự kiện| L
-    Y -->|Dựng mới| ARA{"LoRA cho khung một nhân vật"}
-    ARA -->|Bản đã bật| ARB["Nạp LoRA cho đúng mẫu"]
-    ARA -->|Bật tự tạo và còn thiếu| ARC["Tạo và kiểm ảnh train, train trên Vast.ai"]
-    ARC -->|File đã lưu trên host| ARB
-    ARA -->|Dùng ảnh mẫu| K["Sinh ảnh với góc máy, vật mốc và đạo cụ của khung"]
-    ARC -->|Ảnh train chưa đủ đạt| K
-    ARB --> K
+    Y -->|Dựng mới| ARA["Tự gắn ảnh nhân vật, phụ kiện, phong cách và bối cảnh liên quan"]
+    ARA --> K["ChatGPT qua 9Router vẽ đúng khung theo prompt"]
     K --> P{"ChatGPT kiểm nhận diện, động tác và nền"}
     P -->|Cần xem lại| Q["Hiện vấn đề và prompt sửa trong Studio"]
-    Q -->|Sửa vùng hoặc cả ảnh trên máy đang thuê| K
+    Q -->|Đính kèm ảnh cần sửa và các mẫu liên quan| K
     P -->|Duyệt ảnh| L["Ghép trang truyện theo lượt giọng và xuất phụ đề"]
     Q -->|Duyệt sau khi tự xem| L
     E --> L
@@ -57,8 +52,8 @@ flowchart TD
 - Ghi rõ cảnh thuộc hiện tại, hồi tưởng hay suy nghĩ. Dùng địa điểm neo và lời chuyển mỗi khi nhân vật rời hoặc quay về hiện tại.
 - Tách lời kể, thoại nhân vật và lời bình. Lời bình bám sự kiện của cảnh, làm rõ động cơ hoặc hệ quả trong phạm vi người xem đã biết. Ghi nhịp đọc và khoảng nghỉ theo lượt.
 - Trong Web Studio, **Chạy toàn flow** áp dụng bản sửa AI rồi kiểm định lại. Studio lặp khi còn lỗi, dừng để bạn xem nếu còn góp ý, hoặc tự duyệt khi báo cáo sạch. Bạn có thể chọn **AI sửa tất cả lỗi** hay **AI sửa tất cả lỗi và góp ý** để sửa và kiểm định một lượt ở bước duyệt.
-- **Run all with AI** kiểm định có bằng chứng và dùng tối đa 3 lượt kiểm định với 2 lượt vá đúng vị trí. Lượt sau tập trung vào phần đã sửa. Khi hết mục chặn, Studio tự duyệt và đi tiếp. Nếu bản thử không cải thiện, Studio giữ bản tốt hơn và báo cần xem. Ngưỡng mặc định 4/10 và timeout chỉnh được khi khởi chạy. [Cách kiểm định và giữ bản tốt hơn](docs/v3.md#kiểm-định-và-giữ-bản-tốt-hơn).
-- Sơ đồ đặt **Giọng đọc** ngang hàng với **Chuẩn bị tạo hình**. **Duyệt mẫu nhân vật** và **Dựng bối cảnh** kế thừa độc lập từ storyboard. **Duyệt khung truyện** đợi cả hai đầu vào và **Dựng video** đợi cả khung lẫn giọng. Trong lượt chạy tự động, nhánh giọng cục bộ có thể chạy song song với nhánh hình. Vast.ai dùng một máy tại một thời điểm.
+- Khi chạy kịch bản tự động, Studio đối chiếu báo cáo trước và sau khi sửa. Nếu bản thử không cải thiện, Studio giữ bản tốt hơn để bạn xem. Có thể chỉnh ngưỡng ảnh hưởng và thời gian chờ khi khởi chạy. [Vòng kiểm định và lịch sử sửa](docs/web-studio.md#vòng-kiểm-định-và-lịch-sử-sửa).
+- **Giọng đọc** và **Chuẩn bị tạo hình** cùng lấy kịch bản đã duyệt làm đầu vào. **Duyệt khung truyện** đợi mẫu nhân vật và nền của cảnh. **Dựng video** đợi đủ khung và giọng.
 - Tạo âm thanh theo từng lượt lời bằng giọng đã chốt cho vai. Dùng lời đã duyệt và thời lượng âm thanh thực để căn hình và phụ đề.
 
 ## Đầu ra tại mỗi cổng
@@ -76,15 +71,13 @@ Nếu dùng **Run all with AI**, bước thiếu đầu vào thủ công vẫn d
 
 ## Dựng bối cảnh và kiểm tra khung truyện
 
-Trong Studio v2, chọn hồ sơ tạo hình và vật mốc ở storyboard trước khi sinh khung. Khi kể lại một sự kiện đã duyệt, chọn dùng ảnh gốc hoặc vẽ góc khác từ cùng khung nguồn. Flow có thể tạo giọng độc lập trong lúc xử lý ảnh. [Cấu hình và quy trình v2](docs/v2.md).
+Chọn hồ sơ tạo hình và vật mốc ở **Flow 3 → Storyboard** trước khi sinh khung. Khi kể lại một sự kiện đã duyệt, chọn dùng ảnh gốc hoặc vẽ góc khác từ cùng khung nguồn. [Cấu hình 9Router](docs/web-studio.md#chatgpt-và-model).
 
 1. **Chuẩn bị tạo hình.** Studio gom các khung liền nhau theo địa điểm, mạch thời gian và lớp kể. Khi dùng Codex, AI đọc theo nhóm tối đa sáu khung để đề xuất thêm mốc tách, bố cục, ánh sáng và biến thể. Prompt nền, mẫu nhân vật và từng khung được điền sẵn. Chọn **Từ kịch bản trên máy** tại **Cấu hình bước** nếu muốn chuẩn bị prompt cục bộ.
 2. **Duyệt mẫu nhân vật.** Chương kế thừa ảnh nhận diện đã duyệt. Mẫu mới chốt khuôn mặt, tỷ lệ và góc nhìn. Ngoại trang và đạo cụ lấy từ đúng thời điểm trong kịch bản.
 3. **Dựng bối cảnh.** Mở từng cụm để xem bố trí đầu cảnh, hướng nhìn, ánh sáng và biến thể. Studio dùng lại ảnh chuẩn đã duyệt. Với địa điểm mới, tạo hoặc nhập ảnh rồi duyệt để lưu vào **Hồ sơ bộ truyện**. Bạn có thể đổi biến thể hoặc tách cụm từ khung được chọn.
-4. **Duyệt khung truyện.** Mỗi khung dùng nền và nhận diện các vai lên hình. Mở **Chi tiết cần giữ và thay đổi** để xem bố cục kế thừa, biểu cảm, hành động và góc máy riêng. Với Qwen, Studio ưu tiên ảnh cần sửa, nền hoặc khung hồi tưởng và các mẫu nhận diện trong giới hạn ba ảnh tham chiếu. **Chạy tất cả** xử lý các khung sẵn sàng.
-5. **Xem cảnh báo.** ChatGPT kiểm kích thước, nền, nhận diện, cử chỉ và độ rõ. **Run all with AI** dùng vòng sửa ảnh theo ngưỡng và kiểm định lại tối đa hai lần trong giới hạn thuê. Chọn sửa vùng với lỗi khoanh được. Lỗi bố cục hoặc góc máy đi qua sửa cả ảnh. Chế độ thường chờ người duyệt. Khi dừng, Studio lưu ảnh đã có và chỉ tiếp tục phần còn thiếu.
-
-Với profile Qwen FP8 và **Tự tạo và nạp LoRA khi thiếu**, Studio chuẩn bị LoRA cho tạo hình đã duyệt của khung một nhân vật rồi dựng tiếp trên cùng máy. File đã nhập và bật được ưu tiên dùng lại. [Vận hành nhánh LoRA](docs/v3.md#tự-tạo-và-nạp-lora-trong-run-all-with-ai).
+4. **Duyệt khung truyện.** Mở **Chỉnh storyboard và phụ kiện** để xem các lựa chọn của khung. Studio tự gắn ảnh theo vai, phụ kiện, nền và phong cách. Khi sửa, ảnh cần sửa đi đầu. Mở **Ảnh tham chiếu** để đối chiếu danh sách trước khi gửi.
+5. **Xem cảnh báo.** Studio kiểm kích thước và tỷ lệ. ChatGPT so hình với các mẫu, góc máy, biểu cảm và trạng thái phụ kiện trong kịch bản. Khi còn sai, chỉnh prompt sửa và tạo lại đúng khung. Nếu yêu cầu hết thời gian, kiểm tra lịch sử 9Router trước khi thử lại.
 
 Trong các nhịp kể của cùng một vai, prompt luân phiên cỡ cảnh và góc máy, giữ địa hình, ánh sáng và ngoại trang. Khi ráp video, Studio ghép tối đa ba khung liền nhau có cùng bối cảnh và lớp kể. Bản xuất hiện tại tắt bong bóng thoại, dùng giọng đọc và phụ đề để truyền tải lời. Thay đổi bố cục chỉ cần dựng lại từ ảnh và giọng đã có.
 

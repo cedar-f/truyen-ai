@@ -1,17 +1,20 @@
 """Starting profiles for Studio tasks. The connected catalog decides availability."""
 
+QA_MODEL = "cx/gpt-6.3-astra"
+QA_EFFORT = "xhigh"
+QA = {"models": (QA_MODEL,), "effort": QA_EFFORT}
 FAST = ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol")
 WRITING = ("gpt-6.2-astra", *FAST)
 
 MODEL_SUGGESTIONS = {
     "read": {"models": FAST, "effort": "medium", "reason": "Thử Vừa cho đoạn rõ người nói và trình tự. Dùng Cao cho hồi tưởng và lời kể lồng nhau."},
     "write": {"models": WRITING, "effort": "high", "reason": "Ưu tiên giữ động cơ, chủ ngữ, giọng nhân vật và lời bình có căn cứ."},
-    "review": {"models": WRITING, "effort": "high", "reason": "Đối chiếu kịch bản với nguồn, người nói và mốc truyện."},
-    "approve-script": {"models": WRITING, "effort": "high", "reason": "Hồ sơ đề xuất dành cho lượt sửa bằng AI. Khi tự duyệt, dùng bản xem của Studio."},
+    "review": {**QA, "reason": "Đối chiếu kịch bản với nguồn, người nói và mốc truyện."},
+    "approve-script": {**QA, "reason": "Hồ sơ đề xuất dành cho lượt sửa bằng AI. Khi tự duyệt, dùng bản xem của Studio."},
     "art": {"models": WRITING, "effort": "high", "reason": "Dựng nhịp ảnh, nguồn hồi tưởng và bố trí trước khi sinh ảnh."},
-    "approve-characters": {"models": FAST, "effort": "medium", "reason": "Codex gọi ImageGen theo hồ sơ đã duyệt. Tăng mức duyệt ảnh khi đối chiếu nhiều góc khó."},
-    "approve-sets": {"models": FAST, "effort": "medium", "reason": "Tạo nền từ mặt bằng và các mốc cố định của cảnh."},
-    "gemini": {"models": FAST, "effort": "medium", "reason": "Tạo từng khung bằng ImageGen và bộ ảnh tham chiếu đã chọn."},
+    "approve-characters": {**QA, "reason": "Đối chiếu nhận diện, ngoại trang và phụ kiện với mẫu gốc."},
+    "approve-sets": {**QA, "reason": "Kiểm tra mốc nền và ánh sáng của bối cảnh."},
+    "gemini": {**QA, "reason": "Đối chiếu từng khung với kịch bản và ảnh tham chiếu."},
     "ai": {"models": FAST, "effort": "medium", "reason": "Điều chỉnh theo mức độ khó trong mô tả công việc."},
     "project": {"label": "Hồ sơ đã duyệt", "reason": "Studio lấy hồ sơ đã lưu theo bộ truyện."},
     "chapter": {"label": "Theo Flow 2", "reason": "Dùng cấu hình của mỗi bước trong chương."},

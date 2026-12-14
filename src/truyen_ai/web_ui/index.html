@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f8fc">
-  <title>Truyện AI Studio</title>
+  <title>Truyện AI Studio v5</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
@@ -12,28 +12,18 @@
 <body>
   <header class="studio-header">
     <div class="topbar">
-    <a href="/" class="brand" aria-label="Truyện AI Studio v3"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio v3</strong></span></a>
+    <a href="/" class="brand" aria-label="Truyện AI Studio v5"><span class="brand-mark" aria-hidden="true">✦</span><span>Truyện AI <strong>Studio v5</strong></span></a>
     <div class="account-bar">
-      <button class="account-button" id="jobs-button" type="button" data-action="active-jobs">Công việc<span id="jobs-count"></span></button>
+      <button class="account-button" id="jobs-button" type="button" data-action="active-jobs">Công việc<span id="jobs-count"></span><small id="jobs-current" aria-live="polite"></small></button>
       <button class="quota-button" id="quota-button" type="button" data-action="account">
         <span>Hạn mức Codex</span><strong id="quota-value">—</strong>
         <span class="mini-meter" aria-hidden="true"><span id="quota-fill"></span></span>
       </button>
-      <button class="account-button" id="account-button" type="button" data-action="account"><span class="account-dot"></span>ChatGPT</button>
+      <button class="account-button" id="account-button" type="button" data-action="account"><span class="account-dot"></span>Codex</button>
+      <button class="account-button" id="nine-router-button" type="button" data-action="9router"><span class="account-dot"></span>ChatGPT · 9Router</button>
       <button class="account-button" id="gemini-button" type="button" data-action="gemini-account"><span class="account-dot"></span>Gemini</button>
     </div>
     </div>
-    <section class="vast-bar" aria-label="Điều khiển Vast.ai">
-      <div class="vast-state"><strong>Vast.ai</strong><span id="vast-state" role="status">Đang kiểm tra</span>
-        <span id="vast-countdown" class="muted"></span></div>
-      <form class="vast-controls" id="vast-controls" data-form="vast-idle">
-        <label><input type="checkbox" name="enabled"> Destroy if idle</label>
-        <label><input type="number" name="minutes" min="1" max="180" value="10" aria-label="Số phút nhàn rỗi" required> phút</label>
-        <button class="button small" type="submit">Lưu</button>
-        <button class="button small danger" id="vast-force" type="button" data-action="vast-force"
-          title="Thu hồi máy Vast.ai ngay, kể cả khi đang tạo ảnh hoặc train">Force destroy</button>
-      </form>
-    </section>
   </header>
   <div class="shell">
     <aside class="sidebar" aria-label="Dự án và chương">
@@ -42,9 +32,6 @@
         <nav class="side-items" id="project-list" aria-label="Dự án"></nav>
         <div id="project-actions" class="sidebar-project-actions" hidden>
           <button type="button" class="button small" data-action="project-style">Phong cách hình ảnh</button>
-          <button type="button" class="button small" data-action="project-images">Cấu hình ảnh</button>
-          <button type="button" class="button small" data-action="lora-library" hidden>Thư viện LoRA</button>
-          <button type="button" class="button small" data-action="style-lora">Style LoRA</button>
           <button type="button" class="button small danger" data-action="trash-project">Xóa dự án</button>
         </div>
       </div>
@@ -56,8 +43,7 @@
         <button class="side-row" type="button" data-action="page" data-value="flow"><span class="nav-icon" aria-hidden="true">▤</span>Quy trình</button>
         <button class="side-row" type="button" data-action="page" data-value="library"><span class="nav-icon" aria-hidden="true">◫</span>Thư viện video</button>
         <button class="side-row" type="button" data-action="page" data-value="usage"><span class="nav-icon" aria-hidden="true">▥</span>Nhật ký token</button>
-        <button class="side-row" type="button" data-action="gpu-history"><span class="nav-icon" aria-hidden="true">▧</span>Nhật ký GPU</button>
-        <button class="side-row" type="button" data-action="panel" data-value="chat" id="side-chat"><span class="nav-icon" aria-hidden="true">✦</span>Chat Codex</button>
+        <button class="side-row" type="button" data-action="panel" data-value="chat" id="side-chat"><span class="nav-icon" aria-hidden="true">✦</span>Chat AI</button>
         <button class="side-row" type="button" data-action="page" data-value="trash"><span class="nav-icon" aria-hidden="true">▱</span>Thùng rác</button>
         <button class="side-row" id="project-settings" type="button" data-action="settings"><span class="nav-icon" aria-hidden="true">⚙</span>Cài đặt dự án</button>
       </nav>

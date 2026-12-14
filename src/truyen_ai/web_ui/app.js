@@ -1,11 +1,12 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
-  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair, vastPricing, vastPriceKey, projectImageForm,
-  imageCreation, imageApproval, loraLibrary, loraTask} from "/panels.js";
+  imageLocked, imageBatchApprovable, imageRepairText, keepImageRepair,
+  imageCreation, imageApproval, chapterHandoff, narrativeDetails} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
+import {flowThree, visualTabs} from "/flow_three.js";
 
 const $ = selector => document.querySelector(selector);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -58,7 +59,7 @@ const nodeIcons = {project:"▤", chapter:"↳", handoff:"↗", read:"≡", writ
 const app = {
   geminiAccount: {state:"unavailable",groups:[]},
   geminiModels: [],
-  vastQuotes: new Map(),
+  flow3ByChapter:new Map(),
   boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
   node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
@@ -91,25 +92,6 @@ async function request(path, options = {}) {
   return value;
 }
 
-async function refreshVastControl(sync = false) {
-  const data=await request("/api/vast/control");
-  const form=$("#vast-controls"), pill=$("#vast-state"), timer=$("#vast-countdown");
-  if (sync || !form.dataset.dirty) {
-    form.elements.enabled.checked=data.enabled;
-    form.elements.minutes.value=data.minutes;
-  }
-  const machine=data.instance;
-  const labels={requesting:"Đang thuê",starting:"Đang khởi động",provisioning:"Đang cài ComfyUI",
-    training:"Đang train LoRA",rendering:data.busy?"Đang tạo ảnh":"Đang giữ máy",reviewing:"Chờ kiểm định",
-    destroying:"Đang thu hồi","cleanup-pending":"Chưa xác nhận thu hồi",destroyed:"Đã thu hồi","not-created":"Chưa thuê máy"};
-  const status=data.recovering?"Đang đối soát":machine?(labels[machine.state]||machine.state):"Chưa thuê máy";
-  const detail=machine?.instanceId?" · "+machine.gpu+" #"+machine.instanceId:"";
-  if (pill.textContent!==status+detail) pill.textContent=status+detail;
-  pill.dataset.tone=data.recovering || machine?.state==="destroying" || machine?.state==="cleanup-pending"
-    ?"warning":machine?.instanceId && machine.state!=="destroyed"?"active":"";
-  pill.title=data.notice || machine?.destroyReason || "";
-  timer.textContent=data.idleSecondsLeft==null?"":"Thu hồi sau "+durationText(data.idleSecondsLeft);
-}
 const query = values => new URLSearchParams(values).toString();
 const context = values => ({story:app.story, chapter:app.chapter, ...values});
 const action = (path, values = {}) => request("/api/"+path,{body:context(values)});
@@ -133,24 +115,43 @@ function saveSelection() {
 function currentProject() {
   return app.boot.projects.find(project=>project.id===app.story);
 }
-function steps() {
-  return app.data?.steps[app.scope] || [];
+const chapterScopes={"1":"Cả bộ","2":"Kịch bản chương","3":"Dựng hình chương"};
+const scriptActions=["read","write","review","approve-script"];
+// Both chapter tabs operate on the same saved DAG. A script belongs to
+// Flow 2 in the UI, while the matching production branch belongs to Flow 3.
+const storedScope = (scope=app.scope) => scope==="3"?"2":scope;
+function rowsForTab(rows, scope, ids) {
+  if (scope==="1") return rows;
+  return rows.filter(row=>{
+    const script=ids?ids.includes(row.id):scriptActions.includes(row.action);
+    return scope==="2"?script:!script;
+  });
+}
+function steps(scope=app.scope) {
+  return rowsForTab(app.data?.steps[storedScope(scope)]||[],scope,app.data?.contentSteps);
+}
+function editRows() {
+  return rowsForTab(app.edit.nodes,app.scope,app.edit.contentSteps);
+}
+function jobTab(job) {
+  if (job?.scope==="2" && steps("3").some(node=>node.id===job.step)) return "3";
+  return job?.scope;
 }
 function currentNode() {
-  if (app.edit) return app.edit.nodes.find(node=>node.id===app.node);
+  if (app.edit) return editRows().find(node=>node.id===app.node);
   return steps().find(node=>node.id===app.node);
 }
 function chooseNode() {
   const rows=steps();
   const waiting = rows.find(row=>row.status==="waiting");
-  app.node=(waiting || rows.find(row=>row.action==="render" && app.data.videos.length) ||
-    rows.find(row=>row.action==="chapter") || rows.find(row=>row.status==="ready") || rows[0])?.id || "";
+  app.node=(waiting || rows.find(row=>row.action==="chapter") ||
+    rows.find(row=>row.status==="ready") || rows.find(row=>row.action==="approve-script") || rows[0])?.id || "";
 }
 function stepRun(node) {
   const job=app.flowJob;
-  const key=app.scope+":"+node.id;
+  const key=storedScope()+":"+node.id;
   let latest=job?.stepRuns?.[key];
-  if (job && !job.stepRuns && job.scope===app.scope && job.step===node.id && ["waiting","error"].includes(job.state)) {
+  if (job && !job.stepRuns && job.scope===storedScope() && job.step===node.id && ["waiting","error"].includes(job.state)) {
     latest={job:job.id,state:job.state,ended:job.ended,message:job.message,models:job.model?[job.model]:[]};
   }
   const saved=node.lastRun;
@@ -162,15 +163,15 @@ function stepRun(node) {
   return latest && timestamp(latest)>=timestamp(saved)?latest:saved;
 }
 function visibleState(node) {
-  if ([app.imageJob,app.voiceJob].some(job=>live(job)&&job.scope===app.scope&&job.step===node.id)) return "running";
+  if ([app.imageJob,app.voiceJob].some(job=>live(job)&&job.scope===storedScope()&&job.step===node.id)) return "running";
   const actual=app.flowJob;
   const run=stepRun(node);
-  if (live(actual) && !actual.stepRuns && actual.scope===app.scope && actual.step===node.id) return "running";
+  if (live(actual) && !actual.stepRuns && actual.scope===storedScope() && actual.step===node.id) return "running";
   if (live(actual) && run?.job===actual.id) {
     if (run.state==="running" || run.state==="done") return run.state;
     if (run.state==="waiting" && node.status!=="done") return "waiting";
   }
-  if (actual?.state==="waiting" && actual.scope===app.scope && actual.step===node.id && node.status!=="done") return "waiting";
+  if (actual?.state==="waiting" && actual.scope===storedScope() && actual.step===node.id && node.status!=="done") return "waiting";
   if (run?.state==="error" && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return "error";
   if (["paused","cancelled"].includes(run?.state) && ["ready","waiting"].includes(node.status) && run.mark===node.mark) return run.state;
   return node.skipped?"skipped":node.status;
@@ -195,11 +196,10 @@ async function loadView(preserve = true) {
     app.chatId=data.chatId??"";
     if (data.chatJob) app.chatJobs.set(data.chatId,laterJob(currentChatJob(),data.chatJob));
     const stopped=data.flowJob;
-    const pending=stopped?.state==="waiting" && data.steps[stopped.scope]?.find(
+    const pending=stopped?.state==="waiting" && stopped.scope===storedScope() && steps().find(
       row=>row.id===stopped.step && row.status==="waiting",
     );
     if (!preserve && pending) {
-      app.scope=stopped.scope;
       app.node=pending.id;
       app.tab="studio";
     } else if (!preserve || !currentNode()) chooseNode();
@@ -225,7 +225,7 @@ async function selectProject(story) {
 async function selectChapter(number) {
   app.chapter=Number(number); app.edit=null; app.tab="studio";
   resetChapterView();
-  if (app.page==="library") app.page="flow";
+  app.page="flow";
   await loadView(false);
 }
 function resetChapterView() {
@@ -257,6 +257,13 @@ async function showPage(page) {
   render();
 }
 
+function currentFlow3() {
+  const key=chapterKey();
+  const state=app.flow3ByChapter.get(key)||{tab:"storyboard",scene:"",filter:""};
+  app.flow3ByChapter.set(key,state);
+  return state;
+}
+
 async function loadUsage(page=1) {
   const epoch=++app.usageEpoch;
   const {fromDate,toDate,...selected}=app.usageFilters;
@@ -271,18 +278,31 @@ async function loadUsage(page=1) {
   if (epoch===app.usageEpoch && app.page==="usage") app.usage=data;
 }
 
+const runStates={queued:"Chờ chạy",running:"Đang chạy",paused:"Tạm dừng",waiting:"Chờ duyệt",cancelled:"Đã hủy"};
 function renderActiveJobs() {
+  const [first]=app.activeJobs;
+  const current=first?.stopRequested==="cancel"?"Đang hủy":first?.phase;
   $("#jobs-count").textContent=app.activeJobs.length?String(app.activeJobs.length):"";
+  const activeLabel=current||first?.stepTitle||"";
+  const summary=$("#jobs-current");
+  if (summary.textContent!==activeLabel) summary.textContent=activeLabel;
+  $("#jobs-button").title=activeLabel||"Xem công việc đang chạy";
   const area=$("#active-jobs-list");
   if (!area) return;
-  const labels={flow:"Quy trình",image:"Hình ảnh",chat:"Chat Codex",repair:"Sửa kịch bản",audition:"Nghe thử",
-    voice:"Giọng đọc",research:"Nghiên cứu tạo hình",lora:"LoRA"};
+  const labels={flow:"Quy trình",cluster:"Cụm chương",image:"Hình ảnh",chat:"Chat AI",repair:"Sửa kịch bản",audition:"Nghe thử",
+    voice:"Giọng đọc",research:"Hồ sơ tạo hình"};
   const rows=app.activeJobs.map(job=>{
     const project=app.boot.projects.find(row=>row.id===job.story);
-    const step=app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
+    const step=job.stepTitle||app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
+    const state=job.state, progress=job.progress||job.value||{};
+    const phase=job.stopRequested==="cancel"?"Đang hủy":job.phase;
+    const chapter=job.kind==="cluster"?"Chương "+job.firstChapter+"–"+job.lastChapter:job.chapter?"Chương "+job.chapter:"";
+    const details=[runStates[state]||state,phase,
+      progress.total>0&&progress.completed!=null?progress.completed+"/"+progress.total:"",
+      progress.total>0?progress.current:""].filter(Boolean);
     return '<article class="job-list-row"><div><h3>'+h(step+(job.imageId?" · "+job.imageId:""))+
-      '</h3><p class="muted">'+h((project?.title||job.story)+(job.kind==="lora"?"":" · Tập "+job.chapter))+
-      '</p></div>'+stopButtons(job)+'</article>';
+      '</h3><p class="muted">'+h([project?.title||job.story,chapter].filter(Boolean).join(" · "))+
+      '</p><p>'+h(details.join(" · "))+'</p></div>'+stopButtons(job)+'</article>';
   }).join("");
   const contents=rows||'<p class="muted">Hiện không có công việc nào đang chạy.</p>';
   if (area.innerHTML!==contents) area.innerHTML=contents;
@@ -292,6 +312,58 @@ async function refreshActiveJobs() {
   const jobs=await request("/api/active-jobs");
   app.activeJobs=jobs;
   renderActiveJobs();
+  await refreshClusters();
+}
+
+async function refreshClusters() {
+  const area=$("#cluster-runs");
+  if (!area || !app.story) return;
+  const story=app.story;
+  const [runs,handoffs]=await Promise.all([request("/api/clusters?"+query({story})),
+    app.data.contentSteps?request("/api/handoffs?"+query({story})):Promise.resolve([])]);
+  if (story!==app.story || area!==$("#cluster-runs")) return;
+  app.clusterRuns=runs;
+  const overview=$("#chapter-handoffs");
+  if (overview && handoffs.length) {
+    const content='<table class="chapter-handoff-table"><thead><tr><th scope="col">Chương</th>'+
+      '<th scope="col">Bàn giao nội dung</th><th scope="col">Bàn giao bản dựng</th></tr></thead><tbody>'+
+      handoffs.map(row=>'<tr'+(row.chapter===app.chapter?' class="selected"':"")+'><th scope="row">'+
+        '<button type="button" class="button small" data-action="chapter" data-value="'+h(row.chapter)+'"'+
+        (row.chapter===app.chapter?' aria-current="true"':"")+'>Chương '+h(row.chapter)+' · '+h(row.title)+'</button></th><td>'+
+        (row.content?'Đã bàn giao · <code>'+h(row.content.revision.slice(0,12))+'</code>':'Chờ duyệt kịch bản')+
+        '</td><td>'+(row.render?(row.render.current?'Đã bàn giao':'Bản dựng phiên bản trước'):'Chưa có bản dựng')+
+        '</td></tr>').join("")+'</tbody></table>';
+    if (overview.innerHTML!==content) overview.innerHTML=content;
+  }
+  const phases={content:"Nội dung","content-complete":"Đã bàn giao nội dung",production:"Sản xuất","queued-production":"Chờ nhánh sản xuất",
+    "visual-prep":"Chuẩn bị storyboard",images:"Dựng hình bằng ChatGPT",export:"Xuất chương",review:"Chờ xử lý"};
+  const rows=runs.slice(0,8).map(run=>{
+    const chapters=run.chapters||[];
+    const done=chapters.filter(chapter=>chapter.content==="done").length;
+    const published=chapters.filter(chapter=>chapter.production==="done").length;
+    const count=run.lastChapter-run.firstChapter+1;
+    const active=["queued","running"].includes(run.state);
+    const state=active?"running":run.state==="interrupted"?"paused":run.state;
+    const visual=chapters.some(chapter=>chapter.images&&chapter.images!=="queued")?
+      ' · Ảnh '+chapters.filter(chapter=>chapter.images==="done").length+'/'+count:"";
+    const imageJob=chapters.find(chapter=>chapter.images==="running"&&chapter.imageProgress?.total);
+    const imageInfo=imageJob?' · Chương '+h(imageJob.chapter)+' '+h(imageJob.imageProgress.completed)+'/'+
+      h(imageJob.imageProgress.total)+" ảnh":"";
+    const assetRows=visual?'<details><summary>Tiến độ dựng hình theo chương</summary><ul>'+
+      chapters.map(chapter=>'<li>'+statusIcon(chapter.images==="queued"?"ready":chapter.images)+
+        ' Chương '+h(chapter.chapter)+(chapter.message?' · '+h(chapter.message):'')+' '+
+        button("Mở chương","cluster-chapter","small",chapter.chapter)+'</li>').join("")+'</ul></details>':"";
+    return '<article class="job-list-row"><div><h3>'+statusIcon(state)+' Chương '+h(run.firstChapter)+"–"+
+      h(run.lastChapter)+'</h3><p class="muted">Nội dung '+done+'/'+count+visual+
+      (run.contentOnly?"":' · Sản xuất '+published+'/'+count)+
+      (phases[run.phase]?' · '+h(phases[run.phase]):'')+imageInfo+'</p>'+
+      (run.message?'<p>'+h(run.message)+'</p>':'')+assetRows+'</div><div class="actions">'+
+      (run.currentChapter?button("Mở chương","cluster-chapter","small",run.currentChapter):'')+
+      (active?stopButtons(run):run.state==="done"?'':
+        button("Tiếp tục cụm","resume-cluster","small",run.firstChapter+":"+run.lastChapter))+'</div></article>';
+  }).join("");
+  const contents=rows?'<h2>Cụm chương</h2>'+rows:"";
+  if (area.innerHTML!==contents) area.innerHTML=contents;
 }
 function nav() {
   const project=currentProject();
@@ -305,7 +377,6 @@ function nav() {
   $("#new-chapter").disabled=!project;
   $("#project-settings").disabled=!project;
   $("#project-actions").hidden=!project;
-  $("#project-actions [data-action='lora-library']").hidden=!app.boot.loraLibrary;
   $("#project-actions [data-action='project-style']").disabled=live(app.flowJob);
   $("#side-chat").disabled=!app.data||!!app.edit;
   $("#side-chat").classList.toggle("selected",app.page==="flow"&&app.panel==="chat");
@@ -318,13 +389,13 @@ function pageHeader(title, subtitle, actions="") {
 }
 
 function flowBands(rows) {
-  const depth=new Map(), bands=[];
+  const depth=new Map(), bands=[], visible=new Set(rows.map(row=>row.id));
   let pending=rows.slice();
   while (pending.length) {
-    const ready=pending.filter(row=>row.after.every(id=>depth.has(id)));
+    const ready=pending.filter(row=>row.after.every(id=>depth.has(id)||!visible.has(id)));
     if (!ready.length) {bands.push(pending); break;}
     for (const row of ready) {
-      const level=Math.max(-1,...row.after.map(id=>depth.get(id)))+1;
+      const level=Math.max(-1,...row.after.map(id=>depth.get(id)??-1))+1;
       depth.set(row.id,level);
       (bands[level]??=[]).push(row);
     }
@@ -333,52 +404,53 @@ function flowBands(rows) {
   return bands.filter(Boolean);
 }
 
-function vastConfig(settings, id, scope) {
-  const defaults=app.boot.vastDefaults;
-  const quote=app.vastQuotes.get(configKey(id,scope));
-  return {models:app.boot.vastModels,defaults,quote:quote?.range===vastPriceKey(settings||{},defaults)?quote:null};
-}
-
 function flowProviderLabel(node) {
   const settings=node.settings||{};
   if (node.action==="read" && settings.provider==="gemini") return "Gemini · Antigravity";
-  const provider=app.data?.imageSettings?.settings?.imageProvider||settings.imageProvider;
-  if (imageCreation.includes(node.action)) return provider==="vast"?"Vast.ai · ComfyUI":"ChatGPT · ImageGen";
-  if (imageApproval.includes(node.action)) {
-    if (app.data?.imageSettings?.settings?.imageProvider==="vast") return "ChatGPT · Kiểm định ảnh";
-    return settings.imageProvider==="vast"?"Vast.ai · ChatGPT kiểm ảnh":"ChatGPT · ImageGen";
-  }
-  return ["read","write","review","ai"].includes(node.action)||node.action==="art"&&settings.artMode==="codex"
-    ?"ChatGPT · Codex":"";
+  if (imageCreation.includes(node.action)) return "ChatGPT · 9Router";
+  if (imageApproval.includes(node.action)) return "Kiểm định · ChatGPT";
+  if (node.action==="art" && settings.artMode!=="local") return "ChatGPT · 9Router";
+  return ["read","write","review","ai"].includes(node.action)
+    ?(app.account.method==="9router"?"ChatGPT · 9Router":"Codex"):"";
+}
+
+function scopeTabs(editing, progress="") {
+  return '<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+Object.entries(chapterScopes).map(([scope,title])=>
+    '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+
+    '" aria-pressed="'+(scope===app.scope)+'"'+(editing?" disabled":"")+'>Flow '+scope+' · '+title+'</button>').join("")+
+    '</div>'+progress+'</div>';
 }
 
 function presentFlow() {
   const chapter=app.data.chapter;
+  const subtitle="Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title;
+  if (!app.data.contentSteps) {
+    return pageHeader(app.data.story.title,subtitle)+scopeTabs(false)+
+      callout("Tải lại Studio để nạp các bước của chương.","info");
+  }
   const editing=!!app.edit;
-  const rows=editing?app.edit.nodes:steps();
+  const visual=app.scope==="3";
+  const visualState=visual?currentFlow3():null;
+  const productionTabs=visual&&!editing?visualTabs(visualState.tab):"";
+  if (visual && !editing && (visualState.tab!=="work" || !app.data.narrativeHandoff)) {
+    return pageHeader(app.data.story.title,subtitle)+scopeTabs(false)+productionTabs+flowThree(app.data,visualState);
+  }
+  const rows=editing?editRows():steps();
   const node=currentNode();
   const complete=steps().filter(row=>completedState(visibleState(row))).length;
   const flowJob=app.flowJob;
   const working=live(flowJob);
   const runBlocked=working || live(app.imageJob);
-  const batchBlocked=runBlocked || live(app.repairJob);
-  const paused=((flowJob?.state==="waiting" && flowJob.reviewHold?.automatic!==false) || canResumeJob(flowJob)) &&
-    (flowJob.scope===app.scope || flowJob.rootScope===app.scope);
-  const reviewHold=paused && flowJob.reviewHold?.automatic &&
-    flowJob.reviewHold.revision===app.data.reviewRevision && (!app.data.approved || flowJob.autoAll);
-  const heading=pageHeader(app.data.story.title,"Chương "+String(chapter.number).padStart(2,"0")+" · "+chapter.title,
+  const waitingForChapter=app.scope==="2"&&app.data.awaitingHandoff;
+  const batchBlocked=runBlocked || live(app.repairJob) || waitingForChapter;
+  const heading=pageHeader(app.data.story.title,subtitle,
     editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
       button("Chỉnh flow","edit-flow","", "",working)+
-      button(reviewHold?"Xem kịch bản cần duyệt":paused?"▷  Tiếp tục Flow "+(flowJob.rootScope||app.scope):"▷  Chạy toàn flow",
-        paused?"resume-flow":"run-all","primary","",batchBlocked)+
-      button("Run all with AI","run-all-ai","","",batchBlocked)+
-      (paused && flowJob.rootScope!==app.scope ? button("Chạy Flow "+app.scope,"run-all","","",batchBlocked) : "")+
-      (app.scope==="1"?button("Chương kế tiếp","run-next","", "",batchBlocked):""));
-  const tabs='<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+["1","2"].map(scope=>
-    '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+'"'+(editing?" disabled":"")+'>Flow '+scope+
-    (scope==="1"?" · Cả bộ":" · Từng chương")+'</button>').join("")+
-    '</div><div class="progress-caption"><strong id="progress-count" aria-live="polite">'+complete+'/'+steps().length+'</strong> bước hoàn tất</div></div>';
-  const tools=editing?'<div class="actions">'+button("Sao chép flow","copy-flow","small")+button("＋ Thêm bước","add-step","small subtle")+'</div>':"";
+      button(app.scope==="1"?"Chạy cụm kịch bản":visual?"Chạy dựng hình chương":"Chạy kịch bản chương","run-all","primary","",batchBlocked||!app.data.contentSteps));
+  const tabs=scopeTabs(editing,'<div class="progress-caption"><strong id="progress-count" aria-live="polite">'+
+    complete+'/'+steps().length+'</strong> bước hoàn tất</div>');
+  const tools=editing&&app.scope==="1"?'<div class="actions">'+button("Sao chép flow","copy-flow","small")+
+    button("＋ Thêm bước","add-step","small subtle")+'</div>':"";
   const nodes=flowBands(rows).map(band=>'<li class="flow-band"><ul class="flow-lane'+
     (band.length>1?' parallel':'')+'">'+band.map(row=>{
     const view=editing?"":visibleState(row);
@@ -386,7 +458,7 @@ function presentFlow() {
     const provider=flowProviderLabel(row);
     const suggestion=providerSuggestion(row);
     const after=row.after.length && (row.after.length>1 || band.length>1 || editing)
-      ? "Sau "+row.after.map(id=>rows.find(item=>item.id===id)?.title||id).join(", ") : "";
+      ? "Sau "+row.after.map(id=>app.data.steps[storedScope()].find(item=>item.id===id)?.title||id).join(", ") : "";
     return '<li class="flow-entry"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
       '" data-action="node" data-value="'+h(row.id)+'"><span class="node-icon '+h(kind)+'" aria-hidden="true">'+h(nodeIcons[row.action]||"·")+
       '</span><span><span class="node-title">'+h(row.title)+'</span>'+
@@ -406,14 +478,15 @@ function presentFlow() {
     const configured=editing||app.tab==="config";
     const logging=!editing && app.tab==="log";
     const draft=configured&&!editing?configDrafts.get(configKey()):null;
-    const currentData=editing ? {...app.data,flows:{...app.data.flows,[app.scope]:app.edit}} : app.data;
+    const currentData=editing ? {...app.data,flows:{...app.data.flows,[storedScope()]:app.edit}} : app.data;
     const hasSubtasks=["read","write","review","art",...imageCreation,...imageApproval].includes(node.action) ||
-      node.settings.imageProvider==="vast" ||
       (node.action==="voice" && node.settings.voiceMode!=="manual");
     const toolsForStep=editing ? '<div class="actions">'+button("↑","move-step","small","-1",index===1)+
-      button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",rows.length===1)+'</div>':
-      button(hasSubtasks?"▷ Chạy tất cả":"▷ Chạy bước","run-step","small",node.id,runBlocked || view==="blocked");
-    const activeMessage=flowJob?.scope===app.scope && flowJob.step===node.id && flowJob.state==="waiting";
+      button("↓","move-step","small","1",index===rows.length)+button("Xóa","remove-step","small danger","",
+         rows.length===1||app.scope==="2"&&scriptActions.includes(node.action)||visual&&node.action!=="ai"&&node.action!=="manual")+"</div>":
+      (node.action==="handoff"||imageApproval.includes(node.action))?"":button(hasSubtasks?"▷ Chạy tất cả":"▷ Chạy bước","run-step","small",node.id,
+        runBlocked || waitingForChapter || view==="blocked");
+    const activeMessage=flowJob?.scope===storedScope() && flowJob.step===node.id && flowJob.state==="waiting";
     const waitingMessage=activeMessage && (!flowJob.reviewHold||flowJob.reviewHold.revision===app.data.reviewRevision)
       ?flowJob.message:node.message;
     const summary=!configured && waitingMessage && ["waiting","blocked"].includes(view) ?
@@ -431,12 +504,19 @@ function presentFlow() {
         '<button type="button" class="'+(app.tab===tag?"selected":"")+'" data-action="tab" data-value="'+tag+
         '" aria-pressed="'+(app.tab===tag)+'">'+h(title)+'</button>').join("")+'</div>':"")+
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
-        configured?stepForm(currentData,app.models,app.geminiModels,draft?.value??node,app.scope,editing,
-          providerSuggestion(draft?.value??node),vastConfig((draft?.value??node).settings),app.geminiAccount):
-        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id))+'</div></section>';
+        configured?stepForm(currentData,app.models,app.geminiModels,draft?.value??node,storedScope(),editing,
+          providerSuggestion(draft?.value??node),app.geminiAccount):
+        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id)+
+          (node.action==="approve-script"?chapterHandoff(app.data,{sources:true}):""))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);
-  return heading+tabs+'<div class="flow-layout">'+pipeline+panel+'</div>';
+  return heading+tabs+productionTabs+
+    (waitingForChapter&&!editing?callout("Chờ Chương "+waitingForChapter+" bàn giao nội dung trước khi chạy kịch bản.","info"):"")+
+    (app.scope==="2"&&!editing&&app.data.handoffSources?.some(row=>row.stale)&&node?.action!=="approve-script"?
+      callout("Nguồn nối mạch đã thay đổi. Mở Duyệt kịch bản để đối chiếu bản bàn giao đã dùng.","info"):"")+
+    '<div class="flow-layout">'+pipeline+panel+'</div>'+
+    (app.scope==="1"&&!editing?'<section class="panel studio-body stack"><h2>Bàn giao theo chương</h2>'+
+      '<div id="chapter-handoffs"></div></section><section class="stack" id="cluster-runs" aria-label="Tiến độ cụm chương"></section>':'');
 }
 
 function presentWorkbench(inspector,working) {
@@ -530,12 +610,12 @@ function presentChat() {
   const contextLabel="Flow "+app.scope+(node?" · "+node.title:"");
   const history=app.data.chat.map(msg=>'<article class="message '+h(msg.role)+'"><strong>'+h(msg.role==="user"?"Bạn":msg.model||"Codex")+
     '</strong>'+h(msg.text)+'</article>').join("");
-  const canRun=node && visibleState(node)!=="blocked";
+  const canRun=node && node.action!=="handoff" && visibleState(node)!=="blocked";
   const lists=app.data.chats??[];
   const picker=lists.length?'<div class="chat-picker"><label class="field"><span>Cuộc chat</span>'+
     '<select id="chat-picker">'+lists.map(row=>option(row.id,row.title+
       (live(app.chatJobs.get(row.id))?" · Đang chạy":""),app.chatId)).join("")+'</select></label></div>':"";
-  return '<header class="panel-head chat-head"><div><h2>Chat Codex</h2><p id="chat-context">'+h(contextLabel)+'</p></div>'+
+  return '<header class="panel-head chat-head"><div><h2>Chat AI</h2><p id="chat-context">'+h(contextLabel)+'</p></div>'+
     '<div class="actions">'+button("Chat mới","new-chat","small subtle")+
     (app.chatId?button("Xóa chat","delete-chat","small danger",app.chatId,working):"")+'</div></header>'+picker+
     '<div class="chat-settings">'+modelFields(app.models,app.chatSettings,"chat",app.data.defaults)+'</div>'+
@@ -544,7 +624,7 @@ function presentChat() {
     '<div class="activity" id="chat-usage"></div>'+
     '<form class="chat-compose" data-form="chat"><label class="field"><span>Tin nhắn</span><textarea name="message" id="chat-message" maxlength="10000" placeholder="Giữ đúng cách xưng hô của nhân vật">'+
     h(chatDrafts.get(chatKey())||"")+'</textarea></label><div class="actions">'+
-    '<button class="button primary" data-chat-idle'+(working?" disabled":"")+'>Gửi Codex</button>'+
+    '<button class="button primary" data-chat-idle'+(working?" disabled":"")+'>Gửi tin</button>'+
     button("Chạy bước đang chọn","run-from-chat","small","step",!canRun||live(app.flowJob))+
     button("Chạy Flow "+app.scope,"run-from-chat","small","all",live(app.flowJob))+
     '</div></form>';
@@ -586,7 +666,7 @@ function render() {
     box.innerHTML=pageHeader("Nhật ký token","Theo dõi thời lượng và token theo lượt chạy",
       button("Làm mới","usage-refresh"))+usagePage(app.usage,app.usageFilters,app.boot.projects);
   } else if (!app.story) {
-    box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở hai flow sản xuất.")+button("Thêm dự án","new-project","primary");
+    box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở ba flow của Studio.")+button("Thêm dự án","new-project","primary");
   } else if (app.page==="library") {
     box.innerHTML=presentLibrary();
   } else if (!app.data) {
@@ -635,7 +715,7 @@ function activeFeedback(job) {
   const logs=job.logs?.length ? '<div class="step-log">'+job.logs.slice(-5).map(msg=>'<span>'+h(msg)+'</span>').join("")+'</div>':"";
   const progress=job.value;
   const units={read:"đoạn đã đọc",write:"đoạn đã viết",review:"đoạn đã kiểm định",repair:"đoạn đã xử lý",
-    art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp","lora-training":"bước train LoRA"};
+    art:"nhóm prompt",voice:"lượt giọng",render:"cảnh đã ráp",image:"ảnh",images:"ảnh"};
   const unit=units[progress?.type];
   const counted=unit?'<p class="muted">'+h(progress.completed+"/"+progress.total+" "+unit+(progress.current?" · "+progress.current:""))+'</p>':"";
   return '<div class="media-title">'+statusIcon(state)+
@@ -795,7 +875,7 @@ function refreshImageControls() {
   const flags=app.data.images.filter(row=>row.kind===item.kind && row.status==="Chờ duyệt" && !imageBatchApprovable(row)).length;
   const dirtyBatch=pending.some(hasImagePromptDraft) || review.some(hasImagePromptDraft);
   const batchControls=[
-    ["image-run-all","Chạy tất cả",pending],["image-approve-all","Duyệt tất cả",review],
+    ["image-run-all","Tạo ảnh đang chờ",pending],["image-approve-all","Duyệt ảnh đạt",review],
   ];
   for (const [action,label,items] of batchControls) {
     const control=pane.querySelector('[data-action="'+action+'"]');
@@ -805,10 +885,10 @@ function refreshImageControls() {
   }
   const note=pane.querySelector("#image-batch-note");
   const noteText=[
-    pending.length?"Codex tạo lần lượt các ảnh trong hàng chờ.":"",
+    pending.length?"ChatGPT qua 9Router tạo từng ảnh trong hàng chờ.":"",
     regenerate?(item.kind==="shot"?regenerate+" khung cần tạo lại.":regenerate+" ảnh cần tạo lại."):"",
     held?(item.kind==="background"?held+" biến thể chờ ảnh chuẩn gốc.":held+" khung cần mẫu nhân vật hoặc bối cảnh."):"",
-    flags?flags+" khung có cảnh báo cần xem riêng.":"",
+    flags?flags+" ảnh cần kiểm tra hoặc sửa trước khi duyệt.":"",
     dirtyBatch?"Lưu prompt đã chỉnh để xử lý các ảnh đó.":"",
   ].filter(Boolean).join(" ");
   if (note.textContent!==noteText) note.textContent=noteText;
@@ -822,12 +902,12 @@ function refreshImageControls() {
   const copy=pane.querySelector('[data-action="copy-image-prompt"]');
   if (copy) copy.disabled=dirty;
   const approve=pane.querySelector('[data-action="approve-image"]');
-  if (approve) approve.disabled=locked||dirty||busy||item.status==="Đã duyệt";
+  if (approve) approve.disabled=locked||dirty||busy||!imageBatchApprovable(item);
   const submit=pane.querySelector('[data-form="image-upload"] button[type="submit"]');
   if (submit) submit.disabled=locked||dirty||busy||!!submit.form.dataset.submitting;
   const repair=pane.querySelector('[data-action="image-repair-apply"]');
   if (repair) repair.disabled=locked||dirty||busy||!imageRepairText(app.ui,item).trim();
-  pane.querySelectorAll('[data-action="image-audit"],[data-action="image-upscale"]').forEach(control=>{
+  pane.querySelectorAll('[data-action="image-audit"],[data-action="image-upscale"],[data-action="edit-image-mask"]').forEach(control=>{
     control.disabled=locked||dirty||busy;
   });
   pane.querySelectorAll('[data-form="scene-group"] button,[data-form="scene-split"] button').forEach(control=>{
@@ -902,7 +982,8 @@ function refreshFlowBoard() {
   const rows=steps();
   const working=live(app.flowJob);
   const runBlocked=working || live(app.imageJob);
-  const batchBlocked=runBlocked || live(app.repairJob);
+  const blockedByHandoff=app.scope==="2"&&app.data.awaitingHandoff;
+  const batchBlocked=runBlocked || live(app.repairJob) || blockedByHandoff || !app.data.contentSteps;
   $("#project-actions [data-action='project-style']").disabled=runBlocked;
   const view=new Map(rows.map(row=>[row.id,visibleState(row)]));
   if (!app.edit) document.querySelectorAll(".node").forEach(item=>{
@@ -919,7 +1000,7 @@ function refreshFlowBoard() {
   document.querySelectorAll('[data-action="edit-flow"],[data-action="approve-script-manually"]').forEach(
     control=>{control.disabled=working;},
   );
-  document.querySelectorAll('[data-action="run-all"],[data-action="run-all-ai"],[data-action="resume-flow"],[data-action="run-next"],[data-action="run-repair-review"]').forEach(
+  document.querySelectorAll('[data-action="run-all"],[data-action="run-repair-review"]').forEach(
     control=>{control.disabled=control.dataset.action==="run-repair-review"?runBlocked:batchBlocked;},
   );
   const repairButtons=document.querySelectorAll('[data-action="repair-batch"]');
@@ -929,10 +1010,10 @@ function refreshFlowBoard() {
   }
   document.querySelectorAll('[data-action="run-step"],[data-action="run-from-chat"]').forEach(control=>{
     const target=control.dataset.action==="run-step"?control.dataset.value:control.dataset.value==="step"?app.node:"";
-    control.disabled=(target?runBlocked:batchBlocked) || (!!target && view.get(target)==="blocked");
+    control.disabled=blockedByHandoff || (target?runBlocked:batchBlocked) || (!!target && view.get(target)==="blocked");
   });
   const stepInChat=$('[data-action="run-from-chat"][data-value="step"]');
-  if (stepInChat&&!currentNode()) stepInChat.disabled=true;
+  if (stepInChat&&(!currentNode()||currentNode().action==="handoff")) stepInChat.disabled=true;
   const send=$("[data-chat-idle]");
   if (send) send.disabled=live(currentChatJob())||!!send.form?.dataset.submitting;
   const deleteChat=$('[data-action="delete-chat"]');
@@ -961,21 +1042,32 @@ function refreshFlowBoard() {
 function updateHeader() {
   const state=app.account.state;
   const connected=state==="connected";
+  const router=app.account.method==="9router";
   const plan=app.account.plan || "";
-  $("#account-button").innerHTML='<span class="account-dot'+(connected?" live":"")+'"></span>'+
-    (connected ? "ChatGPT"+(plan ? " "+h(plan.charAt(0).toUpperCase()+plan.slice(1)):"") :
-     state==="waiting"?"Đang đăng nhập":"Đăng nhập ChatGPT");
+  $("#nine-router-button .account-dot").classList.toggle("live",router&&connected);
+  $("#nine-router-button").title=router?(app.account.notice||"ChatGPT qua 9Router"):"Cấu hình ChatGPT qua 9Router";
+  $("#account-button").hidden=router;
+  $("#quota-button").hidden=router;
+  $("#account-button").innerHTML='<span class="account-dot'+(connected&&!router?" live":"")+'"></span>'+
+    (connected ? "Codex"+(plan ? " "+h(plan.charAt(0).toUpperCase()+plan.slice(1)):"") :
+     state==="waiting"?"Đang đăng nhập":"Đăng nhập Codex");
   const quota=(app.account.limits||[]).find(limit=>limit.limitId==="codex") || app.account.limits?.[0];
   const percent=quota?.primary?.usedPercent;
   $("#quota-value").textContent=percent!=null?percent+"%":"—";
   $("#quota-fill").style.width=(percent!=null?Math.max(0,Math.min(100,percent)):0)+"%";
 }
-let modelFetched=false;
+let modelFetched=false, accountEpoch=0;
 async function fetchAccount(refresh=false) {
-  app.account=await request("/api/account"+(refresh?"?refresh=1":""));
+  const epoch=++accountEpoch;
+  const account=await request("/api/account"+(refresh?"?refresh=1":""));
+  if (epoch!==accountEpoch) return;
+  if (account.method!==app.account.method) modelFetched=false;
+  app.account=account;
   updateHeader();
   if (app.account.state==="connected" && (!modelFetched || refresh)) {
-    app.models=await request("/api/models");
+    const models=await request("/api/models");
+    if (epoch!==accountEpoch) return;
+    app.models=models;
     modelFetched=true;
     if (app.page==="flow" && app.panel==="chat" && !app.edit) render();
     else if ((app.tab==="config"||app.edit) && !$("#workspace input:focus, #workspace textarea:focus, #workspace select:focus")) render();
@@ -990,17 +1082,8 @@ function providerSuggestion(node) {
     const model=app.geminiModels.find(row=>row.default);
     return {label:model?.name||"Gemini",model:model?.id,reason:"Đọc theo cụm đoạn, lưu kết quả theo mã nguồn."};
   }
-  if (imageApproval.includes(node.action) && app.data?.imageSettings?.settings?.imageProvider==="vast") {
-    return {label:"ChatGPT · Kiểm định ảnh",reason:"Đối chiếu storyboard, mẫu và các khung liền kề."};
-  }
-  if ([...imageCreation,...imageApproval].includes(node.action) && node.settings?.imageProvider==="vast") {
-    const project=app.data?.imageSettings?.settings||{};
-    const settings=project.imageProvider?project:{...node.settings,...project};
-    const {models,quote}=vastConfig(settings,"image-project","2");
-    const offered=quote?.offers?.find(row=>row.model===settings.vastModel && row.id===Number(settings.vastOffer));
-    const model=models.find(row=>row.id===settings.vastModel);
-    return {label:offered?offered.gpu+" · "+offered.label:model?.label||"Qwen Edit-2511 FP8 mixed",
-      reason:"Dùng cấu hình máy và giới hạn thuê của dự án."};
+  if (imageCreation.includes(node.action) || imageApproval.includes(node.action)) {
+    return stepSuggestion(app.boot.modelSuggestions?.[node.action]||app.boot.modelSuggestions?.gemini,app.models);
   }
   return stepSuggestion(app.boot.modelSuggestions?.[node.action],app.models);
 }
@@ -1015,11 +1098,13 @@ async function fetchGemini(refresh=false) {
   if (content) content.innerHTML=geminiQuota();
 }
 function geminiQuota() {
-  const {state, notice:status, groups=[]}=app.geminiAccount;
+  const {state, notice:status, groups=[], quotaStatus, quotaUpdatedAt}=app.geminiAccount;
   const quotas=groups.map(group=>'<div><strong>'+h(group.name)+'</strong>'+
     group.buckets.map(bucket=>'<p>'+h(bucket.window)+' · Còn '+h(Math.round(bucket.remaining*100))+'%'+
       (bucket.resetAt?' · Đặt lại '+h(new Date(bucket.resetAt).toLocaleString("vi-VN")):"")+'</p>').join("")+'</div>').join("");
   return callout(state==="connected"?"Đã kết nối tài khoản Google cho bước Đọc hiểu.":status||"Đăng nhập Google từ cửa sổ Antigravity CLI.","info")+
+    (quotaUpdatedAt?'<p class="muted">'+(quotaStatus==="stale"?"Số liệu lần trước · ":"Cập nhật · ")+
+      h(new Date(quotaUpdatedAt*1000).toLocaleString("vi-VN"))+'</p>':"")+
     (quotas||'<p class="muted">Chưa có số liệu hạn mức.</p>');
 }
 function geminiDialog() {
@@ -1027,71 +1112,12 @@ function geminiDialog() {
     '</div><div class="actions">'+button("Mở đăng nhập Gemini","gemini-login","primary")+
     button("Kiểm tra kết nối","gemini-refresh")+'</div></div>');
 }
-async function gpuHistory(story=app.story||"") {
-  const rows=await request("/api/vast/runs?"+query({story}));
-  const labels={requesting:"Đang gửi yêu cầu",starting:"Đang khởi tạo",provisioning:"Đang cài môi trường",rendering:"Đang tạo ảnh",
-    "training-setup":"Đang chuẩn bị train LoRA",training:"Đang train LoRA",collecting:"Đang tải LoRA về host",
-    reviewing:"ChatGPT kiểm ảnh",destroying:"Đang thu hồi",destroyed:"Đã thu hồi","not-created":"Không tạo máy",
-    "cleanup-pending":"Chờ xác nhận hủy"};
-  const date=value=>value?new Date(value).toLocaleString("vi-VN"):"—";
-  const detail=rows.map(row=>{
-    const training=row.purpose==="lora-training";
-    const combined=row.purpose==="images-and-lora";
-    const trained=(row.trainedLoras||[]).map(item=>'<li>'+h(item.label)+' · '+h(item.images)+' ảnh · '+
-      h(item.steps)+' bước · '+h(durationText(item.seconds||0))+'</li>').join("");
-    const loras=(row.loraUploads||[]).map(item=>
-      '<li>'+h(item.label)+' · '+h(durationText(item.seconds))+'</li>').join("");
-    const batches=(row.batches||[]).map(batch=>
-      '<li>'+h(batch.batchSize)+' ảnh · '+h(batch.items.join(", "))+' · '+h(batch.error||durationText(batch.seconds||0))+
-      (batch.step?' · '+h(batch.step):"")+'</li>').join("");
-    const recorded=key=>{
-      const driver=(row.gpuSamples||[]).map(sample=>sample[key]).filter(Number.isFinite);
-      return driver.length?driver:(row.samples||[]).map(sample=>sample[key]).filter(Number.isFinite);
-    };
-    const average=key=>{
-      const values=recorded(key);
-      return values.length ? Math.round(values.reduce((sum,value)=>sum+value,0)/values.length):null;
-    };
-    const gpuPeak=recorded("gpuPct");
-    const metrics=[["CPU",average("cpuPct"),"%"],["GPU",average("gpuPct"),"%"],["RAM",average("ramUsedMiB")," MiB"],
-      ["VRAM",average("vramUsedMiB")," MiB"]].filter(([,value])=>value!=null).map(([label,value,unit])=>label+" "+value+unit);
-    return '<details class="step-run-info"><summary><strong>'+h(row.gpu)+(training?' · Train LoRA':' · Chương '+h(row.chapter))+
-      (combined?' · Dựng ảnh và LoRA':'')+'</strong> · '+
-      h(labels[row.state]||row.state)+' · '+h(date(row.requestedAt))+'</summary>'+
-      '<dl class="run-details">'+
-      '<div><dt>Dự án</dt><dd>'+h(row.story)+'</dd></div>'+
-      '<div><dt>Máy</dt><dd>'+h(row.instanceId||"—")+'</dd></div>'+
-      '<div><dt>Model</dt><dd>'+h(row.model||"—")+'</dd></div>'+
-      '<div><dt>Giá thuê</dt><dd>'+h(row.hourlyUsd??"—")+' USD/giờ</dd></div>'+
-      '<div><dt>'+ (training?'Bắt đầu train':'ComfyUI sẵn sàng')+'</dt><dd>'+h(date(row.readyAt))+'</dd></div>'+
-      '<div><dt>Khởi tạo</dt><dd>'+h(row.startupSeconds!=null?durationText(row.startupSeconds):"—")+'</dd></div>'+
-      (training?'<div><dt>Thời gian train</dt><dd>'+h(row.trainingSeconds!=null?durationText(row.trainingSeconds):"—")+'</dd></div>'+
-      '<div><dt>Dữ liệu train</dt><dd>'+h(row.trainImages||"—")+' ảnh · '+h(row.trainSteps||"—")+' bước</dd></div>'+
-      '<div><dt>LoRA đã lưu</dt><dd>'+h(row.trainedLora?.label||"—")+'</dd></div>':
-      '<div><dt>Thời gian xử lý ảnh</dt><dd>'+h(durationText(row.renderSeconds||0))+'</dd></div>'+
-      '<div><dt>GPU chờ kết quả kiểm định</dt><dd>'+h(row.reviewIdleSeconds!=null?durationText(row.reviewIdleSeconds):"—")+'</dd></div>'+
-      '<div><dt>Đã lưu</dt><dd>'+h(row.images||0)+' ảnh</dd></div>'+
-      '<div><dt>Bắt đầu lượt kiểm ảnh</dt><dd>'+h(date(row.reviewStartedAt))+'</dd></div>'+
-      '<div><dt>Kết thúc lượt kiểm ảnh</dt><dd>'+h(date(row.reviewFinishedAt))+'</dd></div>')+
-      '<div><dt>Gửi yêu cầu hủy</dt><dd>'+h(date(row.destroyStartedAt))+'</dd></div>'+
-      '<div><dt>Xác nhận hủy</dt><dd>'+h(date(row.destroyConfirmedAt))+'</dd></div>'+
-      '<div><dt>Thu hồi máy</dt><dd>'+h(row.destroySeconds!=null?durationText(row.destroySeconds):"—")+'</dd></div>'+
-      '<div><dt>Tiền thuê ước tính</dt><dd>'+h(row.estimatedRentalUsd??"—")+' USD</dd></div>'+
-      '<div><dt>Tài nguyên trung bình</dt><dd>'+h(metrics.join(" · ")||"—")+'</dd></div>'+
-      '<div><dt>GPU cao nhất trong các mẫu</dt><dd>'+h(gpuPeak.length?Math.round(Math.max(...gpuPeak))+"%":"—")+'</dd></div></dl>'+
-      (row.error?callout(row.error,"error"):"")+(row.cleanupError?callout(row.cleanupError,"error"):"")+
-      (row.reviewIssues||[]).map(message=>callout(message,"info")).join("")+
-      (trained?'<strong>LoRA đã train và lưu</strong><ul>'+trained+'</ul>':"")+
-      (loras?'<strong>LoRA chép từ host</strong><ul>'+loras+'</ul>':"")+
-      (batches?'<ul>'+batches+'</ul>':"")+'</details>';
-  }).join("");
-  showDialog("Nhật ký GPU",'<div class="stack"><div class="actions">'+
-    (app.story?button(story?"Tất cả dự án":"Dự án hiện tại",story?"gpu-history-all":"gpu-history"):"")+
-    button("Làm mới",story?"gpu-history":"gpu-history-all")+
-    (rows.some(row=>!["destroyed","not-created"].includes(row.state))?button("Thử thu hồi máy","gpu-recover"):"")+'</div>'+
-    (detail||'<p class="muted">Chưa có lượt thuê GPU.</p>')+'</div>');
-}
 function accountDialog() {
+  if (app.account.method==="9router") {
+    showDialog("ChatGPT và hạn mức",callout("Studio đang dùng ChatGPT qua 9Router.","info")+
+      '<div class="actions">'+button("Cấu hình 9Router","9router")+'</div>');
+    return;
+  }
   const connected=app.account.state==="connected";
   const rows=(app.account.limits || []).flatMap(group=>[
     ["Cửa sổ chính",group.primary],["Cửa sổ phụ",group.secondary],
@@ -1106,9 +1132,24 @@ function accountDialog() {
     button("Kiểm tra kết nối","refresh-account")+'</div>');
 }
 
+function nineRouterDialog(config) {
+  showDialog("Kết nối 9Router",'<form class="stack" data-form="9router">'+
+    field("API URL",'<input type="url" name="url" value="'+h(config.url)+'" placeholder="http://127.0.0.1:20128/v1" maxlength="1000" required>')+
+    field("API key",'<input type="password" name="key" autocomplete="new-password" maxlength="1024" '+
+      (config.hasKey?'placeholder="Đã lưu khóa. Để trống để giữ khóa hiện tại."':'required')+'>')+
+    '<label><input type="checkbox" name="enabled"'+(config.enabled?' checked':'')+'> Dùng ChatGPT qua 9Router cho bước AI, chat, tạo và kiểm định ảnh</label>'+
+    '<p class="muted">Cần bật kết nối này để tạo ảnh. Khi dựng khung, Studio gửi prompt cùng các ảnh tham chiếu của khung tới API URL trên.</p>'+
+    '<div class="actions"><button class="button primary" type="submit">Lưu cấu hình</button>'+
+    button("Kiểm tra cấu hình đã lưu","9router-check","", "",!config.hasKey)+'</div></form>');
+}
+
 async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface="",repairMode="",automation=null}={}) {
   const origin=chapterKey();
-  const scope=resume ? app.flowJob?.rootScope || app.scope : app.scope;
+  const scope=resume ? app.flowJob?.rootScope || storedScope() : storedScope();
+  const production=app.scope==="3";
+  if (production && !app.data.narrativeHandoff) throw Error("Duyệt kịch bản trước khi dựng hình chương.");
+  if (scope==="2"&&!app.data.contentSteps) throw Error("Tải lại Studio để nạp các bước của chương.");
+  if (scope==="2"&&!production&&app.data.awaitingHandoff) throw Error("Chờ chương trước bàn giao nội dung.");
   const autoAll=Boolean(automation || (resume && app.flowJob?.autoAll));
   if (editorDrafts().writing && (!target || app.data.steps[scope]?.some(row=>row.id===target&&row.action==="write"))) {
     throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
@@ -1121,6 +1162,7 @@ async function startFlow(target="", {next=false,resume=false,instruction="",mode
   }
   const resumeJob=resume && (canResumeJob(app.flowJob) || (autoAll && app.flowJob?.state==="waiting"))?app.flowJob.id:"";
   const job=await action("run",{scope,step:target,next,instruction,settings:model,surface,resumeJob,autoRepair:!target,autoAll,
+     contentOnly:scope==="2"&&!production,...(production?{phase:"production"}:{}),
     ...(automation || {}),
     repairMode,reviewRevision:repairMode?app.data.reviewRevision:"",chatId:surface==="chat"?app.chatId:""});
   if (chapterKey()!==origin) return;
@@ -1134,6 +1176,36 @@ async function startFlow(target="", {next=false,resume=false,instruction="",mode
   applyJob(job);
 }
 
+function runAllDialog(range=null, instruction="", previousConfig=null) {
+  if (!app.data.contentSteps) throw Error("Tải lại Studio để nạp các bước của chương.");
+  if (app.scope==="3" && !range) {
+    const jobs=app.data.images||[];
+    const remaining=jobs.filter(row=>row.status==="Chờ ảnh"||row.status==="Cần tạo lại").length;
+    showDialog("Chạy dựng hình chương",'<form class="stack" data-form="run-production" data-chapter-key="'+h(chapterKey())+'">'+
+      '<p>Studio tiếp tục từ bước chưa hoàn tất của chương '+h(app.chapter)+'. ChatGPT qua 9Router nhận prompt và ảnh tham chiếu để tạo, kiểm định từng ảnh.</p>'+
+      (remaining?'<p class="muted">'+remaining+' ảnh đang chờ tạo. Các khung thiếu ảnh mẫu sẽ chờ bạn duyệt.</p>':"")+
+      (instruction?field("Yêu cầu từ chat",'<textarea name="instruction" rows="3">'+h(instruction)+'</textarea>'):'')+
+      '<div class="actions"><button class="button primary">Chạy Flow 3</button>'+button("Hủy","close")+'</div></form>');
+    return;
+  }
+  if (editorDrafts().writing) throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
+  const config=previousConfig||app.data.automation;
+  const chapterOnly=app.scope==="2"&&!range;
+  const lastImported=Math.max(...currentProject().chapters.map(chapter=>chapter.number));
+  const [first,last]=range||[app.chapter,Math.min(lastImported,app.chapter+2)];
+  const number=(name,value,min,max)=>'<input name="'+name+'" type="number" step="1" min="'+min+'"'+
+    (max===undefined?"":' max="'+max+'"')+' required value="'+h(value)+'">';
+  showDialog(chapterOnly?"Chạy kịch bản chương":"Chạy cụm kịch bản",'<form class="stack" data-form="run-cluster" data-story="'+h(app.story)+
+    '" data-chapter="'+(chapterOnly?h(app.chapter):"")+'">'+
+    (chapterOnly?"":'<div class="field-row">'+field("Từ chương",number("firstChapter",first,1))+
+      field("Đến chương",number("lastChapter",last,1))+'</div>')+
+    '<div class="field-row">'+field("Timeout mỗi lượt AI (phút)",number("timeoutMinutes",config.timeoutMinutes,1,1440))+
+      field("Ngưỡng ảnh hưởng",number("impactLimit",config.impactLimit,0,10))+'</div>'+
+    (instruction?field("Yêu cầu từ chat",'<textarea name="instruction" rows="3">'+h(instruction)+'</textarea>'):'')+
+    '<p class="muted">Lượt này kết thúc sau khi công bố bàn giao nội dung.</p>'+
+    '<div class="actions"><button type="submit" class="button primary">Chạy kịch bản</button></div></form>');
+}
+
 function laterJob(current,incoming) {
   if (!incoming) return current;
   if (!current) return incoming;
@@ -1142,8 +1214,9 @@ function laterJob(current,incoming) {
 }
 
 function openJobStep(job, keepPanel=false) {
-  if (!job?.step || !app.data.steps[job.scope]?.some(node=>node.id===job.step)) return;
-  app.scope=job.scope;
+  if (!job?.step || !steps(jobTab(job)).some(node=>node.id===job.step)) return;
+  app.scope=jobTab(job);
+  if (app.scope==="3") currentFlow3().tab="work";
   app.node=job.step;
   app.tab="studio";
   if (!keepPanel) app.panel="step";
@@ -1207,7 +1280,8 @@ function applyJob(job, auditionRequested=false) {
     if (job.kind==="research" && previous?.id===job.id && live(previous)) {
       notice(job.message||"Đã lưu hồ sơ tạo hình.",job.state==="error");
     }
-    if (job.kind==="flow" && app.page==="flow" && !app.edit && app.tab==="studio" && ["waiting","error"].includes(job.state)) {
+    if (job.kind==="flow" && jobTab(job)===app.scope && app.page==="flow" && !app.edit &&
+        app.tab==="studio" && ["waiting","error"].includes(job.state)) {
       openJobStep(job,true);
       render();
     }
@@ -1240,7 +1314,7 @@ function modelChange(select) {
   const inherited=prefix==="project"?"":prefix==="audit" ? $("#step-model")?.value || app.data?.defaults?.model :
     app.data?.defaults?.model;
   const chosen=app.models.find(item=>item.id===(select.value||inherited))||app.models.find(item=>item.default);
-  const names={none:"Không",minimal:"Tối thiểu",low:"Thấp",medium:"Vừa",high:"Cao",xhigh:"Rất cao",max:"Tối đa",ultra:"Ultra"};
+  const names={none:"Không",minimal:"Tối thiểu",low:"Thấp",medium:"Vừa",high:"Cao",xhigh:"Rất cao (xhigh)",max:"Tối đa",ultra:"Ultra"};
   field.innerHTML=option("","Mặc định theo model","")+(chosen?.efforts||[]).map(level=>option(level,names[level]||level,"")).join("");
 }
 
@@ -1253,16 +1327,10 @@ function applyNode(form, node) {
     Object.assign(choices,{auditModel:audit.model,auditEffort:audit.effort});
   }
   for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout","provider",
-    "geminiModel","imageProvider","vastMinRate","vastRate","vastMinutes","vastBatch"]) {
+    "geminiModel"]) {
     if (data.has(key)) choices[key]=data.get(key);
   }
-  if (data.has("vastChoice")) {
-    const [model,offer]=String(data.get("vastChoice")).split("|");
-    choices.vastModel=model;
-    choices.vastOffer=vastPriceKey(choices,app.boot.vastDefaults)===form.dataset.vastRange?offer:"";
-  }
   if (choices.provider==="codex") delete choices.provider;
-  if (choices.imageProvider==="codex") delete choices.imageProvider;
   for (const [key,value] of Object.entries(choices)) if (!value) delete choices[key];
   const after=app.edit ? data.getAll("after") : node.after;
   return {...node,title:String(data.get("title")||"").trim(),note:String(data.get("note")||"").trim(),
@@ -1324,13 +1392,30 @@ function copyScriptField(field) {
   }
 }
 
+function styleReference() {
+  if (!app.data) throw Error("Nhập chương đầu tiên để gắn ảnh phong cách.");
+  const url=app.data.styleReference;
+  showDialog("Ảnh phong cách của bộ",'<form class="stack" data-form="style-reference" data-chapter-key="'+h(chapterKey())+'">'+
+    '<p class="muted">Studio gửi ảnh này cùng prompt để giữ nét vẽ, chất liệu và bảng màu của bộ truyện. Ảnh nhân vật và phụ kiện được gắn riêng cho từng khung.</p>'+
+    (url?'<a href="'+h(url)+'" target="_blank" rel="noopener"><img class="recall-thumb" src="'+h(url)+'" alt="Phong cách đã chọn"></a>':"")+
+    field("Dùng ảnh này làm mẫu gốc cho",'<select name="character">'+
+      option("","Chỉ lấy nét vẽ",app.data.styleCharacter)+(app.data.designCast||[]).map(person=>
+        option(person.id,person.name,app.data.styleCharacter)).join("")+'</select>')+
+    field("Ảnh mẫu đã chọn",'<input name="file" type="file" accept=".png,.jpeg,.jpg,.webp" required>')+
+    '<div class="actions"><button class="button primary">'+(url?"Thay ảnh phong cách":"Gắn ảnh phong cách")+'</button>'+
+    (url?button("Gỡ ảnh khỏi bộ","style-reference-remove","danger small",app.story):"")+'</div></form>');
+}
 function projectStyle() {
   const project=currentProject();
   showDialog("Phong cách hình ảnh",'<form class="stack" data-form="project-style" data-story="'+h(project.id)+'">'+
     '<p class="muted">'+h(project.title)+'</p>'+
     '<label class="field"><span>Phong cách hình ảnh</span><textarea name="style" rows="5" maxlength="5000" aria-label="Phong cách hình ảnh">'+h(project.style)+'</textarea></label>'+
     '<p class="muted">Khi phong cách đổi, Studio sẽ yêu cầu chuẩn bị lại hình. Bạn vẫn xem được video đã xuất.</p>'+
-    '<div class="actions"><button class="button primary">Lưu phong cách</button>'+button("Hủy","close")+'</div></form>');
+    '<div class="actions"><button class="button primary">Lưu phong cách</button>'+button("Hủy","close")+'</div></form>'+
+    (app.data?'<div class="divider"></div><div class="stack">'+
+      (app.data.styleReference?'<img class="recall-thumb" src="'+h(app.data.styleReference)+'" alt="Ảnh phong cách của bộ">':"")+
+      '<div class="actions">'+button("Quản lý ảnh phong cách","style-reference","small")+
+      button("Thuật ngữ và phát âm","series-language","small")+'</div></div>':""));
 }
 function projectDelete(project, permanently=false) {
   if (!project) throw Error("Dự án không còn trong danh sách.");
@@ -1354,64 +1439,8 @@ function keepStepConfig(field) {
   const form=field.closest('[data-form="step-config"]');
   if (!form || app.edit || !currentNode()) return;
   const key=configKey();
-  const version=configDrafts.get(key)?.version??app.data.flows[app.scope].version;
+  const version=configDrafts.get(key)?.version??app.data.flows[storedScope()].version;
   configDrafts.set(key,{version,value:applyNode(form,currentNode())});
-}
-
-async function loadVastOffers() {
-  const projectForm=$('#modal [data-form="project-images"]');
-  if (modal.open && projectForm) {
-    if (!projectForm.reportValidity()) return;
-    const story=projectForm.dataset.story, settings=projectImageValues(projectForm);
-    const key=configKey("image-project","2"), defaults=app.boot.vastDefaults;
-    const range=vastPriceKey(settings,defaults), loading={range,loading:true};
-    app.vastQuotes.set(key,loading);
-    showProjectImages(story,{settings});
-    try {
-      const quotes=await action("vast/offers",vastPricing(settings,defaults));
-      if (app.vastQuotes.get(key)===loading) app.vastQuotes.set(key,{range,...quotes});
-    } catch (error) {
-      if (app.vastQuotes.get(key)===loading) app.vastQuotes.set(key,{range,error:error.message});
-    }
-    const current=$('#modal [data-form="project-images"]');
-    if (modal.open && current?.dataset.story===story) {
-      const latest=projectImageValues(current);
-      if (vastPriceKey(latest,defaults)===range) showProjectImages(story,{settings:latest});
-    }
-    return;
-  }
-  const form=$('[data-form="step-config"]');
-  if (!form?.reportValidity()) return;
-  const key=configKey(), node=applyNode(form,currentNode());
-  const defaults=app.boot.vastDefaults;
-  const range=vastPriceKey(node.settings,defaults);
-  const pending={range,loading:true};
-  if (app.edit) collectDraft();
-  else keepStepConfig(form);
-  app.vastQuotes.set(key,pending);
-  render();
-  try {
-    const quotes=await action("vast/offers",vastPricing(node.settings,defaults));
-    if (app.vastQuotes.get(key)===pending) app.vastQuotes.set(key,{range,...quotes});
-  } catch (error) {
-    if (app.vastQuotes.get(key)===pending) app.vastQuotes.set(key,{range,error:error.message});
-  }
-  if (configKey()===key && (app.edit || app.tab==="config") && app.page==="flow") render();
-}
-
-function showProjectImages(story, config) {
-  showDialog("Cấu hình ảnh của dự án",projectImageForm(story,config,vastConfig(config.settings,"image-project","2")));
-}
-
-function projectImageValues(form) {
-  const values=Object.fromEntries(new FormData(form));
-  const [model,offer]=String(values.vastChoice||"").split("|");
-  delete values.vastChoice;
-  if (values.imageProvider==="vast" && model) {
-    values.vastModel=model;
-    if (offer && vastPriceKey(values,app.boot.vastDefaults)===form.dataset.vastRange) values.vastOffer=offer;
-  }
-  return values;
 }
 
 const maskFields=["left","top","right","bottom"];
@@ -1421,7 +1450,7 @@ function maskRepairDialog(image) {
     '" data-chapter-key="'+h(chapterKey())+'" data-revision="'+h(image.imageRevision)+'">'+
     '<div class="mask-preview"><img src="'+h(image.image)+'" alt="'+h(image.title)+'" draggable="false">'+
     '<span class="mask-preview-box" aria-hidden="true"></span></div>'+
-    '<p class="muted">Kéo để khoanh vùng. Có thể nhập chính xác tọa độ trên thang 0–1000.</p>'+
+    '<p class="muted">Kéo để khoanh vùng hoặc nhập tọa độ từ 0 đến 1000. Studio gửi phần ảnh đã cắt cho ChatGPT rồi ghép vào khung gốc. Kiểm tra đường viền sau khi sửa.</p>'+
     '<div class="field-row">'+["Trái","Trên","Phải","Dưới"].map((label,index)=>field(label,
       '<input name="'+maskFields[index]+'" type="number" step="1" min="0" max="1000" required value="'+
       h(suggested[index])+'">')).join("")+'</div>'+
@@ -1439,19 +1468,6 @@ function updateMaskPreview(form) {
   overlay.style.height=Math.max(0,bottom-top)+"%";
 }
 
-const executionFields={camera:"Góc máy và vật mốc",pose_action:"Tư thế và hành động",expression:"Biểu cảm",
-  lighting_mood:"Ánh sáng",in_image_text:"Chữ xuất hiện trong ảnh"};
-function imageExecutionDialog(image) {
-  const current=image.execEn||{};
-  showDialog("Chỉ dẫn EN · "+image.id,'<form class="stack" data-form="image-exec" data-id="'+h(image.id)+
-    '" data-revision="'+h(image.imageRevision)+'" data-chapter-key="'+h(chapterKey())+'">'+
-    Object.entries(executionFields).map(([key,label])=>field(label,'<textarea name="'+key+'" rows="2" maxlength="1500">'+
-      h(current[key])+'</textarea>')).join("")+
-    field("Loại khung",'<select name="render_tier">'+["A","B","C"].map(key=>option(key,key,current.render_tier||"B")).join("")+
-      '</select>')+'<div class="actions"><button class="button primary">Lưu bản EN</button>'+
-    button("Biên dịch lại từ tiếng Việt","reset-image-exec","small",image.id,(!image.execEn))+'</div></form>');
-}
-
 const languageFields={
   glossary_vi_en:"Thuật ngữ Việt | cách gọi tiếng Anh",
   address_matrix_vi:"Người nói → người nghe | cách xưng hô",
@@ -1459,42 +1475,15 @@ const languageFields={
 };
 function languageDialog(story, language) {
   showDialog("Thuật ngữ và phát âm",'<form class="stack" data-form="series-language" data-story="'+h(story)+'">'+
-    field("Phong cách dùng cho Qwen bằng tiếng Anh",'<textarea name="canonical_style_en" rows="3" maxlength="2000">'+
+    field("Mô tả phong cách bằng tiếng Anh",'<textarea name="canonical_style_en" rows="3" maxlength="2000">'+
       h(language.canonical_style_en)+'</textarea>')+
-    field("Negative prompt dùng cho Qwen",'<textarea name="canonical_negative_en" rows="2" maxlength="3000">'+
+    field("Chi tiết cần tránh trong ảnh (tiếng Anh)",'<textarea name="canonical_negative_en" rows="2" maxlength="3000">'+
       h(language.canonical_negative_en)+'</textarea>')+
-    field("Từ cấm trong prompt tạo mới, mỗi dòng một mục",'<textarea name="banned_terms_in_positive" rows="2">'+
+    field("Từ cần tránh trong prompt (tiếng Anh), mỗi dòng một mục",'<textarea name="banned_terms_in_positive" rows="2">'+
       h((language.banned_terms_in_positive||[]).join("\n"))+'</textarea>')+
     Object.entries(languageFields).map(([key,label])=>field(label,'<textarea name="'+key+'" rows="4">'+
       h(Object.entries(language[key]||{}).map(([name,value])=>name+" | "+value).join("\n"))+'</textarea>')).join("")+
     '<div class="actions"><button class="button primary">Lưu hồ sơ ngôn ngữ</button></div></form>');
-}
-
-async function showLoraLibrary(story, mode="train") {
-  const data=await request("/api/lora?"+query({story,chapter:app.chapter||0}));
-  if (story!==app.story) return;
-  showDialog("Thư viện LoRA",loraLibrary(story,{...data,enableAfterUpload:app.boot.loraAutomation},mode));
-  if (live(data.job)) watchLora(story,mode,data.job,$("#lora-task"));
-}
-
-function watchLora(story, mode, job, area) {
-  window.setTimeout(async ()=>{
-    if (!modal.open || !area.isConnected || story!==app.story) return;
-    try {
-      const current=await request("/api/job?"+query({id:job.id}));
-      if (!area.isConnected || !modal.open) return;
-      if (live(current)) {
-        const status=loraTask(current);
-        if (area.innerHTML!==status) area.innerHTML=status;
-        watchLora(story,mode,job,area);
-      } else {
-        await showLoraLibrary(story,mode);
-        await refreshActiveJobs();
-      }
-    } catch (error) {
-      if (area.isConnected) area.textContent=error.message;
-    }
-  },1800);
 }
 
 let maskDrag=null;
@@ -1545,7 +1534,7 @@ function setScriptMode(mode) {
   app.ui.scriptMode=mode;
 }
 
-function newProject() {
+async function newProject() {
   showDialog("Thêm dự án",'<form class="stack" data-form="project">'+
     '<label class="field"><span>Tên bộ truyện</span><input name="title" type="text" maxlength="180" required></label>'+
     '<label class="field"><span>Mã bộ</span><input name="story" type="text" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="60" placeholder="ten-bo-truyen" required></label>'+
@@ -1572,7 +1561,7 @@ function projectSettings() {
 function addStep() {
   collectDraft();
   const used = new Set(app.edit.nodes.map(node=>node.action));
-  const actions = app.boot.flowActions[app.scope].filter(key=>["ai","manual"].includes(key)||!used.has(key));
+  const actions = app.boot.flowActions[storedScope()].filter(key=>["ai","manual"].includes(key)||!used.has(key));
   showDialog("Thêm bước",'<form class="stack" data-form="add-step">'+
     '<label class="field"><span>Loại bước</span><select name="action">'+
     actions.map(key=>option(key,app.boot.actions[key].title,"ai")).join("")+'</select></label>'+
@@ -1590,9 +1579,39 @@ function copyFlow() {
 
 async function click(actionName, choice) {
   switch (actionName) {
+    case "flow3-tab":
+      currentFlow3().tab=choice;
+      if (choice==="work") {app.panel="step";app.tab="studio";}
+      render();
+      break;
+    case "flow3-scene":
+      currentFlow3().scene=choice;
+      render();
+      break;
+    case "flow3-step": {
+      const [action,tag]=choice.split("|");
+      const step=steps("3").find(row=>row.action===action);
+      if (!step) throw Error("Chương chưa có bước này.");
+      openJobStep({scope:"2",step:step.id});
+      const image=tag&&app.data.images.find(row=>row.id===tag);
+      if (image) selectImage(image); else render();
+      break;
+    }
+    case "flow3-refresh": await loadView(); break;
     case "project": if(choice!==app.story) await selectProject(choice); break;
-    case "chapter": if(Number(choice)!==app.chapter) await selectChapter(choice); break;
-    case "page": await showPage(choice); break;
+    case "chapter": if(Number(choice)!==app.chapter||app.page!=="flow") await selectChapter(choice); break;
+    case "cluster-chapter": {
+      if (Number(choice)!==app.chapter) await selectChapter(choice);
+      app.scope="2";
+      chooseNode();
+      openJobStep(app.flowJob);
+      saveSelection();
+      render();
+      break;
+    }
+    case "page":
+      await showPage(choice);
+      break;
     case "usage-refresh": await loadUsage(app.usage?.page||1); render(); break;
     case "usage-reset": app.usageFilters={}; await loadUsage(); render(); break;
     case "usage-page": await loadUsage(Number(choice)); render(); break;
@@ -1611,15 +1630,7 @@ async function click(actionName, choice) {
     }
     case "design-boards": {
       const profile=app.data.designProfiles[choice];
-      if (profile) showDialog(profile.name,designBoardsForm(profile,choice,chapterKey()));
-      break;
-    }
-    case "research-design": {
-      const job=await action("design-research",{character:choice,refresh:!!choice});
-      applyJob(job);
-      if (modal.open) modal.close();
-      notice("Đã bắt đầu tra cứu tạo hình. Theo dõi trong Tác vụ.");
-      await refreshActiveJobs();
+      if (profile) showDialog(profile.name,designBoardsForm(profile,choice,chapterKey(),app.data.designBoardTypes));
       break;
     }
     case "background-landmarks": {
@@ -1635,69 +1646,52 @@ async function click(actionName, choice) {
     }
     case "suggest-model": {
       const suggestion=providerSuggestion(configDrafts.get(configKey())?.value??currentNode());
-      const model=$("#step-gemini-model")||$("#step-model");
+      const model=$("#step-gemini-model")||$("#step-model")||$("#audit-model");
       if (!suggestion?.model || !model) break;
       model.value=suggestion.model;
       if (model.dataset.prefix) modelChange(model);
-      if ($("#step-effort")) $("#step-effort").value=suggestion.effort||"";
+      const effort=$("#step-effort")||$("#audit-effort");
+      if (effort) effort.value=suggestion.effort||"";
       if (app.edit) collectDraft(); else keepStepConfig(model);
       break;
     }
-    case "vast-load-offers": await loadVastOffers(); break;
     case "panel":
       if (!app.data || app.edit || !Object.hasOwn(panelNames,choice)) break;
       app.page="flow"; app.panel=choice;
+      if (app.scope==="3") currentFlow3().tab="work";
       saveSelection(); render();
       if (matchMedia("(max-width: 920px)").matches) $(".workbench")?.scrollIntoView({block:"start"});
       break;
     case "scope":
-      app.scope=choice; app.page="flow"; app.tab="studio"; chooseNode(); saveSelection(); render(); break;
+      if (!Object.hasOwn(chapterScopes,choice) || app.edit) break;
+      app.scope=choice; app.page="flow"; app.tab="studio"; app.panel="step"; chooseNode(); saveSelection();
+      if(choice==="3") await loadView(); else render();
+      break;
+    case "open-handoff-version": {
+      const [chapter,revision]=choice.split(":");
+      const story=app.story;
+      const snapshot=await request("/api/handoff?"+query({story,chapter,revision}));
+      if (app.story===story) showDialog("Bàn giao nội dung · Chương "+chapter,narrativeDetails(snapshot));
+      break;
+    }
     case "node":
       collectDraft();
       app.node=choice;
+      if (app.scope==="3") {app.panel="step";app.tab="studio";currentFlow3().tab="work";}
       render(); break;
     case "tab": app.tab=choice; render(); break;
-    case "run-all": await startFlow(); break;
-    case "run-all-ai": {
-      const config=app.data.automation;
-      const rows=app.data.steps["2"];
-      const reading=rows.find(row=>row.action==="read");
-      const usesVast=rows.some(row=>row.settings.imageProvider==="vast");
-      const imageSettings=app.data.imageSettings;
-      const prices=vastPricing(imageSettings?.settings||{},app.boot.vastDefaults);
-      const supportsLora=app.boot.loraAutomation && !imageSettings?.needsReview &&
-        imageSettings?.settings?.imageProvider==="vast" &&
-        ["qwen-image-edit-2511-fp8","qwen-2512-2511-fp8"].includes(imageSettings.settings.vastModel) &&
-        rows.some(row=>row.action==="create-shots" && row.settings.imageProvider==="vast");
-      const gpu=usesVast?'<p><strong>Một máy Vast.ai dùng chung</strong> · '+h(prices.vastMinRate)+'–'+
-        h(prices.vastRate)+' USD/giờ · '+h(prices.vastMinutes)+' phút cho lượt chỉ dựng</p>':"";
-      const lora=supportsLora?'<label class="inline-check"><input type="checkbox" name="autoLora" value="1"'+
-        (config.autoLora?' checked':'')+'> Tự tạo và nạp LoRA khi thiếu</label>'+
-        '<div class="stack" data-auto-lora-options'+(config.autoLora?'':' hidden')+'>'+
-        field("Giới hạn thuê chung khi cần train (phút)",'<input name="loraMinutes" type="number" min="20" max="180" step="1" required value="'+
-          h(config.loraMinutes??120)+'"'+(config.autoLora?'':' disabled')+'>')+
-        '<p class="muted">Khi cần train, Studio tự chọn một GPU từ 48 GB trong khoảng giá trên. Mức phút này gồm tạo ảnh mẫu, train và dựng '+
-        'khung. Tải thêm trọng số train khoảng 58 GB có thể tính phí lưu lượng. LoRA đã bật từ trước được dùng lại.</p></div>':"";
-      showDialog("Run all with AI",'<form class="stack" data-form="run-ai-flow" data-chapter-key="'+h(chapterKey())+
-        '" data-scope="'+h(app.scope)+'">'+
-        '<p class="muted">'+(app.scope==="1"?"Flow 1 gọi Flow 2 cho chương đang chọn. ":"")+
-        'Flow dùng cấu hình ảnh của dự án và model AI đã lưu ở các bước.</p>'+
-        (reading?'<p>Đọc hiểu · '+h(flowProviderLabel(reading))+' · '+h(reading.settings.provider==="gemini"?
-          app.geminiModels.find(row=>row.id===reading.settings.geminiModel)?.name||reading.settings.geminiModel||"Đề xuất theo tài khoản":
-          reading.settings.model||app.data.defaults.model||"Mặc định theo tài khoản")+'</p>':"")+
-        gpu+
-        '<div class="field-row">'+field("Timeout mỗi lượt AI (phút)",
-          '<input name="timeoutMinutes" type="number" min="1" max="1440" step="1" required value="'+h(config.timeoutMinutes)+'">')+
-        field("Ngưỡng ảnh hưởng (0–10)",
-          '<input name="impactLimit" type="number" min="0" max="10" step="1" required value="'+h(config.impactLimit)+'">')+'</div>'+
-        '<p class="muted">Kịch bản có tối đa 3 lượt kiểm định. Flow đi tiếp khi hết lỗi và hết góp ý chặn ở ngưỡng đã chọn.</p>'+
-        lora+
-        '<div class="actions"><button type="submit" class="button primary">Chạy chương</button></div></form>');
+    case "run-all": runAllDialog(); break;
+    case "resume-cluster": {
+      const [first,last]=choice.split(":").map(Number);
+      const previous=app.clusterRuns?.find(run=>run.firstChapter===first && run.lastChapter===last);
+      runAllDialog([first,last],previous?.instruction,previous?.automation);
       break;
     }
-    case "resume-flow": await startFlow("",{resume:true}); break;
-    case "run-next": await startFlow("",{next:true}); break;
-    case "run-step": await startFlow(choice); break;
+    case "run-step": {
+      if (app.scope==="1" && steps().find(node=>node.id===choice)?.action==="chapter") runAllDialog();
+      else await startFlow(choice);
+      break;
+    }
     case "open-writing-preview":
       app.ui.scriptVersion="preview";
       await click("panel","script");
@@ -1717,7 +1711,7 @@ async function click(actionName, choice) {
     }
     case "pause-job":
     case "cancel-job": {
-      const all=[app.flowJob,app.imageJob,app.repairJob,app.auditionJob,currentChatJob(),...app.activeJobs];
+      const all=[app.flowJob,app.imageJob,app.repairJob,app.auditionJob,app.voiceJob,app.researchJob,currentChatJob(),...app.activeJobs];
       const prior=all.find(row=>row?.id===choice);
       if (!prior) throw Error("Lượt chạy này đã kết thúc.");
       const mode=actionName==="pause-job"?"pause":"cancel";
@@ -1734,9 +1728,8 @@ async function click(actionName, choice) {
     case "run-from-chat":
       if (choice==="step" && !currentNode()) throw Error("Chọn bước cần chạy.");
       app.chatSettings=modelValue("chat");
-      await startFlow(choice==="step"?app.node:"",{
-        instruction:(chatDrafts.get(chatKey())||"").trim(),surface:"chat",
-      });
+      if (choice==="step") await startFlow(app.node,{instruction:(chatDrafts.get(chatKey())||"").trim(),surface:"chat"});
+      else runAllDialog(null,(chatDrafts.get(chatKey())||"").trim());
       break;
     case "open-job-step":
       openJobStep(app.flowJob);
@@ -1806,7 +1799,7 @@ async function click(actionName, choice) {
       break;
     }
     case "confirm":
-      await confirmStep({scope:app.scope,id:choice,revision:app.data.candidateRevision||"",
+      await confirmStep({scope:storedScope(),id:choice,revision:app.data.candidateRevision||"",
         reviewRevision:app.data.reviewRevision||""});
       break;
     case "approve-script-manually": {
@@ -1869,35 +1862,17 @@ async function click(actionName, choice) {
       if (actionName.endsWith("-cast")) $('details.repair-cast')?.setAttribute("open","");
       break;
     }
-    case "new-project": newProject(); break;
+    case "new-project": await newProject(); break;
     case "new-chapter": newChapter(); break;
     case "project-style": projectStyle(); break;
-    case "project-images":
-      showProjectImages(app.story,await request("/api/vast/settings?"+query({story:app.story})));
+    case "style-reference": styleReference(); break;
+    case "style-reference-remove":
+      if (choice!==app.story) throw Error("Dự án đã đổi. Mở lại ảnh phong cách.");
+      await action("style-reference-remove",{story:choice});
+      modal.close();
+      await loadView();
+      notice("Đã gỡ ảnh phong cách. Chuẩn bị lại hình để cập nhật.");
       break;
-    case "lora-library": await showLoraLibrary(app.story); break;
-    case "style-lora": await showLoraLibrary(app.story,"style"); break;
-    case "style-lora-approve": {
-      const [id,mode,trial,strength]=choice.split("|");
-      await action("lora/style-approve",{id,mode,trial,strength:strength==="off"?null:Number(strength)});
-      await showLoraLibrary(app.story,"style");
-      break;
-    }
-    case "lora-mode": await showLoraLibrary(app.story,choice); break;
-    case "lora-enable":
-    case "lora-disable": {
-      const story=app.story, mode=$("[data-lora-library]")?.dataset.loraMode;
-      await action("lora/approve",{story,id:choice,enabled:actionName==="lora-enable"});
-      await showLoraLibrary(story,mode);
-      break;
-    }
-    case "cancel-lora-task": {
-      const job=await request("/api/job?"+query({id:choice}));
-      const stopping=await action("job-control",{id:job.id,story:job.story,chapter:job.chapter,mode:"cancel"});
-      const area=$("#lora-task");
-      if (area) area.innerHTML=loraTask(stopping);
-      break;
-    }
     case "series-language":
       languageDialog(app.story,await request("/api/series-language?"+query({story:app.story})));
       break;
@@ -1932,6 +1907,13 @@ async function click(actionName, choice) {
       fetchAccount().then(()=>{if(modal.open&&$("#modal h2")?.textContent==="ChatGPT và hạn mức")accountDialog();}).catch(()=>{});
       break;
     case "refresh-account": await fetchAccount(true); accountDialog(); break;
+    case "9router": nineRouterDialog(await request("/api/9router")); break;
+    case "9router-check": {
+      const result=await request("/api/9router/check",{body:{}});
+      notice("Kết nối 9Router thành công · "+result.count+" model.");
+      if (app.account.method==="9router") await fetchAccount();
+      break;
+    }
     case "gemini-account": geminiDialog(); await fetchGemini(); break;
     case "gemini-refresh": await fetchGemini(true); break;
     case "gemini-login": {
@@ -1941,14 +1923,6 @@ async function click(actionName, choice) {
       notice(result.notice);
       break;
     }
-    case "gpu-history": await gpuHistory(); break;
-    case "gpu-history-all": await gpuHistory(""); break;
-    case "gpu-recover": await action("vast/recover"); await gpuHistory(""); break;
-    case "vast-force":
-      await request("/api/vast/force-destroy",{body:{}});
-      await refreshVastControl();
-      notice("Đã gửi yêu cầu thu hồi Vast.ai.");
-      break;
     case "login": {
       const tab=window.open("about:blank","_blank");
       try {
@@ -1962,19 +1936,24 @@ async function click(actionName, choice) {
       break;
     }
     case "close": modal.close(); break;
-    case "edit-flow": app.edit=clone(app.data.flows[app.scope]); render(); break;
+    case "edit-flow":
+      app.edit={...clone(app.data.flows[storedScope()]),contentSteps:app.data.contentSteps};
+      render(); break;
     case "cancel-edit": app.edit=null; app.tab="studio"; render(); break;
     case "save-flow":
       collectDraft();
-      await action("flow",{scope:app.scope,flow:app.edit});
+      await action("flow",{scope:storedScope(),flow:{version:app.edit.version,nodes:app.edit.nodes}});
       app.edit=null; app.tab="studio"; await loadView(); notice("Đã lưu phiên bản flow cho dự án."); break;
     case "add-step": addStep(); break;
     case "copy-flow": copyFlow(); break;
     case "move-step": {
       collectDraft();
-      const index=app.edit.nodes.findIndex(node=>node.id===app.node);
-      const next=index+Number(choice);
-      [app.edit.nodes[index],app.edit.nodes[next]]=[app.edit.nodes[next],app.edit.nodes[index]];
+      const rows=editRows();
+      const index=rows.findIndex(row=>row.id===app.node);
+      const adjacent=rows[index+Number(choice)];
+      if (!adjacent || index<0) break;
+      const first=app.edit.nodes.indexOf(rows[index]), second=app.edit.nodes.indexOf(adjacent);
+      [app.edit.nodes[first],app.edit.nodes[second]]=[app.edit.nodes[second],app.edit.nodes[first]];
       render(); break;
     }
     case "remove-step": {
@@ -1982,7 +1961,7 @@ async function click(actionName, choice) {
       const removed=currentNode();
       app.edit.nodes=app.edit.nodes.filter(node=>node.id!==removed.id).map(node=>({...node,
         after:node.after.includes(removed.id)?[...new Set(node.after.filter(key=>key!==removed.id).concat(removed.after))]:node.after}));
-      app.node=app.edit.nodes[0].id; render(); break;
+      app.node=editRows()[0]?.id||""; render(); break;
     }
     case "add-image-reference":
       showDialog("Thêm mẫu nhân vật",'<form class="stack" data-form="image-reference" data-chapter-key="'+h(chapterKey())+'">'+
@@ -2002,20 +1981,6 @@ async function click(actionName, choice) {
       if (image?.image) maskRepairDialog(image);
       break;
     }
-    case "edit-image-exec": {
-      const image=app.data.images.find(item=>item.id===choice);
-      if (image) imageExecutionDialog(image);
-      break;
-    }
-    case "reset-image-exec": {
-      const image=app.data.images.find(item=>item.id===choice);
-      if (!image) break;
-      await action("image-exec",{id:image.id,revision:image.imageRevision,execution:null});
-      modal.close();
-      await loadView();
-      notice("Chỉ dẫn EN sẽ được đồng bộ ở lượt chạy tiếp theo.");
-      break;
-    }
     case "shot-layout-remove": {
       const form=$("#modal [data-form='shot-layout']");
       if (!form || form.dataset.chapterKey!==chapterKey()) break;
@@ -2033,7 +1998,7 @@ async function click(actionName, choice) {
       break;
     }
     case "next-flagged-image": {
-      const flagged=app.data.images.filter(item=>item.kind===choice && item.status==="Chờ duyệt" && item.quality?.issues.length);
+      const flagged=app.data.images.filter(item=>item.kind===choice && item.status==="Chờ duyệt" && !imageBatchApprovable(item));
       const next=flagged.findIndex(item=>item.id===app.ui.image)+1;
       selectImage(flagged[next%flagged.length]);
       requestAnimationFrame(()=>$(".image-quality")?.scrollIntoView({block:"nearest"}));
@@ -2150,80 +2115,16 @@ async function submit(form, submitter) {
   const formData=new FormData(form);
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
-    case "vast-idle":
-      await request("/api/vast/idle",{body:{enabled:form.elements.enabled.checked,minutes:Number(values.minutes)}});
-      delete form.dataset.dirty;
-      await refreshVastControl(true);
-      notice("Đã lưu chế độ thu hồi Vast.ai.");
-      break;
-    case "lora-train": {
-      const story=form.dataset.story;
-      if (story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện LoRA.");
-      const photos=formData.getAll("photos").filter(file=>file.size>0);
-      if (photos.length>Number(form.dataset.maxFiles)||photos.some(file=>file.size>Number(form.dataset.maxImage))||
-          photos.reduce((size,file)=>size+file.size,0)>Number(form.dataset.maxUpload)-128*1024) {
-        throw Error("Chọn tối đa 24 ảnh, mỗi ảnh tối đa 12 MiB, tổng dung lượng dưới 64 MiB.");
-      }
-      await request("/api/lora/train?"+query({story}),{body:formData});
-      await showLoraLibrary(story,"train");
-      await refreshActiveJobs();
-      break;
-    }
-    case "lora-file":
-    case "lora-vast": {
-      const story=form.dataset.story;
-      if (story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện LoRA.");
-      const [kind,character=""]=values.asset.split(":");
-      const metadata={story,kind,character,name:values.name,trigger:values.trigger,strength:values.strength};
-      if (form.dataset.form==="lora-file") {
-        const file=values.file;
-        if (!file?.size || file.size>Number(form.dataset.maxBytes)) throw Error("Chọn file LoRA tối đa 2 GiB.");
-        const saved=await request("/api/lora/upload?"+query({...metadata,filename:file.name,enable:values.enable||""}),{body:file,raw:true});
-        await showLoraLibrary(story,"file");
-        notice(saved.activationError?"Đã lưu LoRA. "+saved.activationError:
-          saved.approved?"Đã lưu và bật LoRA trên host Studio.":"Đã lưu LoRA trên host Studio.",Boolean(saved.activationError));
-      } else {
-        await action("lora/collect",{...metadata,instance:Number(values.instance),minutes:Number(values.minutes),path:values.path});
-        await showLoraLibrary(story,"vast");
-        await refreshActiveJobs();
-      }
-      break;
-    }
-    case "style-lora-import": {
-      const story=form.dataset.story;
-      const file=values.file;
-      if (story!==app.story || !file?.size || file.size>Number(form.dataset.maxBytes)) {
-        throw Error("Chọn tệp Style LoRA tối đa 2 GiB cho dự án đang mở.");
-      }
-      const {name,trigger,baseModel,license}=values;
-      await request("/api/lora/upload?"+query({story,kind:"style",filename:file.name,baseModel,
-        name,trigger,license,shared:values.shared||"",strength:"0.75"}),{body:file,raw:true});
-      await showLoraLibrary(story,"style");
-      break;
-    }
-    case "style-lora-attach": {
-      const [source,id]=values.asset.split("|");
-      await action("lora/style-attach",{story:form.dataset.story,source,id});
-      await showLoraLibrary(form.dataset.story,"style");
-      break;
-    }
-    case "style-lora-trial": {
-      if (form.dataset.story!==app.story) throw Error("Dự án đã đổi. Mở lại thư viện.");
-      const [shot,revision]=String(values.shot||"").split("|");
-      const box=values.box?.split(",").map(value=>value.trim()===""?null:Number(value));
-      await action("lora/style-trial",{id:form.dataset.id,mode:form.dataset.mode,
-        prompt:values.prompt,seed:Number(values.seed),shot,revision,box});
-      await showLoraLibrary(app.story,"style");
-      await refreshActiveJobs();
-      break;
-    }
-    case "project-images":
-      await action("vast/settings",{story:form.dataset.story,settings:projectImageValues(form)});
+    case "style-reference": {
+      if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại ảnh phong cách.");
+      const file=form.elements.file.files[0];
+      if (!file || file.size>48*1024*1024) throw Error("Chọn ảnh phong cách tối đa 48 MB.");
+      await request("/api/upload?"+query(context({kind:"style-reference",name:file.name,character:values.character})),{body:file,raw:true});
       modal.close();
-      app.edit=null;
       await loadView();
-      notice("Đã lưu cấu hình ảnh của dự án.");
+      notice("Đã gắn ảnh phong cách. Chuẩn bị lại hình để dùng mẫu mới.");
       break;
+    }
     case "series-language": {
       const language={canonical_style_en:values.canonical_style_en,canonical_negative_en:values.canonical_negative_en,
         banned_terms_in_positive:String(values.banned_terms_in_positive||"").split("\n").map(value=>value.trim()).filter(Boolean)};
@@ -2240,13 +2141,6 @@ async function submit(form, submitter) {
       notice("Đã lưu hồ sơ ngôn ngữ.");
       break;
     }
-    case "image-exec":
-      if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại ảnh của chương hiện tại.");
-      await action("image-exec",{id:form.dataset.id,revision:form.dataset.revision,execution:values});
-      modal.close();
-      await loadView();
-      notice("Đã lưu chỉ dẫn thực thi tiếng Anh.");
-      break;
     case "image-mask": {
       if (form.dataset.chapterKey!==chapterKey()) throw Error("Mở lại ảnh của chương hiện tại.");
       const region=maskFields.map(key=>Number(values[key]));
@@ -2288,7 +2182,7 @@ async function submit(form, submitter) {
         revision:form.dataset.revision,name:file.name})),{body:file,raw:true});
       await loadView();
       const profile=app.data.designProfiles[form.dataset.id];
-      if (profile) showDialog(profile.name,designBoardsForm(profile,form.dataset.id,chapterKey()));
+      if (profile) showDialog(profile.name,designBoardsForm(profile,form.dataset.id,chapterKey(),app.data.designBoardTypes));
       break;
     }
     case "background-landmarks":
@@ -2296,22 +2190,37 @@ async function submit(form, submitter) {
       if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại studio của khung.");
       const isShot=form.dataset.form==="shot-brief";
       await action(form.dataset.form,{...values,id:form.dataset.id,revision:form.dataset.revision,
-        ...(isShot?{landmarks:new FormData(form).getAll("landmark"),equipment:new FormData(form).getAll("equipment"),
-          useDesign:!!values.useDesign,routing:{framing:values.framing,controlnetHint:values.controlnetHint,
-            layoutRequired:!!values.layoutRequired}}:{})});
+        ...(isShot?{landmarks:formData.getAll("landmark"),equipment:!values.useDesign||values.autoEquipment?null:formData.getAll("equipment"),
+          useDesign:!!values.useDesign}:{})});
       modal.close();
       await loadView();
       notice(isShot?"Đã lưu storyboard.":"Đã lưu mặt bằng.");
       break;
     }
-    case "run-ai-flow": {
-      if (form.dataset.chapterKey!==chapterKey()||form.dataset.scope!==app.scope) throw Error("Flow đã đổi. Mở lại Run all with AI.");
-      const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit),
-        ...(app.boot.loraAutomation?{autoLora:values.autoLora==="1",
-          loraMinutes:Number(values.loraMinutes??app.data.automation.loraMinutes??120)}:{})};
-      await startFlow("",{automation});
-      if (form.dataset.chapterKey===chapterKey()) app.data.automation=automation;
+    case "run-production":
+      if (form.dataset.chapterKey!==chapterKey() || app.scope!=="3") throw Error("Chương đã đổi. Mở lại hộp chạy dựng hình.");
       modal.close();
+      await startFlow("",{instruction:values.instruction||"",surface:values.instruction?"chat":""});
+      break;
+    case "run-cluster": {
+      if (form.dataset.story!==app.story) throw Error("Dự án đã đổi. Mở lại Run ALL.");
+      const automation={timeoutMinutes:Number(values.timeoutMinutes),impactLimit:Number(values.impactLimit)};
+      if (form.dataset.chapter) {
+        if (Number(form.dataset.chapter)!==app.chapter) throw Error("Chương đã đổi. Mở lại hộp chạy kịch bản.");
+        modal.close();
+        await startFlow("",{automation,instruction:values.instruction||""});
+        break;
+      }
+      await action("clusters",{...automation,contentOnly:true,firstChapter:Number(values.firstChapter),lastChapter:Number(values.lastChapter),
+        instruction:values.instruction||""});
+      Object.assign(app.data.automation,automation);
+      modal.close();
+      app.scope="1";
+      app.page="flow";
+      chooseNode();
+      saveSelection();
+      render();
+      await refreshActiveJobs();
       break;
     }
     case "scene-group":
@@ -2431,6 +2340,15 @@ async function submit(form, submitter) {
     case "settings":
       await action("settings",{settings:modelValue("project")});
       modal.close(); await loadView(); notice("Đã lưu model mặc định."); break;
+    case "9router": {
+      const config=await request("/api/9router",{body:{
+        url:values.url,key:values.key,enabled:formData.has("enabled"),
+      }});
+      if (modal.open && form.isConnected) nineRouterDialog(config);
+      notice("Đã lưu cấu hình 9Router.");
+      await fetchAccount();
+      break;
+    }
     case "step-config": {
       const node=currentNode();
       const edited=applyNode(form,node);
@@ -2439,9 +2357,9 @@ async function submit(form, submitter) {
         render(); notice("Đã áp dụng vào bản nháp."); break;
       }
       const key=configKey();
-      const flow=app.data.flows[app.scope];
+      const flow=app.data.flows[storedScope()];
       const version=configDrafts.get(key)?.version??flow.version;
-      await action("flow",{scope:app.scope,flow:{...flow,version,nodes:flow.nodes.map(row=>row.id===node.id?edited:row)}});
+      await action("flow",{scope:storedScope(),flow:{...flow,version,nodes:flow.nodes.map(row=>row.id===node.id?edited:row)}});
       configDrafts.delete(key);
       await loadView(); notice("Đã lưu cấu hình bước."); break;
     }
@@ -2457,8 +2375,8 @@ async function submit(form, submitter) {
     case "copy-flow": {
       const project=app.boot.projects.find(item=>item.id===values.project);
       const source=await request("/api/view?"+query({story:project.id,chapter:project.chapters[0].number}));
-      app.edit={...clone(source.flows[app.scope]),version:app.data.flows[app.scope].version};
-      app.node=app.edit.nodes[0].id;
+      app.edit={...clone(source.flows[storedScope()]),version:app.data.flows[storedScope()].version,contentSteps:source.contentSteps};
+      app.node=editRows()[0]?.id||"";
       modal.close(); render(); break;
     }
     case "script-preview-edit": {
@@ -2510,12 +2428,12 @@ async function submit(form, submitter) {
     }
     case "chat": {
       const message=values.message.trim();
-      if (!message) throw Error("Nhập lời nhắn cho Codex.");
+      if (!message) throw Error("Nhập lời nhắn.");
       const origin=chapterKey();
       const selected=app.chatId;
       const key=chatKey();
       app.chatSettings=modelValue("chat");
-      const job=await action("chat",{message,chatId:selected,settings:app.chatSettings,scope:app.scope,step:app.node});
+      const job=await action("chat",{message,chatId:selected,settings:app.chatSettings,scope:storedScope(),step:app.node});
       if (chapterKey()!==origin) break;
       if (chatDrafts.get(key)===values.message) {
         chatDrafts.delete(key);
@@ -2547,7 +2465,7 @@ async function submit(form, submitter) {
         origin:image?values.origin:values.vbee?"vbee":"nhap-tep",name:file.name,
         ...(image?{revision:form.dataset.imageRevision}:{})});
       await request("/api/upload?"+query(filters),{body:file,raw:true});
-      await loadView(); notice(image?"Đã nhập ảnh. Hãy xem và duyệt.":"Đã nhập âm thanh."); break;
+      await loadView(); notice(image?"Đã nhập ảnh. Kiểm định trước khi duyệt.":"Đã nhập âm thanh."); break;
     }
   }
 }
@@ -2577,9 +2495,21 @@ document.addEventListener("submit",async event=>{
 });
 document.addEventListener("change",async event=>{
   const field=event.target;
-  if (field.matches('[data-form="run-ai-flow"] [name="autoLora"]')) {
-    field.form.querySelector('[data-auto-lora-options]').hidden=!field.checked;
-    field.form.elements.loraMinutes.disabled=!field.checked;
+  if (field.form?.dataset.form==="shot-brief" && ["useDesign","autoEquipment"].includes(field.name)) {
+    const form=field.form;
+    const active=form.elements.useDesign.checked;
+    const automatic=form.elements.autoEquipment;
+    automatic.disabled=!active;
+    for (const item of form.querySelectorAll('[name="equipment"]')) {
+      if (automatic.checked) item.checked=item.dataset.detected==="1";
+      item.disabled=!active||automatic.checked;
+    }
+    return;
+  }
+  if(field.id==="flow3-filter") {
+    currentFlow3().filter=field.value;
+    render();
+    return;
   }
   if (field.id==="library-episode") {app.libraryEpisode=field.value;render();}
   if (field.id==="library-mode") {app.libraryMode=field.value;render();}
@@ -2589,13 +2519,8 @@ document.addEventListener("change",async event=>{
     render();
   }
   if (field.matches(".model-select")) modelChange(field);
-  if (field.matches('[data-form="project-images"] [name="imageProvider"],[data-form="project-images"] [name="vastChoice"]')) {
-    const form=field.form;
-    showProjectImages(form.dataset.story,{settings:projectImageValues(form)});
-  }
   keepStepConfig(field);
-  if (field.matches('[data-form="step-config"] [name="provider"],[data-form="step-config"] [name="imageProvider"],'+
-      '[data-form="step-config"] [name="vastChoice"]')) {
+  if (field.matches('[data-form="step-config"] [name="provider"]')) {
     if (app.edit) collectDraft();
     render();
     if (field.name==="provider" && field.value==="gemini") {
@@ -2652,7 +2577,6 @@ document.addEventListener("change",async event=>{
   if (field.id==="voice-choice") {app.ui.voice=field.value;}
   if (field.id==="speaker-choice") {app.ui.speaker=field.value;}
 });
-$("#vast-controls").addEventListener("input",event=>{event.currentTarget.dataset.dirty="1";});
 document.addEventListener("input",event=>{
   const field=event.target;
   if (field.id==="repair-guidance") repairDraft().guidance.set(field.dataset.key,field.value);
@@ -2695,7 +2619,8 @@ async function start() {
     if (project) {
       const chapter=project.chapters.find(item=>item.number===saved.chapter) ||
         project.chapters.find(item=>!item.published)||project.chapters.at(-1);
-      app.story=project.id; app.chapter=chapter?.number||0; app.scope=saved.scope==="1"?"1":"2";
+      app.story=project.id; app.chapter=chapter?.number||0;
+      app.scope=saved.story===project.id&&Object.hasOwn(chapterScopes,saved.scope)?saved.scope:"2";
       if (saved.story===app.story && saved.chapter===app.chapter && typeof saved.chatId==="string") app.chatId=saved.chatId;
       await loadView(false);
     } else render();
@@ -2709,13 +2634,11 @@ async function start() {
   refreshActiveJobs().catch(()=>{});
   const header=$(".studio-header");
   new ResizeObserver(()=>document.documentElement.style.setProperty("--top",header.offsetHeight+"px")).observe(header);
-  refreshVastControl().catch(()=>{});
   setInterval(()=>fetchAccount().catch(()=>{}),6500);
   setInterval(()=>{
     if (modal.open && $("#gemini-quota")) fetchGemini().catch(()=>{});
   },30000);
   setInterval(()=>refreshActiveJobs().catch(()=>{}),2500);
-  setInterval(()=>refreshVastControl().catch(()=>{}),2000);
   setInterval(()=>document.querySelectorAll("[data-step-clock]").forEach(clock=>{
     clock.textContent=durationText(Math.max(0,Date.now()/1000-Number(clock.dataset.stepClock)));
   }),1000);

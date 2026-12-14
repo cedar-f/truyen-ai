@@ -4,6 +4,7 @@ from copy import deepcopy
 from . import script_quality as qa
 from .contracts import needs_script_repair
 from .prompt_library import chapter_prompt, prompt
+from .script_history import preserve_previous_review, record_review
 from .store import StoryError, digest, json_text, write_json
 from .studio_state import load
 from .visual_prompts import language_profile
@@ -12,6 +13,7 @@ from .visual_prompts import language_profile
 class ScriptAuditor:
     def __init__(self, run, agent):
         self.run, self.agent = run, agent
+        self.handoff_sources = {}
         self.segments = run.segments()
         notes = load(run.path / "reading.json", {})
         self.reading = {row["segment_id"]: row["facts"] for row in notes.get("sections", [])} if (
@@ -20,7 +22,8 @@ class ScriptAuditor:
         self.addresses = language_profile(run.store.story_dir(run.story_id)).get("address_matrix_vi", {})
 
     def payload(self, script, index):
-        body = self.run.review_payload(self.segments, script["sections"], index)
+        body = self.run.review_payload(self.segments, script["sections"], index,
+                                       handoff_sources=self.handoff_sources)
         context = qa.text_key(json_text((body["source"], body["scenes"], body["previous_scene"], body["next_scene"])))
         addresses = {pair: choice for pair, choice in self.addresses.items()
                      if all(qa.text_key(name) in context for name in pair.replace("->", "→").split("→"))}
@@ -48,7 +51,8 @@ class ScriptAuditor:
             current = {**response, "segment_id": part["segment_id"], "issues": qa.findings(response["issues"], payload)}
             sections.append(current)
             on_section(current, len(self.segments))
-        report = {"script_hash": digest(json_text(script)), "sections": sections}
+        report = {"script_hash": digest(json_text(script)), "sections": sections,
+                  "handoff_sources": list(self.handoff_sources.values())}
         report["qa"] = {"version": qa.VERSION, "round": 1, "ledger": [], "rounds": [
             {"round": 1, "mode": "FULL_AUDIT", "score": qa.score(qa.blockers(report, limit), limit)},
         ]}
@@ -56,7 +60,9 @@ class ScriptAuditor:
             self.agent.job.checkpoint()
             if self.run.script() != script:
                 raise StoryError("Kịch bản đã đổi trong lúc kiểm định. Hãy chạy lại với bản hiện tại.")
+            preserve_previous_review(self.run.path)
             write_json(self.run.path / "review.json", report)
+            record_review(self.run.path, report, job=self.agent.job.id)
 
     def draft_patches(self, script, report, limit):
         updated = deepcopy(script)
@@ -106,5 +112,7 @@ class ScriptAuditor:
                                                hard_only=mode == "HARD_ERROR_ONLY")
             self.agent.job.progress("review", segment, done, len(touched))
         report["script_hash"] = digest(json_text(candidate))
+        sources = {item["revision"]: item for item in previous.get("handoff_sources", [])}
+        report["handoff_sources"] = list((sources | self.handoff_sources).values())
         report["qa"].update(round=number, ledger=[*report["qa"]["ledger"], *({**entry, "round": number} for entry in patches)])
         return report, mode

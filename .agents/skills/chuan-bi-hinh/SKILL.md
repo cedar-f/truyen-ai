@@ -21,10 +21,10 @@ description: Tách cụm cảnh, dựng bố cục, soạn prompt ảnh và gi�
 - Với `narrative_mode`, dùng ánh sáng, màu và chất liệu để thể hiện hiện tại, hồi tưởng hoặc suy nghĩ. Giữ thiết kế của cảnh khi quay lại. Mọi ảnh bỏ chữ, nhãn, logo và bong bóng thoại. Ưu tiên đường nét và chi tiết quan trọng rõ ở khổ video ngang.
 - Vẽ từng khung như một ảnh riêng để Studio có thể ghép trang. Đặt gương mặt, cử chỉ và manh mối quan trọng đủ xa mép.
 
-## Khi dựng hoặc sửa ảnh bằng ComfyUI
+## Khi dựng hoặc sửa ảnh bằng ChatGPT qua 9Router
 
-- Với profile Edit-2511 FP8 trong Studio v3, giữ mô tả tiếng Việt để duyệt và trả chỉ dẫn thực thi tiếng Anh cùng lượt làm storyboard. Chỉ dẫn EN tập trung vào bố cục, cử chỉ, góc máy, ánh sáng và vật mốc. Studio gắn vai trò Picture theo thứ tự ảnh thực tế và bổ sung phong cách từ hồ sơ bộ.
+- Dùng ChatGPT qua 9Router để tạo và kiểm ảnh. Đánh số từng ảnh đính kèm theo thứ tự gửi và mô tả vai trò của từng ảnh. Mẫu phong cách chỉ hướng dẫn nét vẽ, không thêm nhân vật từ ảnh này.
 - Khi nhận xét thuộc một vùng nhỏ, chỉ rõ ô tọa độ trên ảnh cần sửa và nội dung phải giữ. Kiểm lại đường biên sau khi ghép và đối chiếu ảnh trước–sau. Lỗi xuất phát từ mẫu đã duyệt cần kiểm lại tài sản ở đúng bước.
 
 - Ảnh bố cục ghi tư thế, vị trí, tỷ lệ và tương tác. Ảnh nền và ảnh nhận diện có vai trò riêng. Với khung có hành động giữa hai vai, ưu tiên ảnh bố cục đã duyệt hoặc bản phác đã đối chiếu với kịch bản khi có thể chuẩn bị.
-- Khi khung lệch trục, sai điểm tiếp xúc hoặc chép dáng từ mẫu nhân vật, sửa tham chiếu chi phối lỗi trước khi chạy lại đúng khung. Đọc [hướng dẫn nối khung và preset Qwen BF16](references/lien-tuc-khung.md) khi cần chuẩn bị đầu vào, xuất graph hoặc duyệt một cặp khung.
+- Khi khung lệch trục, sai điểm tiếp xúc hoặc chép dáng từ mẫu nhân vật, sửa tham chiếu chi phối lỗi trước khi chạy lại đúng khung. Đọc [hướng dẫn nối khung](references/lien-tuc-khung.md) khi cần chuẩn bị đầu vào hoặc duyệt một cặp khung.

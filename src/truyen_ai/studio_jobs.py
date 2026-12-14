@@ -25,19 +25,23 @@ class StudioJobs:
 
     def start(self, story: str, chapter: int, kind: str, perform, *, scope="2", step="", summary=None,
               surface="", request_text="", source_revision="", chat_id="", review_revision="", image_batch="",
-              image_id="", parent_job="") -> dict:
+              image_id="", parent_job="", cluster_end=None, metadata=None) -> dict:
         key = (story, kind)
         if kind == "chat":
             key += (chapter, chat_id)
-        elif kind == "repair":
+        elif kind in {"repair", "cluster"} or (kind == "flow" and parent_job):
             key += (chapter,)
         with self.lock:
             if key in self.active:
                 raise StoryError("Dự án này đang có công việc cùng loại.")
             job = StudioJob(story, chapter, kind, scope, step, self.lock, self.ledger)
             job.data.update(surface=surface, requestText=request_text, sourceRevision=source_revision, chatId=chat_id)
+            if metadata:
+                job.data.update(metadata)
             if parent_job:
                 job.data["parentJob"] = parent_job
+            if cluster_end is not None:
+                job.data.update(firstChapter=chapter, lastChapter=cluster_end)
             if review_revision:
                 job.data["reviewRevision"] = review_revision
             if image_batch:
@@ -71,7 +75,7 @@ class StudioJobs:
             with self.lock:
                 job.data["ended"] = time.time()
                 try:
-                    if self.ledger and job.data["kind"] not in {"flow", "lora"} and not job.data["stepRuns"]:
+                    if self.ledger and job.data["kind"] not in {"flow", "cluster"} and not job.data["stepRuns"]:
                         attempt = job._usage_attempt_locked()
                         self.ledger.finish(attempt, job.data["state"], job.data["ended"])
                     if summary:
@@ -87,9 +91,14 @@ class StudioJobs:
             pass
 
     @contextmanager
-    def while_idle(self, story: str, *, all_jobs=False, include_images=False):
+    def while_idle(self, story: str, *, all_jobs=False, include_images=False, chapter=None):
         with self.lock:
-            busy = any(key[0] == story for key in self.active) if all_jobs else (story, "flow") in self.active
+            active = [self.jobs[tag].data for key, tag in self.active.items() if key[0] == story]
+            busy = any(
+                (all_jobs or row["kind"] in {"flow", "cluster"}) and (
+                    chapter is None or row["kind"] != "cluster" and row["chapter"] == chapter
+                ) for row in active
+            )
             if include_images:
                 busy = busy or any((story, kind) in self.active for kind in ("image", "research"))
             if busy:
@@ -145,10 +154,25 @@ class StudioJobs:
             return deepcopy(self.jobs[tag].data)
 
     def running(self) -> list[dict]:
-        keys = ("id", "story", "chapter", "kind", "state", "step", "scope", "stepAction", "stopRequested", "imageId")
+        keys = ("id", "story", "chapter", "kind", "state", "step", "scope", "stepAction", "stopRequested", "imageId",
+                "parentJob", "firstChapter", "lastChapter", "surface", "stepTitle",
+                "phase", "message")
         with self.lock:
-            return [{key: data[key] for key in keys if key in data}
-                    for tag in self.active.values() if (data := self.jobs[tag].data)["state"] in {"queued", "running"}]
+            rows = []
+            for tag in self.active.values():
+                data = self.jobs[tag].data
+                if data["state"] not in {"queued", "running"}:
+                    continue
+                row = {key: deepcopy(data[key]) for key in keys if key in data}
+                value = data.get("value")
+                if isinstance(value, dict) and {"completed", "total"} <= value.keys():
+                    row["value"] = {key: value[key] for key in ("current", "completed", "total") if key in value}
+                rows.append(row)
+            return rows
+
+    def recent(self, surface: str) -> dict:
+        with self.lock:
+            return {tag: deepcopy(job.data) for tag, job in self.jobs.items() if job.data.get("surface") == surface}
 
     def control(self, story: str, chapter: int, tag: str, mode: str) -> dict:
         with self.lock:
@@ -158,19 +182,21 @@ class StudioJobs:
             if job.data["state"] not in {"queued", "running"}:
                 return deepcopy(job.data)
             if mode == "cancel":
-                job.cancel.set()
-                job.update(stopRequested=mode)
-                for child_id in self.active.values():
-                    child = self.jobs[child_id]
-                    if child.data.get("parentJob") == job.id:
-                        child.cancel.set()
-                        child.update(stopRequested=mode)
+                self._cancel_tree(job)
             elif mode == "pause" and job.data.get("stepAction") == "write":
                 if not job.cancel.is_set():
                     job.update(stopRequested=mode)
             else:
                 raise StoryError("Lượt này cần đang ở bước Biên kịch để dừng sau đoạn.")
             return deepcopy(job.data)
+
+    def _cancel_tree(self, job):
+        job.cancel.set()
+        job.update(stopRequested="cancel")
+        for child_id in self.active.values():
+            child = self.jobs[child_id]
+            if child.data.get("parentJob") == job.id:
+                self._cancel_tree(child)
 
     def wait_for(self, tag, parent):
         with self.lock:
@@ -217,17 +243,6 @@ class StudioJob:
             self.data.update(values)
             self.changed_locked()
 
-    def report_gpu(self, rental) -> None:
-        with self.lock:
-            if rental["state"] in {"destroyed", "not-created", "cleanup-pending"}:
-                self.data.pop("gpu", None)
-                self.data["lastGpu"] = rental
-            else:
-                self.data["gpu"] = rental
-            if rental["step"] == self.data["step"] and (step := self._step_locked()) and step["ended"] is None:
-                step["gpu"] = rental
-            self.changed_locked()
-
     def checkpoint(self, *, between_sections=False) -> None:
         check_cancelled(self.cancel)
         if between_sections and self.data["stopRequested"] == "pause":
@@ -259,7 +274,7 @@ class StudioJob:
             self.step_context.key = previous
 
     def _focus_locked(self, scope, step):
-        self.data.update(step=step["id"], scope=scope, stepAction=step.get("action"), message="", model=None,
+        self.data.update(step=step["id"], scope=scope, stepAction=step.get("action"), stepTitle=step.get("title"), message="", model=None,
                          answer="", value=None)
 
     def focus_step(self, scope, step):

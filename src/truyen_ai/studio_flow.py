@@ -5,12 +5,13 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+from .model_suggestions import QA_MODEL, QA_EFFORT
 from .store import StoryError, digest, json_text, read_json, write_json
 
 ACTIONS = {
     "project": ("Hồ sơ bộ truyện", "Quản lý ảnh mẫu, bối cảnh dùng lại, phong cách và giọng của bộ.", "project"),
-    "chapter": ("Dựng và duyệt chương", "Mở Flow 2 và bàn giao chương theo thứ tự.", "project"),
-    "handoff": ("Bàn giao chương", "Lưu diễn biến và phiên bản hình để chương sau kế thừa.", "project"),
+    "chapter": ("Chạy Flow 2", "Điều phối kịch bản và bàn giao nội dung theo khoảng chương.", "project"),
+    "handoff": ("Bàn giao chương", "Dữ kiện được công bố sau khi duyệt nội dung. Bản dựng được lưu riêng theo chương.", "project"),
     "read": ("Đọc hiểu", "Chia đoạn và xác định sự kiện, người nói và chi tiết cần đối chiếu.", "ai"),
     "write": ("Biên kịch", "Viết lời kể, thoại và lời bình theo từng cảnh.", "ai"),
     "review": ("Kiểm định", "So kịch bản với nguồn và hồ sơ nối mạch.", "ai"),
@@ -39,6 +40,7 @@ IMAGE_CREATES = {"reference": "create-characters", "background": "create-sets", 
 IMAGE_ACTIONS = set(IMAGE_GATES.values()) | set(IMAGE_CREATES.values())
 FLOW_ACTIONS["2"] += tuple(IMAGE_CREATES.values())
 GATES = {"approve-script", *IMAGE_GATES.values(), "approve-video", "manual"}
+CONTENT_ACTIONS = {"read", "write", "review", "approve-script"}
 MEDIA_DEPENDENCIES = {
     "approve-sets": ["art"],
     "gemini": ["approve-characters", "approve-sets"],
@@ -51,7 +53,6 @@ LEGACY_IMAGE_GATE = (
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 CHOICES = {
     "provider": {"codex", "gemini"},
-    "imageProvider": {"codex", "vast"},
     "artMode": {"local", "codex"},
     "researchMode": {"saved", "web"},
     "readWorkers": {"1", "2"},
@@ -59,10 +60,6 @@ CHOICES = {
     "sceneLabels": {"hide", "show"},
     "resolution": {"720p", "1080p"},
     "comicLayout": {"comic", "plain"},
-}
-VAST_FIELDS = {
-    "vastMinRate": "min_rate", "vastRate": "rate", "vastMinutes": "minutes", "vastBatch": "batch",
-    "vastModel": "model", "vastOffer": "offer_id",
 }
 
 
@@ -85,19 +82,7 @@ def settings(value: dict) -> dict:
         if selected and selected not in choices:
             raise StoryError(f"Giá trị {field} chưa được hỗ trợ.")
         result[field] = selected or ""
-    gpu = {key: value[key] for key in VAST_FIELDS if key in value and value[key] not in ("", None)}
-    if gpu:
-        from .providers.vast import VastLimits
-        limits = VastLimits.from_settings(gpu)
-        for key, attr in VAST_FIELDS.items():
-            if key in gpu:
-                result[key] = str(getattr(limits, attr))
     return {key: entry for key, entry in result.items() if entry}
-
-
-def image_step(node: dict, project_settings: dict) -> dict:
-    provider = project_settings.get("imageProvider") or node["settings"].get("imageProvider", "codex")
-    return {**node, "settings": {**node["settings"], "imageProvider": provider}}
 
 
 def step_inputs(node: dict) -> dict:
@@ -124,16 +109,75 @@ def writer_key(writer: dict) -> str:
     return digest(json_text(step_inputs(writer)))
 
 
+def review_defaults(action: str, choices: dict) -> dict:
+    """Use the review preset only if a step has no explicit reviewer."""
+    if action in IMAGE_ACTIONS:
+        model, effort = "auditModel", "auditEffort"
+    elif action in {"review", "approve-script"}:
+        model, effort = "model", "effort"
+    else:
+        return choices
+    result = dict(choices)
+    result.setdefault(model, QA_MODEL)
+    if result[model] == QA_MODEL:
+        result.setdefault(effort, QA_EFFORT)
+    return result
+
+
 def default_flow(scope: str) -> dict:
     actions = tuple(action for action in FLOW_ACTIONS[scope] if action not in {"ai", "manual", *IMAGE_CREATES.values()})
     return {"nodes": [
         {
             "id": key, "action": key, "title": ACTIONS[key][0], "description": ACTIONS[key][1],
             "prompt": "", "after": list(MEDIA_DEPENDENCIES[key]) if key in MEDIA_DEPENDENCIES
-            else [actions[index - 1]] if index else [], "settings": {},
+            else [actions[index - 1]] if index else [], "settings": review_defaults(key, {}),
         }
         for index, key in enumerate(actions)
     ]}
+
+
+def content_nodes(document: dict, *, require_standard=True) -> set[str]:
+    nodes = {node["id"]: node for node in document["nodes"]}
+    if require_standard and not CONTENT_ACTIONS <= {node["action"] for node in nodes.values()}:
+        raise StoryError("Flow 2 cần đủ bước đọc, viết, kiểm định và duyệt kịch bản để chạy theo cụm.")
+    pending = [node["id"] for node in nodes.values() if node["action"] in CONTENT_ACTIONS]
+    included = set()
+    while pending:
+        tag = pending.pop()
+        if tag in included:
+            continue
+        node = nodes[tag]
+        if node["action"] not in CONTENT_ACTIONS | {"ai", "manual"}:
+            raise StoryError("Nội dung đang phụ thuộc vào bước sản xuất. Chỉnh lại phụ thuộc trong Flow 2.")
+        included.add(tag)
+        pending.extend(node["after"])
+    return included
+
+
+def cluster_phase_nodes(document: dict, phase: str) -> set[str]:
+    content = content_nodes(document)
+    if phase == "content":
+        return content
+    nodes = {node["id"]: node for node in document["nodes"] if node["id"] not in content}
+    if phase == "production":
+        return set(nodes)
+
+    export, preparation = set(), set()
+    for node in ordered(document["nodes"]):
+        if node["id"] in nodes and (node["action"] in {"voice", "render", "approve-video"}
+                                    or export.intersection(node["after"])):
+            export.add(node["id"])
+    pending = [node["id"] for node in nodes.values() if node["action"] == "art"]
+    while pending:
+        tag = pending.pop()
+        if tag in nodes and tag not in preparation:
+            preparation.add(tag)
+            pending.extend(nodes[tag]["after"])
+    return {
+        "visual-prep": preparation - export,
+        "images": set(nodes) - preparation - export,
+        "export": export,
+    }[phase]
 
 
 def ordered(nodes: list[dict]) -> list[dict]:
@@ -275,6 +319,12 @@ def split_image_steps(document: dict) -> None:
         nodes.insert(nodes.index(review), setting)
 
 
+def prepare_image_flow(document: dict) -> None:
+    split_image_steps(document)
+    for node in document["nodes"]:
+        node["settings"] = review_defaults(node["action"], node["settings"])
+
+
 def load_flow(folder: Path, scope: str) -> dict:
     if scope not in FLOW_ACTIONS:
         raise StoryError("Chọn Flow 1 hoặc Flow 2.")
@@ -296,14 +346,15 @@ def load_flow(folder: Path, scope: str) -> dict:
                 split_media_dependencies(document)
     else:
         document = default_flow(scope)
-    image_settings = folder / "studio" / "image-settings.json"
-    if scope == "2" and image_settings.is_file() and read_json(image_settings).get("imageProvider") == "vast":
-        split_image_steps(document)
+    if scope == "2":
+        prepare_image_flow(document)
     return {**document, "version": version(document)}
 
 
 def save_flow(folder: Path, scope: str, value: dict) -> dict:
     document = checked(scope, value)
+    if scope == "2":
+        prepare_image_flow(document)
     revision = version(document)
     if value.get("version") != load_flow(folder, scope)["version"]:
         raise StoryError("Flow đã thay đổi trong cửa sổ khác. Nạp lại trước khi lưu.")

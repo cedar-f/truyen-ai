@@ -9,12 +9,11 @@ export function designLibrary(data, job) {
       (profile?'<dl class="design-facts">'+Object.entries(data.designFields).filter(([key])=>profile[key]).map(([key,label])=>
         '<div><dt>'+h(label)+'</dt><dd>'+h(profile[key])+'</dd></div>').join("")+'</dl>'+
         (profile.aliases?.length?'<p class="muted">Tên gọi · '+h(profile.aliases.join(", "))+'</p>':"")+
-        '<ul class="design-sources">'+profile.sources.map(source=>'<li><a href="'+h(source.url)+'" target="_blank" rel="noopener noreferrer">'+
+        '<ul class="design-sources">'+(profile.sources||[]).map(source=>'<li><a href="'+h(source.url)+'" target="_blank" rel="noopener noreferrer">'+
           h(source.title)+'</a><p class="muted">'+h(source.fact)+'</p></li>').join("")+'</ul>':"")+
       (draft?callout("Có bản nháp cần xác nhận nguồn.","info"):"")+
-      '<div class="actions">'+button(draft?"Xác nhận nguồn":profile?"Sửa hồ sơ":"Nhập nguồn đã kiểm tra","edit-design-profile","small",person.id)+
-      button("Tra cứu web","research-design","small",person.id,job?.ended===null)+
-      (profile?button("Ảnh so dáng và đạo cụ","design-boards","small",person.id):"")+'</div></article>';
+      '<div class="actions">'+button(draft?"Xác nhận nguồn":profile?"Sửa hồ sơ":"Tạo hồ sơ","edit-design-profile","small",person.id)+
+      (profile?button("Ảnh so dáng và phụ kiện","design-boards","small",person.id):"")+'</div></article>';
   }).join("");
   const report=job?.message?callout(job.message,job.state==="error"?"error":"info"):"";
   return report+(cards?'<div class="stack">'+cards+'</div>':
@@ -26,22 +25,26 @@ export function designProfileForm(data, id, contextKey) {
   const profile=data.designDrafts?.[id]||saved;
   const sources=profile.sources || [];
   return '<form class="stack" data-form="design-profile" data-id="'+h(id)+'" data-version="'+(saved.version||0)+
-    '" data-chapter-key="'+h(contextKey)+'">'+Object.entries(data.designFields).map(([key,label])=>
+    '" data-chapter-key="'+h(contextKey)+'">'+
+    '<p class="muted">Lưu nhận diện và tên gọi của nhân vật, sau đó gắn ảnh phụ kiện vào hồ sơ.</p>'+
+    Object.entries(data.designFields).map(([key,label])=>
     field(label,'<textarea name="'+h(key)+'" rows="2" maxlength="800">'+h(profile[key])+'</textarea>')).join("")+
     field("Bí danh đã xác nhận, mỗi dòng một tên",'<textarea name="aliases" rows="2" maxlength="2600">'+
       h((saved.aliases||[]).join("\n"))+'</textarea>')+
-    '<h3>Nguồn công khai đã kiểm tra</h3>'+Array.from({length:Math.max(3,sources.length)},(_,index)=>{
+    '<details'+(sources.length?" open":"")+'><summary>Nguồn tham khảo (không bắt buộc)</summary>'+Array.from({length:Math.max(3,sources.length)},(_,index)=>{
       const source=sources[index]||{};
       return '<div class="design-card stack">'+field("Tên nguồn",'<input name="title" maxlength="180" value="'+h(source.title)+'">')+
         field("Đường dẫn",'<input name="url" type="url" maxlength="1800" value="'+h(source.url)+'">')+
         field("Dữ kiện dùng làm tham khảo",'<textarea name="fact" rows="2" maxlength="1200">'+h(source.fact)+'</textarea>')+'</div>';
-    }).join("")+'<div class="actions"><button class="button primary">Lưu phiên bản</button></div></form>';
+    }).join("")+'</details><div class="actions"><button class="button primary">Lưu phiên bản</button></div></form>';
 }
 
 export function shotBriefForm(brief, contextKey) {
   const memory=brief.recall || {};
   const candidates=memory.options || [];
-  const routing=brief.routing||{};
+  const automatic=brief.automaticEquipment!==false;
+  const detected=brief.detectedEquipment||[];
+  const chosen=automatic?detected:(brief.selectedEquipment||[]);
   const checked = condition => condition ? " checked" : "";
   const selectSource=field("Khung gốc",
     '<select name="recallId">'+option("","Chọn nguồn",memory.selected)+candidates.map(row=>
@@ -51,17 +54,16 @@ export function shotBriefForm(brief, contextKey) {
     field("Góc máy và hành động",'<textarea name="shot" rows="5" maxlength="6000" required>'+h(brief.shot)+'</textarea>')+
     field("Vai trò ô trong trang",'<select name="panel">'+[["regular","Ô thường"],["wide","Ô rộng"],["detail","Ô đặc tả"]].map(
       ([id,name])=>option(id,name,brief.panel)).join("")+'</select>')+
-    '<div class="field-row">'+field("Xếp ảnh tham chiếu Qwen",'<select name="framing">'+
-      option("auto","Tự động",routing.framing||"auto")+option("lock","Giữ góc nền và vật mốc",routing.framing)+
-      option("reframe","Đổi góc theo bản phác",routing.framing)+'</select>')+
-    field("Gợi ý ControlNet",'<select name="controlnetHint">'+option("NONE","Không có",routing.controlnetHint||"NONE")+
-      option("DEPTH","Depth",routing.controlnetHint)+option("OPENPOSE","OpenPose",routing.controlnetHint)+'</select>')+'</div>'+
-    '<label class="inline-check"><input name="layoutRequired" type="checkbox"'+checked(routing.layoutRequired)+
-      '> Giữ bản phác khi cần chia lượt dựng</label>'+
-    '<label class="inline-check"><input name="useDesign" type="checkbox"'+checked(brief.useDesign)+'> Dùng hồ sơ tạo hình cho khung</label>'+
-    (brief.equipment?.length?'<fieldset class="design-card stack"><legend>Đạo cụ thực sự xuất hiện</legend>'+
-      brief.equipment.map(person=>'<label class="inline-check"><input type="checkbox" name="equipment" value="'+h(person.id)+'"'+
-        checked(brief.selectedEquipment.includes(person.id))+'> Mẫu đạo cụ của '+h(person.name)+'</label>').join("")+'</fieldset>':"")+
+    '<fieldset class="design-card stack"><legend>Ảnh tham chiếu</legend>'+
+    '<p class="muted">Ảnh nhân vật đã duyệt luôn được gắn theo vai trong khung.</p>'+
+    '<label class="inline-check"><input name="useDesign" type="checkbox"'+checked(brief.useDesign)+'> Dùng thêm hồ sơ tạo hình và ảnh phụ kiện</label>'+
+    '<label class="inline-check"><input name="autoEquipment" type="checkbox"'+checked(automatic)+(brief.useDesign?"":" disabled")+
+      '> Tự nhận diện phụ kiện trong cảnh</label>'+
+    (brief.equipment?.length?brief.equipment.map(person=>'<label class="inline-check"><input type="checkbox" name="equipment" value="'+h(person.id)+'"'+
+      ' data-detected="'+(detected.includes(person.id)?"1":"0")+'"'+checked(chosen.includes(person.id))+
+      (!brief.useDesign||automatic?" disabled":"")+'> '+h(person.label||"Ảnh phụ kiện")+' · '+h(person.name)+'</label>').join(""):
+      '<p class="muted">Chưa có ảnh phụ kiện. Gắn ảnh trong Tài sản → Hồ sơ tạo hình.</p>')+
+    '<p class="muted">Tắt tự nhận diện để chọn thủ công. Sau khi sửa mô tả, lưu storyboard để cập nhật danh sách ảnh.</p></fieldset>'+
     (brief.landmarks.length?'<fieldset class="design-card stack"><legend>Vật mốc thấy hoặc tương tác</legend>'+
       brief.landmarks.map(point=>'<label class="inline-check" title="'+h(point.position)+'"><input name="landmark" type="checkbox" value="'+
         h(point.id)+'"'+checked(brief.selectedLandmarks.includes(point.id))+'> '+h(point.label)+'</label>').join("")+'</fieldset>':"")+
@@ -90,13 +92,17 @@ export function landmarksForm(job, contextKey) {
     '<div class="actions"><button class="button primary">Lưu mặt bằng</button></div></form>';
 }
 
-export function designBoardsForm(profile, id, contextKey) {
-  return '<div class="stack">'+[["scale","Ảnh so tỷ lệ"],["equipment","Ảnh mẫu vũ khí hoặc đạo cụ"]].map(([board,label])=>{
+export function designBoardsForm(profile, id, contextKey, editable={"scale":"Ảnh so tỷ lệ","equipment":"Ảnh mẫu đạo cụ"}) {
+  const boards={...editable};
+  if (profile.boards?.weapon && !boards.weapon) boards.weapon="Ảnh mẫu vũ khí";
+  return '<div class="stack"><p class="muted">Chỉ gắn ảnh đã duyệt. Studio dùng ảnh này làm mẫu khi nhân vật hoặc phụ kiện xuất hiện trong khung.</p>'+
+    Object.entries(boards).map(([board,label])=>{
     const path=profile.boards?.[board];
     const url=path?"/media/"+path.split("/").map(encodeURIComponent).join("/"):"";
+    const preview=url?'<a href="'+h(url)+'" target="_blank" rel="noopener"><img class="recall-thumb" src="'+h(url)+'" alt="'+h(label)+'"></a>':"";
+    if (!editable[board]) return '<section class="design-card stack"><h3>'+h(label)+'</h3>'+preview+'</section>';
     return '<form class="design-card stack" data-form="design-board" data-board="'+board+'" data-revision="'+profile.version+
-      '" data-id="'+h(id)+'" data-chapter-key="'+h(contextKey)+'"><h3>'+h(label)+'</h3>'+
-      (url?'<a href="'+h(url)+'" target="_blank" rel="noopener"><img class="recall-thumb" src="'+h(url)+'" alt="'+h(label)+'"></a>':"")+
+      '" data-id="'+h(id)+'" data-chapter-key="'+h(contextKey)+'"><h3>'+h(label)+'</h3>'+preview+
       field("Ảnh đã duyệt",'<input name="file" type="file" accept=".png,.jpeg,.jpg,.webp" required>')+
       '<div class="actions"><button class="button primary">Gắn ảnh vào hồ sơ</button></div></form>';
   }).join("")+'</div>';

@@ -1,4 +1,4 @@
-"""Prepare a Qwen edit crop and composite within a normalized repair mask."""
+"""Composite local edits inside a normalized repair region."""
 
 from io import BytesIO
 

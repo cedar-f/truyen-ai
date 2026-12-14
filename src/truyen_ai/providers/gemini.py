@@ -46,6 +46,8 @@ class Antigravity:
         self.connection = {"state": "unavailable", "notice": "Chưa kiểm tra Antigravity CLI."}
         self.quota = []
         self.quota_at = 0
+        self.quota_updated_at = None
+        self.quota_status = "unavailable"
 
     def binary(self):
         path = shutil.which(self.executable)
@@ -100,19 +102,19 @@ class Antigravity:
             if refresh or not self.quota_at or time.monotonic() - self.quota_at > 60:
                 try:
                     reply = self.metadata(["usage", "--output-format", "json"])
+                    if reply.returncode:
+                        raise ValueError("Antigravity usage failed")
                     info = json.loads(reply.stdout)
-                    groups = info.get("command", {}).get("data", {}).get("groups", [])
-                    self.quota = [{
-                        "name": row["name"],
-                        "buckets": [{"window": bucket["window"], "remaining": bucket["remaining_fraction"],
-                                     "resetAt": bucket.get("reset_time")}
-                                    for bucket in row.get("buckets", [])
-                                    if isinstance(bucket.get("remaining_fraction"), (int, float)) and bucket.get("window")],
-                    } for row in groups if isinstance(row, dict) and row.get("name")]
-                except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
-                    self.quota = []
+                    groups = parse_quota(info)
+                    if groups:
+                        self.quota_updated_at = time.time()
+                    self.quota = groups
+                    self.quota_status = "current" if groups else "unavailable"
+                except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
+                    self.quota_status = "stale" if self.quota else "unavailable"
                 self.quota_at = time.monotonic()
-            return {**state, "groups": self.quota}
+            return {**state, "groups": self.quota, "quotaStatus": self.quota_status,
+                    "quotaUpdatedAt": self.quota_updated_at if self.quota else None}
 
     def login(self):
         with self.guard:
@@ -124,6 +126,9 @@ class Antigravity:
                                                        creationflags=subprocess.CREATE_NEW_CONSOLE)
             self.checked_at = 0
             self.quota_at = 0
+            self.quota = []
+            self.quota_updated_at = None
+            self.quota_status = "unavailable"
         return {"state": "waiting", "notice": "Hoàn tất Google OAuth trong cửa sổ Antigravity CLI vừa mở."}
 
     def model_list(self, *, refresh=False):
@@ -195,7 +200,7 @@ class Antigravity:
             if isinstance(item, dict) and item.get("event") == "result":
                 result = item.get("result", {})
         usage = result.get("usage", {})
-        total = {key: usage.get(source, 0) for source, key in USAGE_KEYS.items()}
+        total = {key: usage.get(source, usage.get(key, 0)) for source, key in USAGE_KEYS.items()}
         emit(model=options["model"], usage={"total": total, "last": total})
         if process.returncode or result.get("status") != "SUCCESS" or result.get("structured_output") is None:
             reason = (str(result.get("error", "")) + error.decode("utf-8", errors="replace")).lower()
@@ -208,3 +213,21 @@ class Antigravity:
                 raise StoryError("Phiên Gemini cần đăng nhập lại.")
             raise StoryError("Antigravity chưa trả JSON hợp lệ. Kiểm tra kết nối và model rồi thử lại.")
         return {"text": json.dumps(result["structured_output"], ensure_ascii=False), "model": options["model"]}
+
+
+def parse_quota(info):
+    groups = info.get("command", {}).get("data", {}).get("groups", [])
+    result = []
+    for row in groups:
+        if not isinstance(row, dict) or not row.get("name"):
+            continue
+        buckets = []
+        for bucket in row.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            remaining = bucket.get("remaining_fraction")
+            if type(remaining) in (float, int) and 0 <= remaining <= 1 and bucket.get("window"):
+                buckets.append({"window": bucket["window"], "remaining": remaining, "resetAt": bucket.get("reset_time")})
+        if buckets:
+            result.append({"name": row["name"], "buckets": buckets})
+    return result
