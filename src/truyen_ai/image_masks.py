@@ -35,7 +35,11 @@ def repair_crop(source, box):
     mask = Image.new("L", original.size)
     ImageDraw.Draw(mask).rectangle((x0 - left, y0 - top, x1 - left - 1, y1 - top - 1), fill=255)
     radius = min(12, min(x1 - x0, y1 - y0) / 8)
-    mask = ImageChops.multiply(mask, mask.filter(ImageFilter.GaussianBlur(radius)))
+    # A blurred binary mask is still ~50% opaque on the boundary. Remap
+    # its inside half to 0..255 so clipping cannot leave a rectangular seam.
+    blurred = mask.filter(ImageFilter.GaussianBlur(radius))
+    feather = blurred.point(lambda opacity: max(0, 2 * opacity - 255))
+    mask = ImageChops.multiply(mask, feather)
     return source, original, area, mask
 
 
