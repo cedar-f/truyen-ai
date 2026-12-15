@@ -170,3 +170,25 @@ class DirectorTest(unittest.TestCase):
         self.assertEqual(preview["scene_count"], 2)
         self.assertFalse((run.path / "published.json").exists())
         verify_video(run, preview, job)
+
+    def test_director_full_redraw_keeps_references_and_excludes_faulty_composition(self):
+        from unittest.mock import Mock, patch
+        from types import SimpleNamespace
+        from truyen_ai.studio import Studio
+        from truyen_ai.image_review import narrative_checks
+        run = Mock()
+        run.image_request.return_value = {"revision": "r"}
+        run.scenes.return_value = [dict(scene_id="s", shot="Đứng trên bậc thềm", cast=[])]
+        item = dict(id="a", kind="shot", file="old.png", prompt="Tóc đen", custom_prompt=True)
+        run.store.asset.return_value = "old.png"
+        plan = dict(direction={"version": 6}, scenes=[dict(scene_id="a", source_scene_id="s")])
+        studio = SimpleNamespace(_image_inputs=Mock(return_value=({"prompt": "paint"}, ["base.png"])),
+                                 _generate_image=Mock())
+        quality = dict(repairScope="FULL_REGEN", prompt="Change angle", issues=[])
+        self.assertIn("Tóc đen", narrative_checks(run, plan, item))
+        self.assertIn("Đứng trên bậc thềm", narrative_checks(run, plan, item))
+        with patch("truyen_ai.image_review.guarded_repair", return_value={"guard": {}}):
+            Studio._repair_image(studio, run, plan, item, None, {}, (1280, 720), "", quality, "")
+        args = studio._generate_image.call_args.args
+        self.assertEqual(args[4], ["base.png"])
+        self.assertIn("Change angle", args[3]["prompt"])

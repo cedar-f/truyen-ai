@@ -1759,6 +1759,13 @@ class Studio:
         source = run.store.asset(item["file"])
         box = None if edit else image_review.repair_region(quality)
         request["imageRepair"] = image_review.guarded_repair(run, item, quality, box=box)
+        if plan.get("direction") and quality.get("repairScope") == "FULL_REGEN" and not edit:
+            # Feeding the faulty composition back as image 1 makes the model copy it even on a full redraw.
+            request["prompt"] += ("\n\nVẽ lại bố cục từ đầu theo các mẫu đã duyệt. "
+                                  "Giữ đúng dữ kiện của khung hiện tại. Bắt buộc xử lý các lỗi sau.\n"
+                                  + quality["prompt"])
+            self._generate_image(run, job, tag, request, references, options, target, audit=False)
+            return
         request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
         self._generate_image(run, job, tag, request, [source, *references], options, target,
                              repair=edit or quality["prompt"], audit=False)

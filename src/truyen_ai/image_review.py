@@ -38,6 +38,26 @@ Nêu bằng chứng tại vùng cụ thể. Lỗi vốn có ở mẫu gốc cầ
 sai bố cục toàn khung dùng FULL_REGEN. Không ép ảnh có thêm người, đạo cụ khi chỉ được nhắc qua lời kể."""
 
 
+def narrative_checks(run, plan, item):
+    """Separate authorial requirements from incidental pose choices invented by the director."""
+    if not plan.get("direction") or item["kind"] != "shot":
+        return ""
+    scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
+    source = next((s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"]), {})
+    original = {k: source.get(k) for k in ("title", "shot", "cast")}
+    return """Kiểm tra bằng mắt theo thứ tự ưu tiên sau. Điều bắt buộc là hành động, mạch lời, nội dung gốc,
+phục trang và hình thể đúng thời kỳ, nhân vật và đạo cụ đúng chủ, không gian liên tục với khung trước,
+khớp xương và điểm tựa tự nhiên. Sai các điều này là lỗi chặn. Các mô tả đạo diễn chi tiết bổ sung
+chỉ giúp dàn cảnh. Nếu kịch bản gốc, yêu cầu thủ công và ảnh trước chưa ấn định tay/chân cụ thể thì
+việc tựa tay nào, bước chân nào trước, lệch góc máy nhẹ, khoảng cách cằm, số nếp vải, tỷ lệ cỡ cảnh
+chênh nhẹ chỉ ghi trong notes khi không đổi nghĩa và tư thế tự nhiên. Không buộc thay đổi trái/phải
+đã thiết lập trong ảnh trước để khớp gợi ý tự sinh. Không lấy khác biệt nhỏ làm lý do vẽ lại.
+Vẫn chặn ảnh lặp bố cục không minh họa được nhịp mới, cổ vặn, khuỷu hoặc ngón sai, sai hướng chuyển động,
+nhầm người hoặc sai hình thái. Tự đối chiếu ảnh thật. Chỉ kết luận lỗi khi có bằng chứng nhìn thấy.
+Chỉ dẫn gốc của cảnh, không yêu cầu đưa mọi người vào mọi góc cận:
+""" + json_text(original) + ("\nChỉ dẫn người dùng: " + item["prompt"] if item.get("custom_prompt") else "")
+
+
 class ImageReviewChanged(StoryError):
     """The saved image or one of its references changed during review."""
 
@@ -113,6 +133,9 @@ def review_input(run, plan, item):
               render_prompt(f"image-audit-{item['kind']}"), REVIEW_CODES]
     if plan.get("direction"):
         inputs.append(PERIOD_CHECKS)
+        repair = item.get("image_repair", {})
+        if item["kind"] == "shot" and (repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS):
+            inputs.append(narrative_checks(run, plan, item))
     if item["kind"] == "reference":
         inputs.append(REFERENCE_REVIEW_SCHEMA)
     revision = digest(json_text(inputs))
@@ -196,6 +219,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         prompt += "\n\n" + PERIOD_CHECKS
     if scored:
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
+    if priorities := narrative_checks(run, plan, item):
+        prompt += "\n\n" + priorities
     guard = item.get("image_repair", {}).get("guard")
     if guard:
         baseline = run.store.asset(guard["item"]["file"])
