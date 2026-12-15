@@ -495,3 +495,18 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 .reference-list .image-tile img{object-fit:contain}
 .flow3-layout .media-title,.gallery-card>.media-title{flex-wrap:wrap}
 .flow3-layout .prose,.gallery-card p{overflow-wrap:anywhere}
+
+dialog:has(#world-bible){width:min(820px,calc(100vw - 24px))}
+#world-bible{min-width:0;overflow-wrap:anywhere}
+#world-bible details>summary{cursor:pointer;padding-block:5px;font-weight:600}
+#world-bible details>form{margin:12px 0}
+.wb-summary,.wb-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.wb-summary{background:var(--accent-bg);color:var(--accent-deep);border-radius:10px;padding:12px}
+.wb-search,.wb-dates{display:grid;grid-template-columns:2fr 1fr auto;gap:8px}
+.wb-dates{grid-template-columns:repeat(3,minmax(0,1fr))}
+.wb-list{max-height:41vh;overflow:auto;border-block:1px solid var(--soft)}
+.wb-row{padding:13px 6px;border-bottom:1px solid var(--soft)}
+.wb-row h3,.wb-row p{margin:5px 0;line-height:1.55}
+.wb-meta,.wb-row small,.wb-row summary{font-size:12px;color:var(--muted)}
+.wb-meta b{color:var(--accent-deep)}
+@media(max-width:600px){.wb-search,.wb-dates{grid-template-columns:1fr}}

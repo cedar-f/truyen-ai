@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
+from . import world_bible
 from .design_library import save_profile, upload_board
 from .visual_prompts import language_profile, save_language_profile
 from .studio import Studio
@@ -31,7 +32,7 @@ MEDIA_TYPES = {
 STATIC = {
     "/": "index.html", "/app.css": "app.css", "/app.js": "app.js",
     "/panels.js": "panels.js", "/editors.js": "editors.js", "/usage.js": "usage.js", "/visual_design.js": "visual_design.js",
-    "/flow_three.js": "flow_three.js",
+    "/flow_three.js": "flow_three.js", "/world_bible.js": "world_bible.js",
 }
 IMAGE_TYPES = {".png", ".webp", ".jpg", ".jpeg"}
 UPLOAD_TYPES = {"image": IMAGE_TYPES, "style-reference": IMAGE_TYPES, "design-board": IMAGE_TYPES, "shot-layout": IMAGE_TYPES,
@@ -212,6 +213,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._json(studio.clusters.list(query.get("story", "")))
         elif route == "/api/handoffs":
             self._json(studio.handoffs(query.get("story", "")))
+        elif route == "/api/world-bible":
+            self._json(world_bible.dashboard(self._run(query),query.get("q",""),query.get("kind",""),
+                                             int(query.get("page",0))))
         elif route == "/api/handoff":
             run = self._run(query)
             self._json(studio.store.handoff_version(run.story_id, run.number, query.get("revision", "")))
@@ -300,6 +304,19 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route == "/api/world-bible":
+            run = self._run(body)
+            mode = body.get("action")
+            if mode in ("build","migrate"):
+                return studio.start_bible(run, migrate=mode=="migrate")
+            with studio.jobs.while_idle(story,all_jobs=True):
+                if mode == "config":
+                    return world_bible.configure(run, body.get("settings"))
+                if mode == "add":
+                    return {"id":world_bible.author_fact(run,body)}
+                if mode == "hide":
+                    return world_bible.hide(run,text(body.get("id",""),40,"Mã dữ kiện"))
+            raise StoryError("Chọn thao tác World Bible.")
         if route == "/api/series-language":
             with studio.jobs.while_idle(story, include_images=True):
                 return save_language_profile(studio._story(story), body.get("language", {}))

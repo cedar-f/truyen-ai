@@ -7,6 +7,7 @@ import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairI
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
 import {directorLog, flowThree, productionBar, visualTabs} from "/flow_three.js";
+import {bibleView} from "/world_bible.js";
 
 const $ = selector => document.querySelector(selector);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -452,7 +453,7 @@ function scopeTabs(editing, progress="") {
   return '<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+Object.entries(chapterScopes).map(([scope,title])=>
     '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+
     '" aria-pressed="'+(scope===app.scope)+'"'+(editing?" disabled":"")+'>Flow '+scope+' · '+title+'</button>').join("")+
-    '</div>'+progress+'</div>';
+    '</div>'+(!editing?button("World Bible","world-bible","subtle"):"")+progress+'</div>';
 }
 
 function presentFlow() {
@@ -1711,8 +1712,40 @@ function copyFlow() {
     '<div class="actions"><button class="button primary">Sao chép</button></div></form>');
 }
 
+async function openBible(page=0,q="",kind="") {
+  const origin=chapterKey();
+  const data=await request("/api/world-bible?"+query(context({q,kind,page})));
+  if(origin!==chapterKey()) return;
+  showDialog("World Bible · "+app.data.story.title,bibleView(data,app.chapter,q,kind));
+  $("#world-bible").dataset.key=origin;
+}
+
 async function click(actionName, choice) {
   switch (actionName) {
+    case "world-bible": await openBible();break;
+    case "wb-page": {
+      const search=new FormData($('[data-form="wb-search"]'));
+      await openBible(Number(choice),search.get("q"),search.get("kind"));break;
+    }
+    case "wb-hide":
+      if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
+      await action("world-bible",{action:"hide",id:choice});await openBible();break;
+    case "wb-job": {
+      if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
+      const key=chapterKey();
+      let job=await action("world-bible",{action:choice});
+      showDialog("World Bible",'<div id="wb-progress" role="status">Đang cập nhật…</div>');
+      while(live(job)) {
+        await new Promise(resolve=>setTimeout(resolve,2200));
+        job=await request("/api/job?"+query({id:job.id}));
+        if($("#wb-progress")) $("#wb-progress").textContent=job.logs.at(-1)||"Đang cập nhật…";
+      }
+      if(key===chapterKey()&&modal.open&&$("#wb-progress")) {
+        await loadView();await openBible();
+      }
+      notice(job.message||"Đã cập nhật World Bible.",job.state!=="done");
+      break;
+    }
     case "flow3-preview": await startPreview(choice); break;
     case "director-log": showDialog("Nhật ký Director",directorLog(app.data)); break;
     case "director-compare":
@@ -2302,6 +2335,15 @@ async function submit(form, submitter) {
   const formData=new FormData(form);
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
+    case "wb-search": await openBible(0,values.q,values.kind);break;
+    case "wb-config":
+    case "wb-add": {
+      if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
+      const body=form.dataset.form==="wb-config"?{action:"config",settings:values}:
+        {...values,action:"add",start:+values.start,reveal:+values.reveal,until:+values.until,
+         known_by:values.known_by.split(",").map(s=>s.trim()).filter(Boolean)};
+      await action("world-bible",body);await openBible();notice("Đã lưu World Bible.");break;
+    }
     case "style-reference": {
       if (form.dataset.chapterKey!==chapterKey()) throw Error("Chương đã đổi. Mở lại ảnh phong cách.");
       const file=form.elements.file.files[0];

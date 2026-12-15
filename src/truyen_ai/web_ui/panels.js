@@ -607,7 +607,7 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v6 · Phân cảnh qua 9Router",settings.artMode||"director")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7 · Phân cảnh qua 9Router",settings.artMode||"director")+
       option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">') : "")+
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
       option("codex","ChatGPT",settings.provider||"codex")+
