@@ -36,6 +36,20 @@ def image_dependencies(plan, items):
     return {item["id"]: before[item["id"]] for item in items}
 
 
+def first_use_order(plan, dependencies):
+    """Prioritize the earliest illustrated moment and its inputs among ready jobs."""
+    order = {}
+    def mark(tag, rank):
+        if tag in order:
+            return
+        order[tag] = rank
+        for dep in dependencies.get(tag, ()):
+            mark(dep, rank)
+    for rank, scene in enumerate(plan.get("scenes", [])):
+        mark(scene["scene_id"], rank)
+    return order
+
+
 class ImageBatches:
     """Share the two network budgets across all projects in this Studio."""
     def __init__(self):
@@ -83,7 +97,9 @@ class ImageBatches:
     def run(self, job, node, plan, items, operation, work, *, followups=(), changed=None):
         """Release a successor only after generation, QA and any rollback finish."""
         extra = {item["id"] for item in followups}
-        graph = TopologicalSorter(image_dependencies(plan, [*items, *followups]))
+        dependencies = image_dependencies(plan, [*items, *followups])
+        priority = first_use_order(plan, dependencies) if plan.get("direction") else {}
+        graph = TopologicalSorter(dependencies)
         try:
             graph.prepare()
         except CycleError as exc:
@@ -110,6 +126,8 @@ class ImageBatches:
         workers = min(len(items), 2 * IMAGE_WORKERS)
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="studio-image") as pool:
             while ready or pending:
+                if priority:
+                    ready = deque(sorted(ready, key=lambda tag: priority.get(tag, float("inf"))))
                 while ready and len(pending) < workers and not failed and not progress.get("failed"):
                     job.checkpoint()
                     tag = ready.popleft()

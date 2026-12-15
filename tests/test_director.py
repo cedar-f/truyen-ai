@@ -115,3 +115,11 @@ class DirectorTest(unittest.TestCase):
             timeline[0]["file"] = "1.png"
             with self.assertRaises(FFmpegExitError):
                 check_exported_frames(run, candidate, None)
+
+    def test_ready_assets_for_opening_take_priority(self):
+        from truyen_ai.image_batches import first_use_order
+        plan = dict(scenes=[dict(scene_id="first"), dict(scene_id="last")])
+        deps = {"first": {"costume", "set"}, "costume": {"character"}, "last": {"secondSet", "character"}}
+        rank = first_use_order(plan, deps)
+        self.assertEqual(rank["character"], rank["first"])
+        self.assertLess(rank["set"], rank["secondSet"])
