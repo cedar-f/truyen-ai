@@ -53,9 +53,9 @@ class Stage:
                 self.active -= 1
 
 
-def png(color):
+def png(color, size=SIZE):
     stream = BytesIO()
-    Image.new("RGB", SIZE, color).save(stream, "PNG")
+    Image.new("RGB", size, color).save(stream, "PNG")
     return stream.getvalue()
 
 
@@ -82,6 +82,7 @@ class ImageBatchTests(unittest.TestCase):
         self.original.write_bytes(png("navy"))
 
     def generate(self, prompt, options, references, **kwargs):
+        self.assertEqual(SIZE, kwargs["size"])
         with self.create.call(prompt, references) as tag:
             return {"image": self.output[tag], "model": "fixture-image"}
 
@@ -225,13 +226,13 @@ class ImageBatchTests(unittest.TestCase):
     def test_generate_and_review_independent_shots(self):
         self.check_batch(self.studio.start_image_batch, "create")
 
-    def start_auto(self, plan, previous, *, fail=""):
+    def start_auto(self, plan, previous, *, fail="", native=SIZE, target=SIZE):
         run = self.chapter
         items = run.image_jobs(plan)
         revisions = {item["id"]: run.image_request(plan, item)["revision"] for item in items}
         assets = {item["kind"]: item["id"] for item in items if item["kind"] != "shot"}
         self.assertEqual({"reference", "background"}, set(assets))
-        outputs = {item["id"]: png((i, 80, 120)) for i, item in enumerate(items)}
+        outputs = {item["id"]: png((i, 80, 120), native) for i, item in enumerate(items)}
         self.calls = []
 
         def check_inputs(stage, prompt, paths):
@@ -254,10 +255,12 @@ class ImageBatchTests(unittest.TestCase):
 
         def generate(prompt, options, references, **kwargs):
             tag = check_inputs("generate", prompt, references)
+            self.assertEqual(None if tag == assets["reference"] else target, kwargs["size"])
             return {"image": outputs[tag], "model": "fixture-image"}
 
         def review(prompt, options, *, images, **kwargs):
             tag = check_inputs("review", prompt, images)
+            self.assertEqual(images[0].read_bytes(), outputs[tag])
             result = {"issues": [], "notes": [], "prompt": "", "edit_instruction_en": "",
                       "suspect_asset_id": "", "repair_scope": "NONE"}
             if tag == fail:
@@ -283,6 +286,27 @@ class ImageBatchTests(unittest.TestCase):
         for item in run.image_jobs(plan):
             self.assertEqual("Đã duyệt", run.job_status(plan, item), item["id"])
             self.assertTrue(image_review.summary(run, plan, item, SIZE)["checked"])
+
+    def test_full_hd_keeps_native_frames_and_their_reviews_even_if_router_ignores_size(self):
+        run = self.chapter
+        plan = self.prepare_storyboard(["hien-tai"] * 2)
+        flow = self.studio._flows(run.story_id)["2"]
+        next(n for n in flow["nodes"] if n["action"] == "render")["settings"]["resolution"] = "1080p"
+        self.studio.set_flow(run.story_id, "2", flow)
+        target = (1920, 1080)
+        self.wait_batch(self.start_auto(plan, {"s002": "s001"}, native=(1672, 941), target=target), 4)
+        self.assertEqual(8, len(self.calls))
+        plan = run.plan()
+        for item in run.image_jobs(plan):
+            self.assertEqual("Đã duyệt", run.job_status(plan, item))
+            self.assertEqual("9router-image", item["origin"])
+            self.assertEqual([1672, 941], item["size"])
+            quality = image_review.summary(run, plan, item, target)
+            self.assertTrue(quality["checked"])
+            self.assertFalse(quality["issues"] or quality["sizeNotice"] or quality["canUpscale"])
+            self.assertFalse(quality["prompt"])
+            smaller = image_review.summary(run, plan, item, SIZE)
+            self.assertTrue(smaller["checked"] and not smaller["issues"])
 
     def test_auto_all_holds_only_successors_of_the_failed_shot(self):
         run = self.chapter

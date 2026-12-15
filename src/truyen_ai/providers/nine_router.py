@@ -201,6 +201,7 @@ class NineRouterLogin(ChatGPTLogin):
         return super().turn(text, options, images=images, **kwargs)
 
     def generate_image(self, prompt: str, options: dict, references: list[Path], *,
+                       size: tuple[int, int] | None = None,
                        emit=lambda **kw: None, timeout: int = 180, cancel=None) -> dict:
         """The text model is for review only. Image requests bypass Codex's native image tool."""
         check_cancelled(cancel)
@@ -208,7 +209,7 @@ class NineRouterLogin(ChatGPTLogin):
             raise StoryError("Cần bật và lưu kết nối 9Router để tạo ảnh bằng ChatGPT.")
         request = Request(
             self.config.url + "/images/generations?response_format=binary",
-            data=image_payload(prompt, references, cancel),
+            data=image_payload(prompt, references, cancel, size=size),
             headers={"Authorization": f"Bearer {self.config.key}", "Content-Type": "application/json"},
             method="POST",
         )

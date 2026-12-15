@@ -345,7 +345,8 @@ function qualityPanel(data, ui, job) {
   const quality=job.quality;
   const current=["Chờ duyệt","Đã duyệt"].includes(job.status);
   const title=current && quality.issues.length?"Cần xem lại ảnh":"Kiểm tra hình ảnh";
-  const size=quality.size.join(" × ")+" · khung xuất "+quality.target.join(" × ");
+  const size="Ảnh "+quality.size.join(" × ")+(job.kind==="reference"?" · mẫu tham chiếu":
+    " · video "+quality.target.join(" × ")+" · tự căn khi dựng");
   const inspectionStatus=quality.error?statusIcon("error","Chưa hoàn tất kiểm tra bằng AI"):
     quality.checked?statusIcon(quality.issues.length?"waiting":"done",quality.issues.length?"Có cảnh báo cần xem":"AI đã kiểm tra ảnh"):
     statusIcon("ready","Chưa kiểm tra bằng AI");
@@ -368,7 +369,8 @@ function qualityPanel(data, ui, job) {
   const repairSource=current && quality.repairScope==="FIX_BASE_ASSET"?
     callout("Kiểm tra lại ảnh tham chiếu đã duyệt · "+quality.suspectAsset,"info"):"";
   return '<section class="image-quality stack'+(issues?" flagged":"")+'"><div class="media-title"><h3>'+h(title)+'</h3>'+
-    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+issues+suggestions+notes+comparison+repairSource+
+    inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+
+    (quality.sizeNotice?callout(quality.sizeNotice,"info"):"")+issues+suggestions+notes+comparison+repairSource+
     (current && quality.error?'<p class="muted">'+h(quality.error)+'</p>':"")+correction+
     (current?'<div class="actions">'+button(quality.checked?"Kiểm tra lại bằng ChatGPT":"Kiểm tra bằng ChatGPT","image-audit","small",job.id)+
       button("Chỉ định vùng sửa","edit-image-mask","small",job.id)+
@@ -656,7 +658,8 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
       field("Nhãn thời điểm",'<select name="sceneLabels">'+option("hide","Ẩn nhãn trên hình",settings.sceneLabels||"hide")+
       option("show","Hiện nhãn trên hình",settings.sceneLabels)+'</select>')+
       field("Khổ video",'<select name="resolution">'+option("720p","HD · 1280 × 720",settings.resolution||"720p")+
-      option("1080p","Full HD · 1920 × 1080",settings.resolution)+'</select>') : "")+
+      option("1080p","Full HD · 1920 × 1080",settings.resolution)+'</select>')+
+      '<p class="muted">Studio yêu cầu khổ này cho bối cảnh và khung truyện mới. Nếu ChatGPT trả khổ khác, Studio giữ ảnh gốc và căn khi dựng.</p>' : "")+
     (executionFirst?description:"")+
     (editing ? '<div class="stack"><p class="label">Chạy sau các bước</p>'+
       (list.filter(row=>row.id!==node.id).map(row=>'<label class="inline-check"><input type="checkbox" name="after" value="'+h(row.id)+'"'+

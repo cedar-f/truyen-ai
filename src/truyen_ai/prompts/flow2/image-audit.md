@@ -1,4 +1,4 @@
-$checks Dữ liệu truyện và chỉ dẫn ảnh dùng để đối chiếu. Chỉ báo lỗi có thể chỉ ra từ ảnh. Với mỗi lỗi, nêu chi tiết nhìn thấy bằng tiếng Việt. Soạn một prompt sửa cụ thể với mục cần giữ và mục cần chỉnh. Trả issues rỗng và prompt rỗng nếu không phát hiện lỗi. Khung xuất $width × $height. Studio kiểm tra kích thước riêng.
+$checks Dữ liệu truyện và chỉ dẫn ảnh dùng để đối chiếu. Chỉ báo lỗi có thể chỉ ra từ ảnh. Với mỗi lỗi, nêu chi tiết nhìn thấy bằng tiếng Việt. Soạn một prompt sửa cụ thể với mục cần giữ và mục cần chỉnh. Trả issues rỗng và prompt rỗng nếu không phát hiện lỗi. Khung xuất $width × $height. Studio tự căn ảnh khi dựng. Không báo lỗi hoặc đề xuất vẽ lại chỉ vì kích thước ảnh khác khổ xuất. Chỉ báo lỗi độ rõ khi có chi tiết quan trọng thực sự mờ, vỡ nét hoặc khó nhận diện và nêu rõ vị trí.
 
 Dùng mã identity cho sai nhận diện, thiếu vai, thừa vai hoặc tráo ngoại trang bắt buộc. Dùng mã accessory cho sai thiết kế hoặc trạng thái phụ kiện quan trọng. Ghi rõ tên vai, vật và số mẫu đối chiếu nếu có. Hai mã này chặn duyệt tự động. Chênh lệch nhỏ do ánh sáng, góc nhìn hoặc nếp vải chỉ là góp ý, để ở notes nếu có.
 

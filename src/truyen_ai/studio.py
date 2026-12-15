@@ -7,6 +7,8 @@ import time
 import zipfile
 from pathlib import Path
 
+from PIL import Image
+
 from . import combat, design_library, environment, image_review, range_direction, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
@@ -1574,6 +1576,7 @@ class Studio:
         request = run.image_request(plan, item)
         if revision != request["revision"]:
             raise StoryError("Cảnh, prompt hoặc ảnh tham chiếu vừa thay đổi. Nạp lại trước khi tạo.")
+        request["kind"] = item["kind"]
         return request, [run.store.asset(ref["file"]) for ref in request["references"] if ref["file"]]
 
     @staticmethod
@@ -1672,7 +1675,8 @@ class Studio:
             raise StoryError("Mô tả ảnh trống sau khi lọc từ cần tránh. Hãy chỉnh prompt hoặc danh sách từ cần tránh.")
         for notice in request.get("compiler", {}).get("warnings", []):
             job.log(f"Prompt Compiler · {tag} · {notice}")
-        job.log(f"Đang tạo ảnh bằng ChatGPT qua 9Router · {tag}")
+        # References supply visual context. Only an actual edit inherits the input canvas.
+        size = target if request["kind"] in {"background", "shot"} else None
         prompt = request["prompt"]
         if repair:
             prompt = ("Ảnh 1 là ảnh cần sửa. Các số thứ tự tham chiếu trong mô tả dưới đây tính từ ảnh 2.\n"
@@ -1681,20 +1685,28 @@ class Studio:
         with tempfile.TemporaryDirectory(prefix="studio-edit-") as folder:
             if region:
                 crop = repair_crop(references[0], region)
+                size = crop[1].size
                 path = Path(folder) / "region.png"
                 crop[1].save(path)
                 references = [path, *references[1:]]
                 prompt += "\nẢnh 1 chỉ là vùng cắt. Giữ đúng góc nhìn và tỷ lệ vùng cắt, không vẽ lại toàn cảnh."
+            elif repair:
+                with Image.open(references[0]) as source:
+                    size = source.size[::-1] if source.getexif().get(274) in (5, 6, 7, 8) else source.size
+            requested = f"{size[0]} × {size[1]}" if size else "tự động"
+            job.log(f"Đang tạo ảnh bằng ChatGPT qua 9Router · {tag} · Khổ yêu cầu {requested}")
             job.checkpoint()
             with self.image_batches.stage(job, tag, "generating"):
                 image_options = {"model": getattr(self.provider, "image_model", options.get("model"))}
                 result = job.model_call(self.provider, image_options, f"Tạo ảnh {tag}", lambda emit: self.provider.generate_image(
-                    prompt, options, references, emit=emit, timeout=self._ai_timeout(run, job), cancel=job.cancel,
+                    prompt, options, references, size=size, emit=emit, timeout=self._ai_timeout(run, job), cancel=job.cancel,
                 ))
             data = stitch_crop(crop, result["image"]) if region else result["image"]
         job.checkpoint()
         job.set_model(result.get("model"))
         output = self._save_generated(run, job, tag, request, data, "9router-image")
+        with Image.open(output) as saved:
+            job.log(f"Đã lưu ảnh · {tag} · {saved.width} × {saved.height}")
         if audit:
             report = self._audit_image(run, job, tag, options, target)
             if report.get("error"):
@@ -2009,17 +2021,12 @@ class Studio:
                 request["prompt"] += "\n\n" + guidance
             self._generate_image(run, job, tag, request, references, options, target, audit=False)
         limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
-        # The local output-size conversion and QA of a restored frame do not consume drawing attempts.
+        # QA of a restored frame does not consume a drawing attempt.
         for attempt in range(image_review.MAX_REPAIRS + 3):
             job.checkpoint()
             plan = run.plan()
             item = run.job(plan, tag)
             quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
-            if quality.get("canUpscale") and not quality["checked"] and not item.get("image_repair", {}).get("guard"):
-                self._resize_image(run, job, item, run.image_request(plan, item)["revision"], target)
-                plan = run.plan()
-                item = run.job(plan, tag)
-                quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
             if not quality.get("checked") or not quality["scored"]:
                 report = self._audit_image(run, job, tag, options, target)
                 if report.get("error"):
@@ -2068,13 +2075,10 @@ class Studio:
                                          options, target, repair=quality["prompt"], audit=False)
                     continue
                 return f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
-            if quality["canUpscale"] and not edit:
-                self._resize_image(run, job, item, revision, target)
-            elif item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
+            if item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
                 return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
-            else:
-                self._repair_image(run, plan, item, job, options, target, guidance, quality, edit)
-                edit = ""
+            self._repair_image(run, plan, item, job, options, target, guidance, quality, edit)
+            edit = ""
             job.result_saved()
         return f"Cần xem lại ảnh {tag} sau khi kiểm định."
 

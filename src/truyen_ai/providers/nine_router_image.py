@@ -70,10 +70,14 @@ def _attachment(paths, budget, cancel):
     raise StoryError("Ảnh tham chiếu vượt giới hạn 16 MiB của 9Router. Hãy giảm kích thước ảnh mẫu.")
 
 
-def image_payload(prompt: str, references: list[Path], cancel=None) -> bytes:
+def image_payload(prompt: str, references: list[Path], cancel=None, *,
+                  size: tuple[int, int] | None = None) -> bytes:
     if not prompt.strip():
         raise StoryError("Cần mô tả hình ảnh trước khi tạo.")
     body = {"model": IMAGE_MODEL, "prompt": prompt, "quality": "high", "response_format": "b64_json"}
+    if size is not None:
+        width, height = size
+        body["size"] = f"{width}x{height}"
     if references:
         groups = _groups(references)
         try:

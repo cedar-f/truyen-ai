@@ -2004,7 +2004,10 @@ class StudioTests(unittest.TestCase):
             self.chapter, current["id"], current["imageRevision"],
         ))["state"])
         current = self.image()
-        self.assertEqual(["size", "background"], [issue["code"] for issue in current["quality"]["issues"]])
+        self.assertEqual(["background"], [issue["code"] for issue in current["quality"]["issues"]])
+        self.assertTrue(current["quality"]["sizeNotice"])
+        self.assertFalse(current["quality"]["canUpscale"])
+        self.assertNotIn("1920", current["quality"]["prompt"])
         self.assertIn("Đưa cầu về", current["quality"]["prompt"])
         with self.assertRaises(StoryError):
             self.studio.approve_image_batch(self.chapter, "shot", {"s001": current["imageRevision"]})
@@ -2014,6 +2017,7 @@ class StudioTests(unittest.TestCase):
 
         def repair(prompt, options, references, **kwargs):
             self.assertIn("Giữ nét mực, đưa cầu về gần bờ.", prompt)
+            self.assertEqual((320, 180), kwargs["size"])
             self.assertIn(self.store.asset(current["file"]), references)
             return {"image": generated.getvalue(), "model": options["model"]}
 
@@ -2023,6 +2027,8 @@ class StudioTests(unittest.TestCase):
         ))["state"])
         current = self.image()
         self.assertTrue(current["quality"]["canUpscale"])
+        self.assertEqual([], current["quality"]["issues"])
+        self.assertEqual("", current["quality"]["prompt"])
         self.assertEqual("done", self.wait_job(self.studio.start_image_audit(
             self.chapter, current["id"], current["imageRevision"], upscale=True,
         ))["state"])

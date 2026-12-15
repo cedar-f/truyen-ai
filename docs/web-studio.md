@@ -136,7 +136,9 @@ Trong **Xem prompt đầy đủ**, phần **Positive prompt** mô tả nội dun
 
 Để cấu hình cho cả bộ, mở **Phong cách hình ảnh → Thuật ngữ và phát âm**. Trường **Chi tiết cần tránh trong ảnh** bổ sung chỉ dẫn phủ định. Trường **Từ cần tránh trong prompt** lọc các cụm tiếng Anh trong nội dung mô tả và đưa chúng vào phần cần tránh. Kiểm tra lại tên riêng, trang phục và các chi tiết bắt buộc sau khi đổi danh sách.
 
-Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio so kích thước và tỷ lệ với khổ dựng. Khi chỉ thiếu điểm ảnh, có thể dùng **Tăng kích thước ảnh**. Nếu ảnh đã nhòe hoặc sai chi tiết, chỉnh **Prompt sửa đề xuất** rồi bấm **Áp dụng và tạo lại**.
+Ở **Dựng video → Cấu hình bước → Khổ video**, chọn HD hoặc Full HD. Studio yêu cầu ChatGPT tạo bối cảnh và khung truyện mới theo khổ này. Mẫu nhân vật và phụ kiện dùng khổ tự động. Khi sửa, Studio yêu cầu khổ của ảnh hoặc vùng đang chỉnh. Nhật ký ghi khổ yêu cầu và khổ đã lưu.
+
+ChatGPT có thể trả về khổ khác. Studio kiểm định ảnh gốc, tự căn khi dựng video và giữ nguyên những ảnh đã duyệt. Nếu cần phóng hơn 1,25 lần, bảng kiểm định sẽ nhắc bạn xem độ rõ. Bạn vẫn duyệt được ảnh đạt. Nút **Tăng kích thước ảnh** là tùy chọn thủ công, tạo bản mới cần kiểm tra lại. Nếu ảnh đã nhòe hoặc sai chi tiết, chỉnh **Prompt sửa đề xuất** rồi bấm **Áp dụng và tạo lại**.
 
 ### Xử lý nhiều ảnh trong một lượt
 

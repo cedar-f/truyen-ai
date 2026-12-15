@@ -218,7 +218,7 @@ class DirectorTest(unittest.TestCase):
         self.assertEqual(args[4], ["base.png"])
         self.assertIn("Change angle", args[3]["prompt"])
 
-    def test_size_only_conversion_is_allowed_after_last_paid_repair(self):
+    def test_small_clear_frame_is_approved_without_upscaling_or_another_paid_repair(self):
         from unittest.mock import Mock, patch
         from truyen_ai.studio import Studio
         run, studio, job = Mock(), Mock(), Mock()
@@ -227,11 +227,11 @@ class DirectorTest(unittest.TestCase):
         run.job.return_value = {"id": "a", "kind": "shot", "image_repair": {"auto_attempts": 2}}
         run.job_status.return_value = "Chờ duyệt"
         run.image_request.return_value = {"revision": "r"}
-        passed = dict(scored=True, checked=True, issues=[], notes=[], canUpscale=False, repairScope="NONE")
-        size = dict(passed, issues=[dict(code="size")], canUpscale=True)
-        with patch("truyen_ai.image_review.summary", side_effect=[size, passed]):
+        passed = dict(scored=True, checked=True, issues=[], notes=[], canUpscale=True, repairScope="NONE")
+        with patch("truyen_ai.image_review.summary", return_value=passed):
             self.assertEqual(Studio._auto_image(studio, run, job, "a", {}, (1920, 1080), "", ""), "")
-        studio._resize_image.assert_called_once()
+        studio._resize_image.assert_not_called()
+        studio._audit_image.assert_not_called()
         studio._repair_image.assert_not_called()
         run.approve_image.assert_called_once()
 

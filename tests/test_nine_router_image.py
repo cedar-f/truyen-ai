@@ -54,6 +54,25 @@ class NineRouterImageTests(unittest.TestCase):
         self.assertEqual(json.loads(req.data), {"model": IMAGE_MODEL, "prompt": "Ngộ Không quỳ",
                                                "quality": "high", "response_format": "b64_json"})
 
+    def test_requested_size_with_or_without_references_keeps_native_bytes(self):
+        for size, refs in [((1920, 1080), []), ((1280, 720), [self.root / "test.png"]),
+                           ((1672, 941), [self.root / "test.png"])]:
+            with self.subTest(size=size):
+                self.http.reset_mock()
+                result = self.generate(*refs, size=size)
+                self.http.assert_called_once()
+                body = json.loads(self.http.call_args.args[0].data)
+                self.assertEqual(body["size"], f"{size[0]}x{size[1]}")
+                self.assertEqual(body["quality"], "high")
+                self.assertEqual("images" in body, bool(refs))
+                self.assertEqual(result["image"], self.png)
+
+    def test_size_rejection_does_not_trigger_another_request(self):
+        self.http.side_effect = HTTPError("mock", 400, "size rejected", {}, None)
+        with self.assertRaisesRegex(StoryError, "400"):
+            self.generate(size=(1920, 1080))
+        self.http.assert_called_once()
+
     def test_edit_bytes_in_order_and_base64_response(self):
         self.read.return_value = json.dumps({"data": [{"b64_json": base64.b64encode(self.png).decode()}]}).encode()
         refs = [self.picture("edit.png", "red"), self.picture("face.jpg", "blue"), self.picture("ring.webp", "green")]

@@ -94,6 +94,8 @@ class ImageReviewChanged(StoryError):
 
 
 MAX_REPAIRS = 2
+# A smaller original is fitted once at render time. Warn below 80% of the fitted size.
+SIZE_NOTICE_SCALE = 1.25
 
 
 def guarded_repair(run, item, quality, *, box=None):
@@ -121,9 +123,9 @@ def finish_repair(run, item, quality, job):
     if not repeated and (not quality.get("checked") or guard["scored"] and not quality.get("scored")):
         return False, ""
     message = ""
-    # A locally correctable size difference is independent of artistic improvement.
-    art_issues = [row for row in quality["issues"] if row["code"] != "size"]
-    if repeated or _score(art_issues) >= _score(guard["issues"]):
+    # Guards persisted before the patch can still contain the old size-only issue.
+    prior_issues = [row for row in guard["issues"] if row["code"] != "size"]
+    if repeated or _score(quality["issues"]) >= _score(prior_issues):
         outcome = "lặp lại ảnh đã có" if repeated else "chưa cải thiện kiểm định"
         message = f"Ảnh {item['id']} {outcome}. Studio giữ bản tốt hơn để bạn xem."
     with run.store.image_lock(run.story_id):
@@ -209,10 +211,10 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
             report = saved
     issues = []
     fixes = []
-    output_size = f"{target[0]} × {target[1]}"
-    if item["kind"] != "reference" and scale > 1.001:
-        issues.append({"code": "size", "message": f"Ảnh {width} × {height} cần phóng {scale:.2f}× khi dựng {output_size}."})
-        fixes.append(f"Tạo ảnh gốc độ phân giải ít nhất {output_size}. Giữ nét mặt, viền và chi tiết quan trọng rõ.")
+    size_notice = ""
+    if item["kind"] != "reference" and scale > SIZE_NOTICE_SCALE:
+        size_notice = (f"Ảnh sẽ được phóng {scale:.2f}× khi dựng video. "
+                       "Chi tiết nhỏ có thể bị mờ. Bạn vẫn có thể duyệt nếu ảnh rõ.")
     if item["kind"] != "reference" and coverage < .78:
         issues.append({"code": "aspect", "message": "Tỷ lệ ảnh sẽ để lại viền lớn trong video ngang."})
         fixes.append("Bố cục lại ảnh theo khung ngang 16:9. Giữ các dấu mốc và đưa chủ thể vào vùng an toàn.")
@@ -231,7 +233,7 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
         "editInstructionEn": report.get("edit_instruction_en", ""), "repairScope": report.get("repair_scope", ""),
         "suspectAsset": report.get("suspect_asset_id", ""),
         "checked": bool(report) and not report.get("error"), "error": report.get("error", ""),
-        "canUpscale": current and bool(issues) and all(issue["code"] == "size" for issue in issues),
+        "sizeNotice": size_notice, "canUpscale": current and bool(size_notice) and not issues,
     }
 
 
