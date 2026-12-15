@@ -118,6 +118,35 @@ class StudioTests(unittest.TestCase):
     def image(self, tag="s001"):
         return next(job for job in self.view()["images"] if job["id"] == tag)
 
+    def test_chapter_view_caches_are_local_and_reflect_edits_on_return(self):
+        from test_workflow import LocalAgentFixture
+        self.chapter.runner = LocalAgentFixture()
+        self.chapter.draft()
+        self.chapter.approve()
+        plan = self.chapter.prepare(local_prompts=True)
+        source = self.data / "sample.png"
+        Image.new("RGB", (160, 90), "blue").save(source)
+        for tag in [*self.chapter.missing_references(plan), *self.chapter.active_background_ids(plan), "s001"]:
+            self.chapter.import_image(tag, source, "fixture")
+            self.chapter.approve_image(tag)
+        expected = ChapterState(self.chapter)
+        with patch.object(self.store, "asset", wraps=self.store.asset) as resolve:
+            first = self.view()
+            shot = self.chapter.job(expected.plan, "s001")
+            paths = [call.args[0] for call in resolve.call_args_list]
+            self.assertEqual(paths.count(shot["file"]), 1)
+        self.assertEqual([row["imageRevision"] for row in first["images"]],
+                         [row["imageRevision"] for row in expected.images])
+        second = self.studio.view(self.story, 2)
+        self.assertEqual(second["chapter"]["number"], 2)
+        self.assertFalse(second["images"])
+        self.chapter.edit_image_prompt("s001", "Nhìn từ bờ bên kia")
+        updated = self.image()
+        self.assertEqual(updated["prompt"], "Nhìn từ bờ bên kia")
+        self.assertEqual(updated["status"], "Cần tạo lại")
+        self.assertNotEqual(updated["imageRevision"],
+                            next(row["imageRevision"] for row in first["images"] if row["id"] == "s001"))
+
     def approve_sets(self, source):
         for job in self.view()["images"]:
             if job["kind"] == "background" and job["status"] != "Đã duyệt":

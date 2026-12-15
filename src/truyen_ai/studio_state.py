@@ -1,4 +1,6 @@
 """Read the existing chapter artifacts and compute runnable flow steps."""
+from copy import copy
+from functools import cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -8,6 +10,7 @@ from .store import StoryError, digest, json_text, read_json
 from .studio_flow import AI_ACTIONS, IMAGE_ACTIONS, IMAGE_CREATES, IMAGE_GATES, default_flow, ordered, step_inputs, writer_key
 from .video_trash import hidden_videos
 from .voices import LOCAL_ORIGINS, chosen_voice, settings as voice_settings
+from .workflow import ChapterRun
 
 
 def load(path: Path, default=None):
@@ -23,6 +26,43 @@ def media_url(relative: str) -> str:
 
 def studio_dir(run) -> Path:
     return run.path / "studio"
+
+
+class ChapterView(ChapterRun):
+    """One read-only plan per HTTP response. Never share these caches with a job or another request."""
+    def __init__(self, store, story_id, number):
+        local = copy(store)
+        local.asset = cache(store.asset)
+        super().__init__(local, story_id, number)
+        self._statuses = {}
+        self._requests = {}
+        self._prompts = {}
+        self._basis = {}
+
+    def job_status(self, plan, job):
+        key = job["id"]
+        if key not in self._statuses:
+            self._statuses[key] = super().job_status(plan, job)
+        return self._statuses[key]
+
+    def image_prompt(self, plan, job):
+        key = job["id"]
+        if key not in self._prompts:
+            self._prompts[key] = super().image_prompt(plan, job)
+        return self._prompts[key]
+
+    def shot_basis(self, plan, job):
+        key = job["id"]
+        if key not in self._basis:
+            self._basis[key] = super().shot_basis(plan, job)
+        return self._basis[key]
+
+    def image_request(self, plan, job, *, with_previous=True, for_review=False):
+        # Only a character sheet can have different review and generation inputs.
+        key = (job["id"], with_previous, for_review and job["kind"] == "reference")
+        if key not in self._requests:
+            self._requests[key] = super().image_request(plan, job, with_previous=with_previous, for_review=for_review)
+        return self._requests[key]
 
 
 class ChapterState:

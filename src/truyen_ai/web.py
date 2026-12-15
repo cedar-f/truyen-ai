@@ -56,6 +56,13 @@ class StudioHTTP(ThreadingHTTPServer):
 class StudioHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        # A chapter switch can abort a keep-alive socket between two HTTP requests.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def log_message(self, format, *args) -> None:
         if len(args) >= 2 and str(args[1]).startswith("5"):
             super().log_message(format, *args)
@@ -154,7 +161,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             query = {key: values[0] for key, values in parse_qs(url.query).items()}
             handler(unquote(url.path), query)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+            self.close_connection = True
         except (StoryError, ValueError, TypeError, UnicodeError) as exc:
             self._json({"error": str(exc)}, 400)
         except OSError:

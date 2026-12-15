@@ -29,7 +29,7 @@ from .studio_jobs import StudioAgent, StudioJobs
 from .studio_previews import PREVIEW_STEPS, BatchPreview, batch_previews, edit_writing_preview
 from .studio_repairs import REPAIR_PROMPT, REPAIR_SCHEMA, repair_comparisons, repair_targets, revised_script, suggest_repairs
 from .studio_script_quality import ScriptAuditor
-from .studio_state import ChapterState, load, media_url
+from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review
@@ -214,7 +214,9 @@ class Studio:
         return rows
 
     def view(self, story: str, chapter: int, chat_id: str = "") -> dict:
-        run = self.chapter(story, chapter)
+        if type(chapter) is not int:
+            raise StoryError("Chọn số chương.")
+        run = ChapterView(self.store, story, chapter)
         snapshot = ChapterState(run)
         flows = self._flows(story)
         defaults = self.get_defaults(story)

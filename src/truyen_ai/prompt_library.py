@@ -1,13 +1,21 @@
 """Version-controlled prompt templates and optional per-chapter text overrides."""
 import re
+from functools import lru_cache
 from pathlib import Path
 from string import Template
 
 ROOT = Path(__file__).with_name("prompts") / "flow2"
 
 
+@lru_cache(maxsize=100)
+def _template(path, mtime_ns, size):
+    return Template(path.read_text(encoding="utf-8"))
+
+
 def prompt(template_name, /, **fields):
-    return Template((ROOT / f"{template_name}.md").read_text(encoding="utf-8")).substitute(**fields).rstrip()
+    path = ROOT / f"{template_name}.md"
+    stat = path.stat()
+    return _template(path, stat.st_mtime_ns, stat.st_size).substitute(**fields).rstrip()
 
 
 def chapter_prompt(chapter_dir, role):

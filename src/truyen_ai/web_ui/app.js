@@ -61,7 +61,7 @@ const app = {
   geminiModels: [],
   flow3ByChapter:new Map(),
   boot: null, data: null, story: "", chapter: 0, scope: "2", page: "flow",
-  node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0,
+  node: "", tab:"studio", panel:"step", models:[], account:{}, edit:null, viewEpoch:0, viewError:"",
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
   videoTrash:[], libraryEpisode:"", libraryOrder:"desc", libraryMode:"all", librarySelected:new Set(),
   flowJob:null, repairJob:null, imageJob:null, auditionJob:null, selectedSample:null,
@@ -70,6 +70,7 @@ const app = {
 let toastTimer = 0;
 let channel = null;
 let channelKey = "";
+let viewRequest=null;
 let resultTimer=0, syncingResults=false, pendingResults="";
 const flowStatuses = ["done","skipped","ready","waiting","blocked","running","error","paused","cancelled"];
 const canResumeJob = job => !!job && ["paused","cancelled","error"].includes(job.state);
@@ -84,7 +85,7 @@ async function request(path, options = {}) {
     if (!formData) headers["Content-Type"] = options.raw ? "application/octet-stream" : "application/json";
   }
   const response = await fetch(path, {
-    method: payload === undefined ? "GET" : "POST", headers,
+    method: payload === undefined ? "GET" : "POST", headers, signal:options.signal,
     ...(payload === undefined ? {} : {body: options.raw || formData ? payload : JSON.stringify(payload)}),
   });
   const value = await response.json();
@@ -178,11 +179,37 @@ function visibleState(node) {
 }
 async function loadView(preserve = true) {
   const epoch=++app.viewEpoch;
+  viewRequest?.abort();
+  viewRequest=null;
+  const origin=chapterKey();
   if (!app.chapter) {
     app.data=null;
   } else {
-    const data = await request("/api/view?"+query(context({chatId:app.chatId})));
-    if (epoch!==app.viewEpoch) return;
+    const opening=!preserve||!app.data;
+    if (opening) {
+      app.data=null;
+      app.viewError="";
+      app.node="";
+      saveSelection();
+      render();
+    }
+    const controller=new AbortController();
+    viewRequest=controller;
+    let data;
+    try {
+      data=await request("/api/view?"+query(context({chatId:app.chatId})),{signal:controller.signal});
+      if (epoch!==app.viewEpoch || origin!==chapterKey()) return false;
+      if (data.chapter?.number!==app.chapter || data.story?.id!==app.story)
+        throw Error("Máy chủ trả về chương khác. Vui lòng thử lại.");
+    } catch (error) {
+      if (epoch!==app.viewEpoch || origin!==chapterKey()) return false;
+      if (!opening) throw error;
+      app.viewError=error.message || "Không tải được chương.";
+      render();
+      return false;
+    } finally {
+      if (viewRequest===controller) viewRequest=null;
+    }
     app.data=data;
     if (app.flowJob?.sourceRevision && app.flowJob.sourceRevision!==data.sourceRevision) app.flowJob=null;
     app.flowJob=laterJob(app.flowJob,data.flowJob);
@@ -207,6 +234,7 @@ async function loadView(preserve = true) {
   saveSelection();
   render();
   connectUpdates();
+  return true;
 }
 async function refreshCatalogue() {
   app.boot=await request("/api/bootstrap");
@@ -226,9 +254,12 @@ async function selectChapter(number) {
   app.chapter=Number(number); app.edit=null; app.tab="studio";
   resetChapterView();
   app.page="flow";
-  await loadView(false);
+  return loadView(false);
 }
 function resetChapterView() {
+  clearTimeout(resultTimer);
+  resultTimer=0;
+  pendingResults="";
   channel?.close();
   channel=null;
   channelKey="";
@@ -374,7 +405,8 @@ function nav() {
     '<span class="project-mark">'+h(row.title.split(/\s+/).slice(0,2).map(part=>part[0]).join("").toUpperCase())+'</span>'+
     '<span class="truncate" title="'+h(row.title)+'">'+h(row.title)+'</span></button>').join("");
   $("#chapter-list").innerHTML=(project?.chapters || []).map(row=>
-    '<button class="side-row'+(app.chapter===row.number?" selected":"")+'" type="button" data-action="chapter" data-value="'+row.number+'">'+
+    '<button class="side-row'+(app.chapter===row.number?" selected":"")+'" type="button" data-action="chapter" data-value="'+row.number+'"'+
+    (app.chapter===row.number?' aria-current="page"':'')+'>'+
     '<span class="chapter-number">'+String(row.number).padStart(2,"0")+'</span><span class="truncate">'+h(row.title)+'</span></button>').join("");
   $("#new-chapter").disabled=!project;
   $("#project-settings").disabled=!project;
@@ -675,6 +707,14 @@ function render() {
     box.innerHTML=pageHeader("Dự án truyện","")+empty("Tạo dự án đầu tiên","Nhập một truyện để mở ba flow của Studio.")+button("Thêm dự án","new-project","primary");
   } else if (app.page==="library") {
     box.innerHTML=presentLibrary();
+  } else if (!app.data && app.chapter) {
+    const project=currentProject();
+    const target=project.chapters.find(row=>row.number===app.chapter);
+    const subtitle="Chương "+String(app.chapter).padStart(2,"0")+(target?" · "+target.title:"");
+    box.innerHTML=pageHeader(project.title,subtitle)+scopeTabs(false)+
+      (app.viewError?'<div class="stack" role="alert">'+callout(app.viewError,"error")+
+        '<div>'+button("Tải lại chương","retry-chapter","primary",app.chapter)+'</div></div>':
+        '<div class="chapter-loading" role="status" aria-busy="true">Đang tải '+h(subtitle)+'…</div>');
   } else if (!app.data) {
     box.innerHTML=pageHeader(currentProject().title,"Chưa có chương")+empty("Nhập chương truyện","Dùng văn bản tiếng Việt hoặc tệp TXT.")+button("Nhập chương","new-chapter","primary");
   } else {
@@ -1714,9 +1754,12 @@ async function click(actionName, choice) {
     }
     case "flow3-refresh": await loadView(); break;
     case "project": if(choice!==app.story) await selectProject(choice); break;
-    case "chapter": if(Number(choice)!==app.chapter||app.page!=="flow") await selectChapter(choice); break;
+    case "retry-chapter":
+    case "chapter":
+      if(Number(choice)!==app.chapter||app.page!=="flow"||app.viewError) await selectChapter(choice);
+      break;
     case "cluster-chapter": {
-      if (Number(choice)!==app.chapter) await selectChapter(choice);
+      if ((Number(choice)!==app.chapter||!app.data) && !(await selectChapter(choice))) break;
       app.scope="2";
       chooseNode();
       openJobStep(app.flowJob);
@@ -1782,6 +1825,11 @@ async function click(actionName, choice) {
       break;
     case "scope":
       if (!Object.hasOwn(chapterScopes,choice) || app.edit) break;
+      if (!app.data) {
+        app.scope=choice;
+        render();
+        break;
+      }
       app.scope=choice; app.page="flow"; app.tab="studio"; app.panel="step"; chooseNode(); saveSelection();
       if(choice==="3") await loadView(); else render();
       break;

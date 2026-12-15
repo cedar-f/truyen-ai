@@ -443,6 +443,10 @@ button.compare-tile:hover,.compare-tile.current{border-color:#b4a3eb;color:var(-
 
 .account-bar [hidden]{display:none}
 .flow3-tabs{margin-bottom:14px}
+.chapter-loading{display:flex;align-items:center;gap:10px;color:var(--muted);padding:22px 4px}
+.chapter-loading:before{content:"";width:16px;height:16px;border:2px solid var(--soft);border-top-color:var(--accent);border-radius:50%;flex:none;animation:chapter-spin .9s linear infinite}
+@keyframes chapter-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.chapter-loading:before{animation:none}}
 .director-progress{padding:16px 18px;margin:0 0 13px;display:grid;gap:12px;container-type:inline-size}
 .director-progress:empty{display:none}
 .director-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}

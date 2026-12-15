@@ -908,11 +908,13 @@ class ChapterRun:
         if index:
             earlier = self.job(plan, members[index - 1])
             if self.job_status(plan, earlier) in {"Chờ duyệt", "Đã duyệt"}:
+                if earlier["approved"]:
+                    return earlier
                 report_file = self.path / "studio" / "image-reviews" / (earlier["id"] + ".json")
                 report = read_json(report_file) if report_file.is_file() else {}
                 verified = (report.get("file") == earlier["file"] and not report.get("error")
                             and not report.get("issues") and report.get("image_basis") == earlier.get("image_basis"))
-                if earlier["approved"] or verified:
+                if verified:
                     return earlier
         return None
 
