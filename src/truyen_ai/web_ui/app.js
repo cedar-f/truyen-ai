@@ -6,7 +6,7 @@ import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairI
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
-import {flowThree, visualTabs} from "/flow_three.js";
+import {directorLog, flowThree, productionBar, visualTabs} from "/flow_three.js";
 
 const $ = selector => document.querySelector(selector);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -433,9 +433,12 @@ function presentFlow() {
   const editing=!!app.edit;
   const visual=app.scope==="3";
   const visualState=visual?currentFlow3():null;
-  const productionTabs=visual&&!editing?visualTabs(visualState.tab):"";
+  const productionTabs=visual&&!editing?(app.data.narrativeHandoff?
+    '<section id="director-progress" class="panel director-progress" aria-label="Tiến độ Flow 3"></section>':"")+
+    visualTabs(visualState.tab):"";
   if (visual && !editing && (visualState.tab!=="work" || !app.data.narrativeHandoff)) {
-    return pageHeader(app.data.story.title,subtitle)+scopeTabs(false)+productionTabs+flowThree(app.data,visualState);
+    return pageHeader(app.data.story.title,subtitle)+scopeTabs(false)+productionTabs+
+      flowThree({...app.data,flowJob:app.flowJob,imageJob:app.imageJob},visualState);
   }
   const rows=editing?editRows():steps();
   const node=currentNode();
@@ -448,7 +451,7 @@ function presentFlow() {
   const heading=pageHeader(app.data.story.title,subtitle,
     editing ? button("Hủy chỉnh sửa","cancel-edit")+button("Lưu flow","save-flow","primary"):
       button("Chỉnh flow","edit-flow","", "",working)+
-      button(app.scope==="1"?"Chạy cụm kịch bản":visual?"Chạy dựng hình chương":"Chạy kịch bản chương","run-all","primary","",batchBlocked||!app.data.contentSteps));
+      button(app.scope==="1"?"Chạy cụm kịch bản":visual?"Chạy đến bước duyệt":"Chạy kịch bản chương","run-all",visual?"":"primary","",batchBlocked||!app.data.contentSteps));
   const tabs=scopeTabs(editing,'<div class="progress-caption"><strong id="progress-count" aria-live="polite">'+
     complete+'/'+steps().length+'</strong> bước hoàn tất</div>');
   const tools=editing&&app.scope==="1"?'<div class="actions">'+button("Sao chép flow","copy-flow","small")+
@@ -652,6 +655,7 @@ function render() {
   const panelKey=chapterKey()+":"+app.panel+(app.panel==="chat"?":"+app.chatId:"");
   const samePanel=previous && box.dataset.panelKey===panelKey;
   const panelScroll=samePanel?previous.scrollTop:0;
+  const listScroll=box.dataset.panelKey===panelKey?box.querySelector(".flow3-scenes")?.scrollTop:0;
   const findingsScroll=samePanel?previous.querySelector(".review-item")?.closest(".review-list").scrollTop:0;
   const focus=samePanel?keepField(previous):null;
   const opened=[...box.querySelectorAll("details[data-preview-part][open]")].map(detail=>detail.dataset.previewPart);
@@ -693,6 +697,8 @@ function render() {
     if (last.playing) media.play().catch(()=>{});
   }
   if (panelScroll && box.querySelector(".workbench-inner")) box.querySelector(".workbench-inner").scrollTop=panelScroll;
+  const list=box.querySelector(".flow3-scenes");
+  if (list && listScroll) list.scrollTop=listScroll;
   const findings=box.querySelector(".workbench-inner .review-item")?.closest(".review-list");
   if (findings && findingsScroll) findings.scrollTop=findingsScroll;
   if (app.panel==="chat" && $("#messages")) $("#messages").scrollTop=scrollChat??$("#messages").scrollHeight;
@@ -906,7 +912,7 @@ function chapterImagePlan() {
     group?"Lưu bố trí cảnh "+group.location+" trước khi chạy cả chương.":
     blank?"Nhập prompt sửa cho "+blank.id+" trước khi chạy cả chương.":
     otherJob||live(app.researchJob)?"Chờ tác vụ của bộ truyện hoàn tất.":"";
-  return {blocked,edits};
+  return {blocked,edits,dirty,group,otherJob};
 }
 function refreshChapterImageControls() {
   const control=$('[data-action="image-auto-all"]');
@@ -979,6 +985,15 @@ function refreshImageControls() {
   });
 }
 function refreshActivity() {
+  const director=$("#director-progress");
+  if (director) {
+    const busy=[app.flowJob,app.imageJob,app.repairJob,app.researchJob,app.voiceJob].some(live)||app.ui.startingPreview;
+    const markup=productionBar(app.data,app.flowJob,busy,currentFlow3().tab);
+    if (director.lastMarkup!==markup) {
+      director.innerHTML=markup;
+      director.lastMarkup=markup;
+    }
+  }
   refreshStepDetails();
   refreshRepairProgress();
   const imageProgress=$("#image-job-progress");
@@ -1202,6 +1217,26 @@ function nineRouterDialog(config) {
     button("Kiểm tra cấu hình đã lưu","9router-check","", "",!config.hasKey)+'</div></form>');
 }
 
+async function startPreview(resumeId="") {
+  if (app.ui.startingPreview || live(app.flowJob)) return;
+  if (app.scope!=="3" || !app.data.narrativeHandoff) throw Error("Chọn chương đã duyệt kịch bản ở Flow 3.");
+  if (resumeId && (!app.flowJob?.previewOnly || app.flowJob.id!==resumeId)) throw Error("Lượt chạy đã đổi. Tải lại chương.");
+  const {dirty,group,edits,otherJob}=chapterImagePlan();
+  if (dirty) throw Error("Lưu prompt của "+dirty.id+" trước khi chạy tự động.");
+  if (group) throw Error("Lưu bố trí của cảnh "+group.location+" trước khi chạy tự động.");
+  if (otherJob) throw Error("Chờ tác vụ của bộ truyện hoàn tất.");
+  if (edits.length) throw Error("Có chỉ dẫn sửa ảnh chưa áp dụng. Lưu hoặc thực hiện sửa ảnh trước khi chạy tự động.");
+  const ui=app.ui;
+  ui.startingPreview=true;
+  refreshActivity();
+  try {
+    await startFlow("",{resume:!!resumeId,automation:{scriptRevision:app.data.scriptRevision}});
+  } finally {
+    ui.startingPreview=false;
+    refreshActivity();
+  }
+}
+
 async function startFlow(target="", {next=false,resume=false,instruction="",model={},surface="",repairMode="",automation=null}={}) {
   const origin=chapterKey();
   const scope=resume ? app.flowJob?.rootScope || storedScope() : storedScope();
@@ -1240,11 +1275,11 @@ function runAllDialog(range=null, instruction="", previousConfig=null) {
   if (app.scope==="3" && !range) {
     const jobs=app.data.images||[];
     const remaining=jobs.filter(row=>row.status==="Chờ ảnh"||row.status==="Cần tạo lại").length;
-    showDialog("Chạy dựng hình chương",'<form class="stack" data-form="run-production" data-chapter-key="'+h(chapterKey())+'">'+
-      '<p>Studio tiếp tục từ bước chưa hoàn tất của chương '+h(app.chapter)+'. ChatGPT qua 9Router tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh song song. Các khung phụ thuộc nhau chạy theo thứ tự.</p>'+
+    showDialog("Chạy đến bước duyệt",'<form class="stack" data-form="run-production" data-chapter-key="'+h(chapterKey())+'">'+
+      '<p>Chế độ từng bước dừng khi cần duyệt. Để Director tự xử lý đến khi có video, dùng nút Chạy tự động đến bản xem thử.</p>'+
       (remaining?'<p class="muted">'+remaining+' ảnh đang chờ tạo. Các khung thiếu ảnh mẫu sẽ chờ bạn duyệt.</p>':"")+
       (instruction?field("Yêu cầu từ chat",'<textarea name="instruction" rows="3">'+h(instruction)+'</textarea>'):'')+
-      '<div class="actions"><button class="button primary">Chạy Flow 3</button>'+button("Hủy","close")+'</div></form>');
+      '<div class="actions"><button class="button primary">Chạy đến bước duyệt</button>'+button("Hủy","close")+'</div></form>');
     return;
   }
   if (editorDrafts().writing) throw Error("Lưu đoạn đang sửa trước khi viết tiếp.");
@@ -1339,7 +1374,7 @@ function applyJob(job, auditionRequested=false) {
     if (job.kind==="research" && previous?.id===job.id && live(previous)) {
       notice(job.message||"Đã lưu hồ sơ tạo hình.",job.state==="error");
     }
-    if (job.kind==="flow" && jobTab(job)===app.scope && app.page==="flow" && !app.edit &&
+    if (job.kind==="flow" && !job.previewOnly && jobTab(job)===app.scope && app.page==="flow" && !app.edit &&
         app.tab==="studio" && ["waiting","error"].includes(job.state)) {
       openJobStep(job,true);
       render();
@@ -1638,6 +1673,26 @@ function copyFlow() {
 
 async function click(actionName, choice) {
   switch (actionName) {
+    case "flow3-preview": await startPreview(choice); break;
+    case "director-log": showDialog("Nhật ký Director",directorLog(app.data)); break;
+    case "director-compare":
+      currentFlow3().before=choice;
+      render();
+      break;
+    case "director-open": {
+      const photo=app.data.images.find(item=>item.id===choice);
+      if (!photo) throw Error("Ảnh đã thay đổi. Nạp lại chương.");
+      modal.close();
+      if (photo.kind!=="shot") {
+        await click("flow3-step",(photo.kind==="reference"?"approve-characters":"approve-sets")+"|"+photo.id);
+      } else {
+        Object.assign(currentFlow3(),{scene:photo.id,filter:"",tab:"frames",before:""});
+        render();
+        $(".flow3-scenes .selected")?.scrollIntoView({block:"nearest"});
+        $(".flow3-layout article")?.scrollIntoView({block:"start"});
+      }
+      break;
+    }
     case "flow3-tab":
       currentFlow3().tab=choice;
       if (choice==="work") {app.panel="step";app.tab="studio";}
@@ -1645,6 +1700,7 @@ async function click(actionName, choice) {
       break;
     case "flow3-scene":
       currentFlow3().scene=choice;
+      currentFlow3().before="";
       render();
       break;
     case "flow3-step": {
@@ -1700,7 +1756,10 @@ async function click(actionName, choice) {
     case "shot-brief": {
       const origin=chapterKey();
       const brief=await request("/api/shot-brief?"+query(context({id:choice})));
-      if (origin===chapterKey()) showDialog("Storyboard · "+brief.scene+" · "+brief.title,shotBriefForm(brief,origin));
+      const stopped=app.flowJob?.previewOnly && app.flowJob.state==="waiting" &&
+        app.flowJob.directorHolds?.[choice] && app.scope==="3";
+      if (origin===chapterKey()) showDialog("Storyboard · "+brief.scene+" · "+brief.title,
+        shotBriefForm(brief,origin,stopped?app.flowJob.id:""));
       break;
     }
     case "suggest-model": {
@@ -2275,6 +2334,7 @@ async function submit(form, submitter) {
       modal.close();
       await loadView();
       notice(isShot?"Đã lưu storyboard.":"Đã lưu mặt bằng.");
+      if (isShot && submitter?.dataset.resume) await startPreview(submitter.dataset.resume);
       break;
     }
     case "run-production":

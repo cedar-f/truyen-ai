@@ -1,9 +1,89 @@
-import {button, chapterHandoff, chapterImageControls, empty, field, h, imageReviewLabel, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
+import {button, chapterHandoff, chapterImageControls, empty, field, h, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
 const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
   "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
-  "Sẵn sàng":"ready","Đang chạy":"running","Cần sửa":"error","Đã duyệt":"done","Chờ chuẩn bị":"blocked"};
+  "Sẵn sàng":"ready","Đang chạy":"running","Cần sửa":"error","Đã duyệt":"done","Chờ chuẩn bị":"blocked",
+  "Director đang sửa":"running","Cần bạn xử lý":"waiting"};
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",output:"Bản dựng",work:"Các bước sản xuất"};
+
+export function productionBar(data, job, busy, tab) {
+  if (!data?.narrativeHandoff) return "";
+  const auto=job?.previewOnly && job.scriptRevision===data.scriptRevision ? job:null;
+  const active=live(auto), progress=active?auto.value:null;
+  const checked=action=>data.steps["2"].find(row=>row.action===action)?.status==="done";
+  const all=data.images.filter(item=>item.kind==="shot");
+  const approved=all.filter(item=>item.status==="Đã duyệt").length;
+  const complete=checked("render") && !active;
+  const sequence=data.sequenceReview;
+  const stages=[["Storyboard",checked("art")],["Tài sản",checked("approve-characters")&&checked("approve-sets")],
+    ["Khung truyện",checked("gemini")],["Liên kết",!!sequence?.frames&&!sequence.issues.length],
+    ["Giọng đọc",checked("voice")],["Dựng video",complete]];
+  const pending=stages.findIndex(([,done])=>!done);
+  const stage=active?({art:0,sequence:3,voice:4,render:5})[auto.stage]??pending:pending;
+  const rail=stages.map(([name,done],index)=>{
+    const current=stage===index&&!complete;
+    return '<span class="'+(current?'now':done||complete?'passed':'')+'"'+(current?' aria-current="step"':'')+'>'+
+      '<b>'+(done&&!current||complete?'✓':index+1)+'</b>'+name+'</span>';
+  }).join('<i></i>');
+  const resume=!complete&&!active&&auto&&["error","waiting","paused","cancelled"].includes(auto.state);
+  const held=resume?Object.entries(auto.directorHolds||{}):[];
+  const need=active&&auto.stopRequested;
+  let main=active?button(need?"Đang dừng…":"Tạm dừng","pause-job","",auto.id,!!need):
+    complete?(tab==="output"?"":button("Xem bản dựng","flow3-tab","primary","output")):
+    button(resume?"Tiếp tục":"Chạy tự động đến bản xem thử","flow3-preview","primary",resume?auto.id:"",busy);
+  const count=all.length?("Đã duyệt "+approved+"/"+all.length+" khung"):"Kịch bản đã duyệt";
+  let title=complete?(checked("approve-video")?"Đã bàn giao video":"Đã dựng video · Chờ bạn duyệt"):
+    held.length?"Cần bạn xử lý · "+held.length+" ảnh":resume?({paused:"Đã tạm dừng",error:"Có lỗi",waiting:"Đang chờ",cancelled:"Đã hủy"})[auto.state]:count;
+  let status=complete||resume?count:"Tự tạo ảnh, kiểm định, sửa lỗi, tạo giọng và dựng video";
+  if (active) {
+    status=need?"Đợi tác vụ đang chạy kết thúc an toàn":auto.stage==="director"&&auto.directorCurrent?
+      "Director đang xử lý "+auto.directorCurrent:progress?.type==="image"?
+      "Đang tạo "+progress.generating.length+" · Đang kiểm định "+progress.reviewing.length:
+      auto.stage==="sequence"?"Đang kiểm tra liên kết giữa các khung":
+      (auto.stepTitle||"Đang khởi động")+(progress?.total?" · "+progress.completed+"/"+progress.total:"");
+  }
+  const changes=data.images.filter(item=>item.directorHistory?.length);
+  const links=changes.length?button("Director đã sửa "+changes.length+" ảnh","director-log","small"):"";
+  return '<div class="director-top"><div><strong>'+h(title)+'</strong><p class="muted">'+h(status)+'</p></div>'+
+    '<div class="actions">'+links+main+'</div></div>'+
+    (all.length?'<progress aria-label="Khung đã duyệt" value="'+approved+'" max="'+all.length+'"></progress>':'')+
+    '<div class="director-rail">'+rail+'</div>'+
+    (held.length?'<div class="director-hold">'+held.map(([tag,note])=>'<div>'+
+      button(tag,"director-open","small",tag)+'<span>'+h(note)+'</span></div>').join("")+'</div>':
+      resume&&auto.message?'<p class="director-hold">'+h(auto.message)+'</p>':"")+
+    (!active&&!complete&&!resume?'<p class="muted director-note">ChatGPT qua 9Router · Director đổi phương án tối đa '+
+      h(data.directorLimits.perImage)+' lần mỗi ảnh, '+h(data.directorLimits.perRun)+' lượt mỗi lần chạy. Bạn duyệt video cuối.</p>':"");
+}
+
+export function directorLog(data) {
+  return '<div class="stack">'+data.images.flatMap(item=>(item.directorHistory||[]).map((entry,i)=>
+    '<article class="director-entry"><div class="media-title"><strong>'+h(item.id)+' · Lần '+(i+1)+'</strong>'+
+    button("Mở ảnh","director-open","small",item.id)+'</div><p>'+h(entry.reason)+'</p><p>'+h(entry.decision)+'</p>'+
+    (entry.added?'<p>Đã bổ sung '+h(entry.added)+'</p>':'')+'<small>'+h(imageReviewLabel(item))+'</small></article>')).join("")+'</div>';
+}
+
+function reviewHistory(photo, state) {
+  const history=photo?.directorHistory;
+  if (!history?.length) return "";
+  const latest=history.at(-1), before=state.before===photo.id;
+  const ready=!!photo.image&&!photo.needs_regeneration;
+  const evidence=[...new Set(latest.findings.map(f=>f.evidence))].join(" ");
+  const verdict=photo.quality?.checked&&photo.quality.issues.length?
+    photo.quality.issues.map(i=>i.message).join(" "):imageReviewLabel(photo);
+  const toggle=ready?'<div class="actions">'+button("Trước sửa","director-compare",before?"small selected":"small",photo.id)+
+    button("Sau sửa","director-compare",before?"small":"small selected","")+'</div>':"";
+  return '<section class="director-review stack"><div class="media-title"><strong>Director · Lần '+history.length+'</strong>'+toggle+'</div>'+
+    '<div class="director-compare">'+image(before||!ready?latest.image:photo.image,before||!ready?"Trước sửa":"Sau sửa")+
+    '<div class="director-decisions"><div><strong>Kiểm định ban đầu</strong><p>'+h(evidence)+'</p></div>'+
+    '<div><strong>Director · '+h(latest.mode==="split"?"Thêm khung":latest.mode==="asset"?"Sửa mẫu":"Đổi bố cục")+'</strong>'+
+    '<p>'+h(latest.reason)+'</p><p>'+h(latest.decision)+'</p>'+
+    (latest.added?button("Mở "+latest.added,"director-open","small",latest.added):"")+'</div>'+
+    '<div><strong>Kiểm định lại</strong><p>'+h(ready?verdict:"Chờ tạo ảnh")+'</p></div></div></div>'+
+    '<details data-preview-part="director-'+h(photo.id)+'"><summary>Xem thay đổi trong storyboard</summary>'+
+    history.map((entry,i)=>'<div class="director-entry"><strong>Lần '+(i+1)+' · Trước sửa</strong>'+
+      '<p class="prose">'+h(entry.before)+'</p><strong>Sau sửa</strong><p class="prose">'+h(entry.after)+'</p></div>').join("")+
+    '</details></section>';
+}
 
 export function visualTabs(active) {
   return '<nav class="tabs flow3-tabs" aria-label="Dựng hình chương">'+Object.entries(workspaces).map(([key,label])=>
@@ -19,7 +99,12 @@ function sample(data,id) {
   return [...(data.chapterReferences||[]),...data.references].find(row=>row.character_id===id&&row.image);
 }
 function shotStatus(scene, photo, data) {
-  const job=data.imageJob;
+  const job=live(data.flowJob)&&data.flowJob.previewOnly?data.flowJob:data.imageJob;
+  if (data.flowJob?.previewOnly&&data.flowJob.scriptRevision===data.scriptRevision) {
+    if (live(data.flowJob)&&data.flowJob.directorCurrent===scene.scene_id) return "Director đang sửa";
+    if (data.flowJob.state==="waiting"&&data.flowJob.directorHolds?.[scene.scene_id]&&!photo?.needs_regeneration)
+      return "Cần bạn xử lý";
+  }
   if (job?.ended===null && ((job.imageId||job.value?.current)===scene.scene_id ||
       job.value?.generating?.includes(scene.scene_id) || job.value?.reviewing?.includes(scene.scene_id))) return "Đang chạy";
   if (photo?.status==="Cần tạo lại") return "Cần sửa";
@@ -33,14 +118,16 @@ function openStep(label, action, tag="", extra="small") {
 function storyboardList(rows, selected, filter) {
   return field("Trạng thái khung",'<select id="flow3-filter">'+option("","Tất cả",filter)+
     Object.keys(statuses).map(label=>option(label,label,filter)).join("")+'</select>')+
-    (rows.length?'<ul class="flow3-scenes">'+rows.map(({scene,status})=>{
+    (rows.length?'<ul class="flow3-scenes">'+rows.map(({scene,status,photo})=>{
       const current=scene.scene_id===selected;
       return '<li><button type="button" class="button '+(current?"selected":"")+
         '" data-action="flow3-scene" data-value="'+h(scene.scene_id)+'" aria-pressed="'+current+'">'+
-        '<span>'+h(scene.scene_id+" · "+scene.title)+'</span><span class="muted">'+h(status)+'</span></button></li>';
+        (photo?.image?'<img class="flow3-thumb" alt="" loading="lazy" src="'+h(photo.image)+'">':"")+
+        '<span class="flow3-name">'+h(scene.scene_id+" · "+scene.title)+'<small>'+h(status)+
+        (photo?.directorHistory?.length?" · Director đã sửa":"")+'</small></span></button></li>';
     }).join("")+'</ul>':empty("Không có khung","Đổi bộ lọc để xem các khung khác."));
 }
-function sceneDetails(row,data,frames) {
+function sceneDetails(row,data,frames,state) {
   if (!row) return "";
   const {scene,photo,status}=row;
   const quality=photo?.quality;
@@ -49,6 +136,7 @@ function sceneDetails(row,data,frames) {
     (photo.group?button("Chỉnh storyboard và phụ kiện","shot-brief","small",photo.id):""):"";
   return '<article class="stack"><header><h3>'+h(scene.scene_id+" · "+scene.title)+'</h3><p class="media-title">'+
     statusIcon(statuses[status]||"waiting",status,true)+' '+h(status)+'</p></header>'+
+    (frames?reviewHistory(photo,state):"")+
     '<p class="muted">'+h([scene.location,scene.timeline,scene.segment_id].filter(Boolean).join(" · "))+'</p>'+
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
@@ -65,8 +153,8 @@ function sceneDetails(row,data,frames) {
     }).join("")+'</ul>':'<p class="muted">Khung bối cảnh.</p>')+
     referenceList(photo)+
     (frames?'<h3>Kết quả và kiểm định</h3>'+
-      (photo?.image?'<div class="gallery-models">'+image(photo.image,"Ảnh hiện tại")+image(photo.repairBefore,"Trước khi sửa")+
-        image(photo.repairRejected,"Bản thử bị loại")+'</div>':'<p class="muted">Chưa có ảnh cho khung này.</p>')+
+      (photo?.image&&!photo.directorHistory?.length?'<div class="gallery-models">'+image(photo.image,"Ảnh hiện tại")+image(photo.repairBefore,"Trước khi sửa")+
+        image(photo.repairRejected,"Bản thử bị loại")+'</div>':photo?.image?"":'<p class="muted">Chưa có ảnh cho khung này.</p>')+
       (quality?.issues?.length?'<ul class="image-issues">'+quality.issues.map(issue=>'<li>'+h(issue.message)+'</li>').join("")+'</ul>':
         quality?.checked?'<p>Đã kiểm định ảnh.</p>':quality?.error?'<p>'+h(quality.error)+'</p>':"")+
       (photo?.detailedPrompt?'<details><summary>Prompt đầy đủ</summary><p class="prose">'+
@@ -125,7 +213,7 @@ export function flowThree(data,state) {
       button("Mở kịch bản chương","scope","small","2"):
       active==="assets"?assetList(data):'<div class="flow3-layout"><section class="stack"><h3>'+
         (frames?"Khung truyện":"Cảnh từ kịch bản đã duyệt")+'</h3>'+
-        storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames)+'</div>';
+        storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames,state)+'</div>';
   return '<section class="panel gallery-card stack">'+
     (data.sequenceReview?.frames?'<details '+(data.sequenceReview.issues.length?"open":"")+'><summary>Kiểm tra liên kết · '+
       data.sequenceReview.frames+' khung · '+data.sequenceReview.lines+' câu · '+data.sequenceReview.issues.length+' lỗi</summary>'+
@@ -137,5 +225,6 @@ export function flowThree(data,state) {
       openStep("Chuẩn bị tạo hình","art","",data.images.length?"small":"primary")+
       (data.images.length?openStep("Tạo khung truyện","create-shots")+openStep("Kiểm định ảnh","gemini"):"")+
       button("Cập nhật","flow3-refresh","small")+'</div><strong>ChatGPT · 9Router</strong></div>':"")+
-    (frames&&data.narrativeHandoff?chapterImageControls():"")+content+'</section>';
+    (frames&&data.narrativeHandoff?'<details data-preview-part="images-only"><summary>Chỉ chạy phần hình ảnh</summary>'+
+      chapterImageControls()+'</details>':"")+content+'</section>';
 }

@@ -39,7 +39,7 @@ export function designProfileForm(data, id, contextKey) {
     }).join("")+'</details><div class="actions"><button class="button primary">Lưu phiên bản</button></div></form>';
 }
 
-export function shotBriefForm(brief, contextKey) {
+export function shotBriefForm(brief, contextKey, resume="") {
   const memory=brief.recall || {};
   const candidates=memory.options || [];
   const automatic=brief.automaticEquipment!==false;
@@ -73,7 +73,8 @@ export function shotBriefForm(brief, contextKey) {
       '<div class="image-grid">'+candidates.map(row=>'<a href="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
         '" target="_blank" rel="noopener"><img class="recall-thumb" src="/media/'+row.file.split("/").map(encodeURIComponent).join("/")+
         '" alt="'+h(row.title)+'"><small>Chương '+row.chapter+' · '+h(row.scene)+'</small></a>').join("")+'</div></section>':"")+
-    '<div class="actions"><button class="button primary">Lưu storyboard</button></div></form>'+
+    '<div class="actions"><button class="button'+(resume?"":" primary")+'">Lưu storyboard</button>'+
+    (resume?'<button class="button primary" data-resume="'+h(resume)+'">Lưu và tiếp tục tự động</button>':"")+'</div></form>'+
     '<form class="stack design-card" data-form="shot-layout" data-id="'+h(brief.scene)+'" data-revision="'+h(brief.revision)+
     '" data-chapter-key="'+h(contextKey)+'"><h3>Phác thảo bố cục</h3>'+
     (brief.layout?'<img class="recall-thumb" src="/media/'+h(brief.layout.split("/").map(encodeURIComponent).join("/"))+
