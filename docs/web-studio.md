@@ -100,7 +100,19 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 - Khi chưa có bản sửa cho mục đang chọn, **Hướng dẫn AI sửa** hiện nội dung đang lưu cạnh gợi ý từ kiểm định. Để trống **Hướng dẫn bổ sung** và bấm **AI sửa theo hướng dẫn** để Codex dùng lỗi hoặc góp ý đang chọn và đối chiếu truyện nguồn. Điền ô này nếu muốn bổ sung yêu cầu. Codex dùng bản nháp bạn đang soạn nếu có. Studio vẫn tự tạo đề xuất cho các cảnh có lỗi. Bạn có thể yêu cầu AI sửa lại một mục đã xử lý.
 - **Trước khi sửa** và **Sau khi sửa** chỉ hiển thị những trường thay đổi. Bấm tên trường trong bản so sánh để tới ô sửa. Dùng **Áp dụng cảnh này** để lưu bản đang xem, hoặc đánh dấu các cảnh và bấm **Áp dụng nhóm**. Mục **Bản sửa đã áp dụng** giữ phần đối chiếu cho phiên bản hiện tại, kể cả khi tải lại trang. Bấm **Chạy Kiểm định lại** để kiểm tra bản mới. Nếu đã đọc lỗi và muốn duyệt bản hiện tại, chọn **Duyệt với lỗi còn lại** rồi xác nhận.
 
-## Dựng và duyệt hình
+## Tự động đến bản xem thử
+
+Chọn chương đã duyệt kịch bản rồi bấm **Flow 3 → Chạy tự động đến bản xem thử**. Lượt này dùng kết nối ChatGPT qua 9Router và giữ các kết quả còn hợp lệ. Nếu chương chưa có storyboard, Studio tự lập storyboard. Chương dùng storyboard ngoại tuyến cần chạy **Chuẩn bị tạo hình** với Director trước. Khi dùng giọng đọc thủ công, cần cung cấp đủ các tệp âm thanh. Khi dùng giọng tự động, Studio dùng giọng đã chọn cho bộ truyện và từng vai.
+
+Kiểm định viên xem từng ảnh và chỉ dẫn sửa. Khi cách sửa thông thường thất bại, ảnh có vấn đề ở mẫu gốc hoặc kiểm định chuỗi phát hiện lỗi, Director đọc báo cáo cùng kịch bản, ảnh và các khung lân cận. Director có thể đổi cách dàn cảnh, chọn lại mẫu theo thời kỳ, điều chỉnh mẫu chưa duyệt hoặc tách một đoạn lời thành hai khung. Studio kiểm tra thứ tự và độ phủ lời đọc, sau đó tạo lại ảnh liên quan và kiểm định lại. Director không có quyền duyệt ảnh hay sửa kịch bản.
+
+Mỗi phương án cho phép tối đa hai lần sửa ảnh thông thường. Director có thể đổi phương án tối đa hai lần mỗi ảnh trong storyboard và có tối đa 24 lượt xử lý trong một lần chạy. Đây là giới hạn riêng cho Director. Số lượt tạo ảnh và kiểm định còn phụ thuộc vào số khung và những lần sửa. Chỉ dẫn thủ công, phác thảo, ảnh hồi tưởng được chọn dùng lại và mẫu đã duyệt được giữ nguyên.
+
+Thanh tiến độ cho biết bước đang chạy, số ảnh đã duyệt và số tác vụ đang tạo, đang kiểm định. Có thể **Tạm dừng** rồi **Tiếp tục**. Nếu kết nối mất khi đang gửi yêu cầu tạo ảnh, kiểm tra lịch sử ở 9Router trước khi bấm tiếp tục để tránh yêu cầu tính phí trùng.
+
+Khi có mục **Cần bạn xử lý**, bấm mã ảnh. Với khung truyện, chọn **Chỉnh storyboard và phụ kiện** rồi **Lưu và tiếp tục tự động**. Mở **Director đã sửa … ảnh** để so sánh ảnh và chỉ dẫn từng lần. Khi thấy **Đã dựng video · Chờ bạn duyệt**, bấm **Xem bản dựng**. Studio không tự duyệt hoặc bàn giao video trong chế độ này.
+
+## Dựng và duyệt hình từng bước
 
 1. Ở **Flow 3 → Các bước sản xuất**, chạy **Chuẩn bị tạo hình** để lập storyboard từ kịch bản đã duyệt. Kiểm tra từng vai và mô tả thực sự xuất hiện trong cảnh. Người chỉ được nhắc trong lời thoại nên ở ngoài khung.
 2. Ở **Tài sản**, bấm **Gắn ảnh phong cách** nếu bộ truyện có mẫu nét vẽ riêng. Vào **Tạo mẫu nhân vật**, xem diện mạo và tỷ lệ rồi **Duyệt mẫu**. Khi cần đổi mẫu, giữ ảnh đã duyệt làm chuẩn cho đến khi chốt phiên bản mới.
@@ -128,7 +140,7 @@ Trong **Xem prompt đầy đủ**, phần **Positive prompt** mô tả nội dun
 
 ### Xử lý nhiều ảnh trong một lượt
 
-Trong **Flow 3 → Khung và kiểm định**, bấm **Chạy tất cả ảnh chương** một lần để Studio xử lý toàn bộ phần hình ảnh của chương đang mở. Lượt này dùng ChatGPT qua 9Router và tự duyệt ảnh đạt. Việc tạo giọng và dựng video nằm ngoài phạm vi của nút này.
+Trong **Flow 3 → Khung và kiểm định → Chỉ chạy phần hình ảnh**, bấm **Chạy tất cả ảnh chương** một lần để Studio xử lý hình ảnh của chương đang mở. Lượt này dùng ChatGPT qua 9Router và tự duyệt ảnh đạt. Nếu đã có đủ giọng đọc, bạn có thể chọn dựng thêm bản xem thử.
 
 Studio giữ các ảnh đã duyệt và dùng lại báo cáo hợp lệ. Với ảnh còn thiếu hoặc cần tạo lại, Studio tạo ảnh, kiểm định và sửa tối đa hai lần. Mỗi khung chờ đủ mẫu nhân vật và nền đã duyệt. Trong cùng cụm cảnh, khung tiếp theo chỉ được tạo hoặc kiểm định sau khi Studio đã duyệt khung trước và gắn nó làm tham chiếu. Nếu một khung cần bạn xem lại, các khung phụ thuộc tiếp tục chờ, còn những nhánh độc lập vẫn chạy. Sau khi xử lý nguyên nhân, bấm lại **Chạy tất cả ảnh chương** để tiếp tục phần còn thiếu.
 

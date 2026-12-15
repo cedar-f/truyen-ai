@@ -246,3 +246,28 @@ class DirectorPreviewTests(unittest.TestCase):
         self.assertIn("Hết hạn mức", job["message"])
         self.assertFalse(self.provider.calls)
         self.assertFalse((self.run.path / "studio/candidate.json").exists())
+
+    def test_wardrobe_fix_rebinds_known_approved_form_of_same_identity(self):
+        from copy import deepcopy
+        self.provider.sequence = [[self.finding]]
+        self.provider.decisions = [dict(decision(), mode="hold", frames=[])]
+        self.wait("waiting")
+        plan = self.run.plan()
+        world = plan["direction"]["world"]
+        world["forms"].append(dict(world["forms"][0], id="past", wardrobe="áo xám", period="Trước kia"))
+        extra = deepcopy(plan["scenes"][0])
+        extra["scene_id"] = "earlier"
+        actor = extra["cast"][0]
+        old_key = actor["sample"]
+        actor.update(form="past", sample="earlier-look")
+        plan["references"]["earlier-look"] = dict(plan["references"][old_key], character_id="earlier-look")
+        plan["scenes"].append(extra)
+        reply = decision()
+        reply["frames"][0]["visible"][0]["form"] = "past"
+        item = self.run.job(plan, "s001-b01")
+        with self.assertRaises(StoryError):
+            director_repair._restage(self.run, plan, item, reply, [self.finding])
+        director_repair._restage(self.run, plan, item, reply, [dict(self.finding, cause="wardrobe")])
+        self.assertEqual(item["references"], ["earlier-look"])
+        self.assertEqual(plan["scenes"][0]["cast"][0]["outfit"], "áo xám")
+        self.assertEqual(world["scenes"][0]["residents"], ["A"])

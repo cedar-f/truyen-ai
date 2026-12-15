@@ -7,7 +7,7 @@ import json
 from . import director, sequence_review
 from .contracts import NUMBER, TEXT, array, obj, validate
 from .prompt_library import image_prompt_file
-from .store import StoryError, digest, json_text, write_json
+from .store import StoryError, digest, json_text, slug, write_json
 
 MAX_CHANGES = 2
 MAX_PER_RUN = 24
@@ -21,7 +21,9 @@ Không thay nội dung, thời điểm, vai, trạng thái vật, thiết kế �
 thủ công, hình thể và hướng chuyển động đã thiết lập. Không tự bịa tình tiết để nối cảnh.
 Chọn mode:
 - restage cho một khung. Trả đúng 1 frames có id bằng target, camera, action, change, avoid cụ thể,
-visible gồm form, blocking, props, offscreen liệt kê mã form còn lại của cảnh. Chỉ dùng forms đã cấp.
+visible gồm form, blocking, props (ghi "Không" nếu không cầm vật), offscreen liệt kê mã form còn lại
+của cảnh. Chỉ dùng forms đã cấp. Nếu sai thời kỳ, có thể thay mã form bằng mẫu đã duyệt đúng thời kỳ
+của chính nhân vật đó. Không liệt kê thêm mã cũ vào offscreen khi đã thay.
 Đổi góc máy thay vì bẻ cổ, quay cả thân nếu cần. Thiết lập vai đang bước vào, giữ người còn trong cảnh,
 không để vị trí trống lộ ra khi cắt cận. Nêu rõ điểm tì, tỷ lệ, vật đang ở tay ai, mốc nền và trục nhìn.
 - split chỉ khi thiếu nhịp kể thật sự, một ảnh không thể diễn tả hai hành động. Trả 2 frames liên tiếp
@@ -57,11 +59,17 @@ def locked_reason(run, plan, item):
     return ""
 
 
-def _cast(plan, scene):
+def _cast(plan, scene, findings):
     """Use only existing designs, including a resident hidden in this shot."""
     world = plan["direction"]["world"]
     setting = next(row for row in world["scenes"] if row["id"] == scene["source_scene_id"])
     allowed = set(setting["residents"]) | {p["form"] for p in scene["cast"]}
+    if any(row["cause"] in {"wardrobe", "identity", "asset"} or row.get("scope") == "FIX_BASE_ASSET"
+           for row in findings):
+        identities = {f["identity"] for f in world["forms"] if f["id"] in allowed}
+        approved = {p["form"] for s in plan["scenes"] for p in s["cast"]
+                    if p.get("form") and plan["references"].get(p.get("sample"), {}).get("file")}
+        allowed.update(f["id"] for f in world["forms"] if f["identity"] in identities and f["id"] in approved)
     samples = {p["form"]: p for s in plan["scenes"] for p in s["cast"] if p.get("form") in allowed}
     return setting, samples, [f for f in world["forms"] if f["id"] in samples]
 
@@ -84,10 +92,13 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
     if item["kind"] == "shot":
         scene = _scene(plan, tag)
         index = plan["scenes"].index(scene)
-        setting, _, forms = _cast(plan, scene)
+        setting, samples, forms = _cast(plan, scene, findings)
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
         brief.update(script=source, setting=setting, forms=forms, narration=scene["lines"][0]["text"],
                      allow_split=can_split(scene), neighbors=[])
+        for form in forms:
+            ref = plan["references"][samples[form["id"]]["sample"]]
+            attach("Mẫu " + form["id"] + " · " + ref["name"], ref["file"])
         for s in plan["scenes"][max(0, index-1):index+2]:
             other = run.job(plan, s["scene_id"])
             brief["neighbors"].append(dict(id=other["id"], shot=s["shot"], offscreen=s.get("offscreen", []),
@@ -141,32 +152,43 @@ def _split(run, plan, scene, item, cut):
     return other, following
 
 
-def _restage(run, plan, item, reply):
+def _restage(run, plan, item, reply, findings):
     scene = _scene(plan, item["id"])
     frames = reply["frames"]
     split = reply["mode"] == "split"
     if len(frames) != (2 if split else 1) or any(f["id"] != item["id"] for f in frames):
         raise StoryError("Director đề xuất sai khung cần sửa.")
-    setting, samples, _ = _cast(plan, scene)
+    setting, samples, _ = _cast(plan, scene, findings)
+    world = plan["direction"]["world"]
+    identities = {f["id"]: f["identity"] for f in world["forms"]}
     pairs = [(scene, item)]
     if split:
         pairs.append(_split(run, plan, scene, item, reply["split_after"]))
     for (row, target), frame in zip(pairs, frames):
         form_ids = [actor["form"] for actor in frame["visible"]]
-        if set(form_ids) - samples.keys() or set(frame["offscreen"]) - (set(setting["residents"]) | samples.keys()):
+        if set(form_ids) - samples.keys() or set(frame["offscreen"]) - set(setting["residents"]):
             raise StoryError("Director yêu cầu mẫu chưa có trong cảnh.")
+        # A change of outfit may replace a single resident, never duplicate them or
+        # change the scene-wide mapping used by other frames (including doubles).
+        residents = list(setting["residents"])
+        for key in set(form_ids) - set(residents):
+            matches = [k for k in residents if identities[k] == identities[key]]
+            if len(matches) != 1 or matches[0] in form_ids or matches[0] in frame["offscreen"]:
+                raise StoryError("Không thể đổi mẫu khi chưa rõ nhân vật hoặc phân thân.")
+            residents[residents.index(matches[0])] = key
         original = {a["form"] for a in row["cast"]}
         if "equipment_boards" in row and set(form_ids) != original:
             raise StoryError("Thay đổi vai ảnh hưởng bộ phụ kiện đã chọn.")
         if any(not actor["blocking"].strip() or not actor["props"].strip() for actor in frame["visible"]):
             raise StoryError("Director thiếu vị trí hoặc trạng thái đạo cụ của nhân vật.")
         unit = row["lines"][0]
-        direction = dict(world=plan["direction"]["world"], frames=[dict(frame, id=target["id"])], units=[unit])
+        local = dict(world, scenes=[dict(setting, residents=residents)])
+        direction = dict(world=local, frames=[dict(frame, id=target["id"])], units=[unit])
         revised = director.expand([dict(row, scene_id=unit["parent"])], direction)[0]
         for actor in revised["cast"]:
             design = samples[actor["form"]]
             actor.update(character_id=design["character_id"], sample=design["sample"],
-                         location=row["location"], timeline=row["timeline"])
+                         location=row["location"], timeline=slug(row["timeline"]) or "hien-tai")
         for key in ("shot", "camera", "cast", "change", "offscreen", "negative"):
             row[key] = revised[key]
         target.update(prompt=row["shot"], negative=row["negative"],
@@ -196,7 +218,7 @@ def apply(run, expected, tag, findings, reply):
                 raise StoryError("Director lặp lại chỉ dẫn cũ.")
             item["prompt"] = before + "\n" + reply["decision"].strip()
         elif mode in ("restage", "split") and item["kind"] == "shot":
-            added = _restage(run, plan, item, reply)
+            added = _restage(run, plan, item, reply, findings)
             if not added and item["prompt"].strip() == before.strip():
                 raise StoryError("Director chưa thay đổi cách dàn cảnh.")
         else:

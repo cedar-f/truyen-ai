@@ -7,7 +7,7 @@ const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ 
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",output:"Bản dựng",work:"Các bước sản xuất"};
 
 export function productionBar(data, job, busy, tab) {
-  if (!data?.narrativeHandoff) return "";
+  if (!data?.narrativeHandoff || !data.directorLimits) return "";
   const auto=job?.previewOnly && job.scriptRevision===data.scriptRevision ? job:null;
   const active=live(auto), progress=active?auto.value:null;
   const checked=action=>data.steps["2"].find(row=>row.action===action)?.status==="done";
@@ -28,11 +28,11 @@ export function productionBar(data, job, busy, tab) {
   const resume=!complete&&!active&&auto&&["error","waiting","paused","cancelled"].includes(auto.state);
   const held=resume?Object.entries(auto.directorHolds||{}):[];
   const need=active&&auto.stopRequested;
-  let main=active?button(need?"Đang dừng…":"Tạm dừng","pause-job","",auto.id,!!need):
+  const main=active?button(need?"Đang dừng…":"Tạm dừng","pause-job","",auto.id,!!need):
     complete?(tab==="output"?"":button("Xem bản dựng","flow3-tab","primary","output")):
     button(resume?"Tiếp tục":"Chạy tự động đến bản xem thử","flow3-preview","primary",resume?auto.id:"",busy);
   const count=all.length?("Đã duyệt "+approved+"/"+all.length+" khung"):"Kịch bản đã duyệt";
-  let title=complete?(checked("approve-video")?"Đã bàn giao video":"Đã dựng video · Chờ bạn duyệt"):
+  const title=complete?(checked("approve-video")?"Đã bàn giao video":"Đã dựng video · Chờ bạn duyệt"):
     held.length?"Cần bạn xử lý · "+held.length+" ảnh":resume?({paused:"Đã tạm dừng",error:"Có lỗi",waiting:"Đang chờ",cancelled:"Đã hủy"})[auto.state]:count;
   let status=complete||resume?count:"Tự tạo ảnh, kiểm định, sửa lỗi, tạo giọng và dựng video";
   if (active) {
@@ -59,7 +59,10 @@ export function directorLog(data) {
   return '<div class="stack">'+data.images.flatMap(item=>(item.directorHistory||[]).map((entry,i)=>
     '<article class="director-entry"><div class="media-title"><strong>'+h(item.id)+' · Lần '+(i+1)+'</strong>'+
     button("Mở ảnh","director-open","small",item.id)+'</div><p>'+h(entry.reason)+'</p><p>'+h(entry.decision)+'</p>'+
-    (entry.added?'<p>Đã bổ sung '+h(entry.added)+'</p>':'')+'<small>'+h(imageReviewLabel(item))+'</small></article>')).join("")+'</div>';
+    (entry.added?'<p>Đã bổ sung '+h(entry.added)+'</p>':'')+'<small>'+h(imageReviewLabel(item))+'</small>'+
+    '<details><summary>So sánh ảnh và chỉ dẫn</summary><div class="director-compare">'+image(entry.image,"Trước sửa")+
+    image(item.directorHistory[i+1]?.image||(!item.needs_regeneration?item.image:""),"Sau sửa")+
+    '</div><p class="prose">'+h(entry.before)+'</p><hr><p class="prose">'+h(entry.after)+'</p></details></article>')).join("")+'</div>';
 }
 
 function reviewHistory(photo, state) {
@@ -222,7 +225,7 @@ export function flowThree(data,state) {
       ' cảnh · '+photos.size+' khung · '+data.directionChecks.length+' lượt kiểm tra storyboard</summary>'+
       data.directionChecks.map(row=>'<p><b>'+h(row.first)+'</b> · '+h(row.assessment)+'</p>').join("")+'</details>':"")+
     (data.narrativeHandoff?'<div class="media-title"><div class="actions">'+
-      openStep("Chuẩn bị tạo hình","art","",data.images.length?"small":"primary")+
+      openStep("Chuẩn bị tạo hình","art")+
       (data.images.length?openStep("Tạo khung truyện","create-shots")+openStep("Kiểm định ảnh","gemini"):"")+
       button("Cập nhật","flow3-refresh","small")+'</div><strong>ChatGPT · 9Router</strong></div>':"")+
     (frames&&data.narrativeHandoff?'<details data-preview-part="images-only"><summary>Chỉ chạy phần hình ảnh</summary>'+

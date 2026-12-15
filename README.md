@@ -30,8 +30,14 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 
 ### Chạy Flow 3 trong v6
 
+Sau khi duyệt kịch bản ở Flow 2, vào **Flow 3 → Chạy tự động đến bản xem thử**. Nút này sử dụng lượt 9Router. Studio lập storyboard, hoàn thiện hình ảnh, kiểm tra liên kết, dùng lại hoặc tạo giọng theo cài đặt của bộ truyện rồi dựng MP4. Mở **Bản dựng** để xem. Video chỉ được bàn giao khi bạn duyệt.
+
+Chọn **Tạm dừng** để Studio lưu kết quả các yêu cầu đang chạy. Bấm **Tiếp tục** để xử lý phần còn thiếu. Khi có lỗi cần quyết định, mở mã ảnh trên thanh tiến độ. Với khung truyện, có thể **Chỉnh storyboard và phụ kiện → Lưu và tiếp tục tự động**. Bấm **Director đã sửa … ảnh** để đối chiếu lý do, chỉ dẫn và ảnh trước, sau mỗi lần thay đổi.
+
+### Chạy riêng phần hình ảnh
+
 1. Bấm **Chuẩn bị tạo hình**. Khi 9Router đang bật, Studio đọc toàn chương để lập danh sách vai, thời kỳ, vị trí và trạng thái đạo cụ. Từng đoạn lời đọc được chia theo thời lượng WAV nếu đã có, hoặc theo số từ khi chưa có tiếng. Ở mục **Storyboard**, xem lời của từng khung, diễn biến, vai ngoài khung và kết quả kiểm định. Chế độ **Ngoại tuyến** giữ một khung mỗi cảnh.
-2. Bấm **Chạy tất cả ảnh chương**. Studio dùng tối đa 5 lượt tạo và 5 lượt kiểm định đồng thời. Mẫu theo thời kỳ đợi mẫu gốc. Mỗi khung đợi đúng mẫu, nền và khung liền trước trong cùng cụm được duyệt. Các nhánh độc lập tiếp tục khi một ảnh cần xem lại. Nếu 9Router báo lỗi kết nối trong lúc tạo, kiểm tra lịch sử trước khi khởi động lại để tránh tính phí trùng.
+2. Vào **Khung và kiểm định → Chỉ chạy phần hình ảnh → Chạy tất cả ảnh chương**. Studio dùng tối đa 5 lượt tạo và 5 lượt kiểm định đồng thời. Mẫu theo thời kỳ đợi mẫu gốc. Mỗi khung đợi đúng mẫu, nền và khung liền trước trong cùng cụm được duyệt. Các nhánh độc lập tiếp tục khi một ảnh cần xem lại. Nếu 9Router báo lỗi kết nối trong lúc tạo, kiểm tra lịch sử trước khi khởi động lại để tránh tính phí trùng.
 3. Nếu đã có đủ tiếng, có thể chọn **Dựng bản xem thử** trước khi bấm chạy. Studio rà toàn bộ lời đọc và từng chuỗi ảnh, bao gồm điểm cắt giữa các cảnh. Khi có lỗi, mở báo cáo liên kết ở Flow 3 để xem ảnh, bằng chứng và cách sửa. Dựng lại sau khi sửa. Với bố cục mỗi lần một khung, Studio kiểm tra hình ở giữa mỗi đoạn MP4 với tranh đã duyệt. Chỉ bản xem thử được tạo từ nút chạy ảnh, bước duyệt cuối vẫn để người dùng quyết định.
 
 Ở **Flow 3 → Tài sản**, chốt mẫu nhân vật, gắn ảnh phụ kiện vào hồ sơ và thêm ảnh phong cách nếu có. Mở **Storyboard** để đối chiếu từng khung và sửa lựa chọn phụ kiện. Khi vẽ, Studio tự gửi các mẫu liên quan theo thứ tự và ghi rõ từng vai trò trong prompt. Khi sửa, ảnh hiện tại đi trước các mẫu.

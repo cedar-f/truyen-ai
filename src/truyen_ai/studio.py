@@ -752,6 +752,10 @@ class Studio:
             if preview_only:
                 self._require_image_router()
                 snapshot = ChapterState(run)
+                required = {"art", "voice", "render", *IMAGE_ACTIONS}
+                missing = required - {node["action"] for node in flows["2"]["nodes"]}
+                if missing:
+                    raise StoryError("Flow 3 thiếu bước " + ", ".join(ACTIONS[key][0] for key in sorted(missing)))
                 if not snapshot.script_ok or body.get("scriptRevision", snapshot.script_hash) != snapshot.script_hash:
                     raise StoryError("Kịch bản đã đổi hoặc chưa được duyệt. Nạp lại trước khi dựng hình.")
                 if resume_id and previous.get("scriptRevision") != snapshot.script_hash:
@@ -1794,7 +1798,10 @@ class Studio:
                     job.update(directorHolds={}, directorCurrent="")
                     return ""
                 for issue in report["issues"]:
-                    findings.setdefault(issue["frame"], []).append(issue)
+                    if issue["frame"] not in holds:
+                        group = findings.setdefault(issue["frame"], [])
+                        if issue not in group:
+                            group.append(issue)
             changed = False
             for tag, rows in findings.items():
                 job.checkpoint(between_sections=True)
