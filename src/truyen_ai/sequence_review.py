@@ -1,10 +1,16 @@
 """Check all picture transitions using ordered artwork, including cuts between locations."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image, ImageDraw, ImageOps
 
 from .contracts import TEXT, array, obj, validate
 from .store import StoryError, digest, json_text, read_json, write_json
-from . import action_direction, environment, world_bible
+from . import action_direction, combat, environment, world_bible
 
 REVIEW = obj(issues=array(obj(frame=TEXT, cause={"type": "string", "enum": [
     "casting", "wardrobe", "staging", "anatomy", "coverage", "storyboard", "asset"
@@ -52,6 +58,21 @@ WEIGHTS = dict(identity=20, narrative=20, force=15, physics=15, variety=10, fram
 RATING = {"type": "integer", "minimum": 0, "maximum": 10}
 ACTION_REVIEW = obj(issues=REVIEW["properties"]["issues"], scores=obj(**{k: RATING for k in WEIGHTS}),
                     weakest=TEXT, evidence=TEXT, fix=TEXT)
+COMBAT_WEIGHTS = dict(identity=15, narrative=15, signature=15, force=15, effects=15, variety=10,
+                      environment=10, pacing=5)
+COMBAT_REVIEW = obj(issues=REVIEW["properties"]["issues"], scores=obj(**{k:RATING for k in COMBAT_WEIGHTS}),
+                    weakest=TEXT, evidence=TEXT, fix=TEXT)
+COMBAT_RUBRIC = """Chấm cả diễn biến qua toàn bộ ảnh thật dưới góc nhìn khán giả. Đọc tranh theo thứ tự
+từ trái qua phải, trên xuống dưới. Dùng mã id từ dữ liệu. Đừng chấm theo lời hứa trong prompt.
+Điểm 0–10. identity đúng nhân vật, World Bible và thời kỳ. narrative đúng nguyên nhân, kết quả và lời.
+signature rõ bản sắc từng vai, kỹ năng đúng chủ và giới hạn. force sức nặng và quy mô tương xứng cấp.
+effects hiệu ứng có nguồn, đủ ấn tượng, không che diễn biến. variety thay đổi tương quan, kiểu thể hiện,
+cỡ cảnh và năng lực, tránh lặp một kiểu áp sát. environment phản ứng và dấu vết có tính liên tục.
+pacing có tiến triển và điểm nhấn trong thời lượng lời. Với cảnh ngắn hoặc phép ngoài giao đấu, chấm
+theo đúng mục đích, không ép thêm đối thủ hoặc nhiều chiêu. Không đòi thêm tranh. Không phạt khoảng lặng.
+Năng lực trái dẫn chứng, lộ trước, đổi chủ, hoặc làm sai kết cục phải ghi vào issues kể cả khi điểm cao.
+Nếu bất kỳ điểm nào dưới 7, ghi weakest là id khung hành động yếu nhất, evidence là dấu hiệu thấy được
+trên ảnh và fix là thay đổi cục bộ khả thi. Các lỗi nhỏ chỉ nhận xét, không đưa vào issues.\n"""
 RUBRIC = """Cho điểm 0–10 cả đoạn theo từng tiêu chí, chỉ tính các nhịp hành động. identity đúng vai và
 thời kỳ, narrative đúng diễn biến, force sức nặng và tốc độ, physics quán tính và phản ứng môi trường,
 variety biến đổi tư thế và khoảng cách, framing tương phản cỡ cảnh, effects hiệu ứng rõ và có nguồn.
@@ -74,18 +95,60 @@ def report(run, plan, selection=None):
     return {}
 
 
-def assess(result, rows):
+def assess(result, rows, *, encounter=False):
     if "scores" not in result:
         return result
-    score = round(sum(result["scores"][k]*w for k, w in WEIGHTS.items())/100, 2)
+    weights = COMBAT_WEIGHTS if encounter else WEIGHTS
+    score = round(sum(result["scores"][k]*w for k, w in weights.items())/100, 2)
     issues = list(result["issues"])
-    if score < 6.5 and not issues:
+    flat = encounter and min(result["scores"][k] for k in ("signature","variety","effects","pacing")) <= 4
+    if (score < 6.5 or flat) and not issues:
         active = {s["id"] for s in rows if s.get("motion", {}).get("kind") in environment.ACTIVE}
         if result["weakest"] not in active or not result["evidence"].strip() or not result["fix"].strip():
             raise StoryError("Điểm hành động thấp nhưng thiếu khung hoặc bằng chứng cần sửa.")
         issues.append(dict(frame=result["weakest"], cause="staging", evidence=result["evidence"], fix=result["fix"]))
-    return dict(issues=issues, rating=dict(first=rows[0]["id"], last=rows[-1]["id"], total=score,
-                                           scores=result["scores"]))
+    rating = dict(first=rows[0]["id"], last=rows[-1]["id"], total=score, scores=result["scores"])
+    if encounter:
+        rating.update(title=rows[0]["combat"]["title"], frames=len(rows), weakest=result["weakest"],
+                      evidence=result["evidence"], fix=result["fix"])
+    return dict(issues=issues, rating=rating)
+
+
+def encounter_groups(rows):
+    groups = {}
+    for row in rows:
+        if cue := row.get("combat"):
+            groups.setdefault(cue["encounter"], []).append(row)
+    return [group for group in groups.values() if any(s["motion"]["kind"] in environment.ACTIVE for s in group)]
+
+
+@contextmanager
+def review_images(run, rows):
+    """Keep every beat visible without exceeding the provider's reference budget."""
+    files = [run.store.asset(row["file"]) for row in rows]
+    if len(files) <= 10:
+        yield files
+        return
+    with TemporaryDirectory(prefix="studio-review-") as temp:
+        sheets = []
+        count = max(4, ceil(len(rows)/10))
+        cols = ceil(count**.5)
+        width = min(768, 2880//cols)
+        height = width*9//16
+        for offset in range(0, len(rows), count):
+            items = files[offset:offset+count]
+            sheet = Image.new("RGB", (cols*width, ceil(len(items)/cols)*(height+24)), "#17171a")
+            pen = ImageDraw.Draw(sheet)
+            for pos, path in enumerate(items):
+                x, y = pos%cols*width, pos//cols*(height+24)
+                with Image.open(path) as im:
+                    tile = ImageOps.pad(ImageOps.exif_transpose(im).convert("RGB"), (width-2,height))
+                    sheet.paste(tile, (x,y))
+                pen.text((x+5,y+height+3), rows[offset+pos]["id"], fill="white")
+            path = Path(temp)/f"encounter-{offset}.jpg"
+            sheet.save(path, quality=92)
+            sheets.append(path)
+        yield sheets
 
 
 def inspect(run, provider, options, job, slots, timeout, selection=None):
@@ -98,7 +161,8 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
         raise StoryError("Cần duyệt đủ hình để kiểm định chuỗi.")
     revision = run.image_plan_hash(plan)
     focused = plan.get("sequence_policy") == "world_bible" or bool(selection)
-    scenes = run.scenes(run.approved()) if focused else []
+    has_combat = any(s.get("combat") for s in plan["scenes"])
+    scenes = run.scenes(run.approved()) if focused or has_combat else []
     ordered = []
     for s in plan["scenes"]:
         if selection and s["scene_id"] not in selection:
@@ -110,6 +174,8 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
                             narration=" ".join(line["text"] for line in s["lines"])))
         if s.get("motion"):
             ordered[-1].update(motion=s["motion"], environment=s["environment"])
+        if s.get("combat"):
+            ordered[-1].update(combat=s["combat"], duration=s["duration"])
     if selection:
         if [row["id"] for row in ordered] != selection:
             raise StoryError("Đoạn cần kiểm định đã thay đổi.")
@@ -117,40 +183,45 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
                                                            if s["scene_id"] in selection}))
     parents_by_id = {s["scene_id"]: s["source_scene_id"] for s in plan["scenes"]}
 
-    def check(start):
-        rows = ordered[max(0, start-1):start+5]
+    def check(batch):
+        rows, encounter = batch
         guide = GUIDE
         schema = REVIEW
         if any(row.get("environment") for row in rows):
             guide += "\n" + action_direction.CHECK
-        if any(row.get("motion", {}).get("kind") in environment.ACTIVE for row in rows):
+        if encounter:
+            schema = COMBAT_REVIEW
+            guide = combat.CHECK + COMBAT_RUBRIC
+        elif any(not row.get("combat") and row.get("motion", {}).get("kind") in environment.ACTIVE for row in rows):
             schema = ACTION_REVIEW
             guide += RUBRIC
-        if focused:
+        if focused or encounter:
             parents = [parents_by_id[row["id"]] for row in rows]
             memory = world_bible.for_scenes(run, scenes, parents, " ".join(s["narration"] for s in rows))
-            guide += "\n" + FOCUS + "\n" + json_text(memory)
+            guide += "\n" + (world_bible.POLICY if encounter else FOCUS) + "\n" + json_text(memory)
         key = digest(json_text([guide, schema, rows, options]))
         cache = run.path / "studio" / "cache" / ("sequence-" + key + ".json")
         if cache.is_file():
             result = read_json(cache)
         else:
             tag = rows[0]["id"] + " → " + rows[-1]["id"]
-            with slots.stage(job, tag, "reviewing"):
-                job.log("Kiểm tra liên kết · " + tag)
+            label = "Kiểm định toàn trận" if encounter else "Kiểm tra liên kết"
+            with slots.stage(job, label+" · "+tag, "reviewing"), review_images(run, rows) as images:
+                job.log(label + " · " + tag)
                 turn = job.codex_turn(provider, guide + "\n" + json_text(rows), options, schema=schema,
-                                      images=[run.store.asset(row["file"]) for row in rows],
-                                      label="Mạch hình · " + tag, timeout=timeout)
+                                      images=images, label=label+" · " + tag, timeout=timeout)
                 result = json.loads(turn["text"])
             validate(result, schema, "Mạch hình")
             if any(i["frame"] not in {s["id"] for s in rows} for i in result["issues"]):
                 raise StoryError("Báo cáo liên kết chỉ sai mã ảnh, kiểm tra lại " + tag)
-            assess(result, rows)
+            assess(result, rows, encounter=encounter)
             write_json(cache, result)
-        return assess(result, rows)
+        return assess(result, rows, encounter=encounter)
 
+    tasks = [(ordered[max(0,start-1):start+5], False) for start in range(0,len(ordered),5)]
+    tasks.extend((group, True) for group in encounter_groups(ordered))
     with ThreadPoolExecutor(max_workers=5) as pool:
-        batches = list(pool.map(check, range(0, len(ordered), 5)))
+        batches = list(pool.map(check, tasks))
     issues = [issue for batch in batches for issue in batch["issues"]]
     ratings = [batch["rating"] for batch in batches if "rating" in batch]
     with run.store.image_lock(run.story_id):

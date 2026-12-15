@@ -289,6 +289,11 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         prompt += "\n" + environment.describe(scene["environment"])
         if scene["motion"]["kind"] in environment.ACTIVE:
             prompt += "\n" + action_direction.CHECK + "Chỉ kiểm tra phần thấy được ở nhịp này, không ép một ảnh chứa cả chuỗi."
+        if scene.get("combat"):
+            from .combat import CHECK
+            prompt += ("\n" + CHECK + "Đối chiếu chủ thể, giới hạn, mốc thời gian và nguồn của hiệu ứng. "
+                       "Không coi kỹ năng có căn cứ là lỗi. Không đòi thấy cả kết quả ở khung khởi phát.\n"
+                       + json_text(scene["combat"]))
     if scored:
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     if priorities := narrative_checks(run, plan, item):

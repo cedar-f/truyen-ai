@@ -1,7 +1,10 @@
 """Offline checks for ability evidence, isolation and choreography."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
+from PIL import Image
 
 from truyen_ai import combat, director, environment, image_review, sequence_review, world_bible
 from truyen_ai.contracts import validate
@@ -135,6 +138,10 @@ class CombatProvider(draft.Provider):
         if schema == sequence_review.ACTION_REVIEW:
             return {"text":json.dumps(dict(issues=[], scores=dict.fromkeys(sequence_review.WEIGHTS, 8),
                                            weakest="", evidence="", fix=""))}
+        if schema == sequence_review.COMBAT_REVIEW:
+            self.fight_prompt=prompt
+            return {"text":json.dumps(dict(issues=[], scores=dict.fromkeys(sequence_review.COMBAT_WEIGHTS, 8),
+                                           weakest="", evidence="", fix=""))}
         return super().turn(prompt,options,schema=schema,emit=emit,**kwargs)
 
 
@@ -163,4 +170,34 @@ class CombatFlow(unittest.TestCase):
         self.assertEqual(combat.frame_avoid("Không dùng thần thông.",None),"Không dùng thần thông.")
         self.assertEqual(world_bible.dashboard(fx.run)["abilities"]["A"]["skills"][0]["status"],"script")
         self.assertEqual(view["sequenceReview"]["frames"],1)
+        self.assertEqual(view["sequenceReview"]["ratings"][0]["total"],8)
+        self.assertIn("Bờ sông",provider.fight_prompt)
+        self.assertIn("Đối chiếu chủ thể",provider.last_qa)
+
+    def test_low_variety_cannot_be_hidden_by_high_total(self):
+        rows=[dict(id="cu1",motion=dict(kind="power"),combat=dict(title="Mưa",encounter="cu1"))]
+        result=dict(scores=dict.fromkeys(sequence_review.COMBAT_WEIGHTS,10),issues=[],
+                    weakest="cu1",evidence="Trùng bố cục",fix="Thay đổi cỡ cảnh")
+        result["scores"]["variety"]=4
+        checked=sequence_review.assess(result,rows,encounter=True)
+        self.assertEqual(checked["rating"]["total"],9.4)
+        self.assertEqual(checked["issues"][0]["frame"],"cu1")
+        with self.assertRaises(StoryError):
+            sequence_review.assess(dict(result,weakest="other"),rows,encounter=True)
+
+    def test_long_encounter_keeps_order_and_cleans_up_review_sheets(self):
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"frame.png"
+            Image.new("RGB",(320,180),"blue").save(path)
+            run=Mock()
+            run.store.asset.return_value=path
+            rows=[dict(id=str(i),file=str(path),motion=dict(kind="combat"),
+                       combat=dict(encounter="a" if i%2 else "b")) for i in range(25)]
+            groups=sequence_review.encounter_groups(rows)
+            self.assertEqual(groups,[rows[::2],rows[1::2]])
+            with sequence_review.review_images(run,groups[0]) as files:
+                self.assertEqual(len(files),4)
+                self.assertTrue(all(p.is_file() for p in files))
+            self.assertFalse(any(p.exists() for p in files))
+            self.assertTrue(path.exists())
 
