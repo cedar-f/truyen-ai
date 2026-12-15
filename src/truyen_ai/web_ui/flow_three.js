@@ -1,6 +1,6 @@
 import {button, chapterHandoff, chapterImageControls, empty, field, h, imageReviewLabel, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
-const statuses={"Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
+const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
   "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
   "Sẵn sàng":"ready","Đang chạy":"running","Cần sửa":"error","Đã duyệt":"done","Chờ chuẩn bị":"blocked"};
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",output:"Bản dựng",work:"Các bước sản xuất"};
@@ -50,11 +50,14 @@ function sceneDetails(row,data,frames) {
   return '<article class="stack"><header><h3>'+h(scene.scene_id+" · "+scene.title)+'</h3><p class="media-title">'+
     statusIcon(statuses[status]||"waiting",status,true)+' '+h(status)+'</p></header>'+
     '<p class="muted">'+h([scene.location,scene.timeline,scene.segment_id].filter(Boolean).join(" · "))+'</p>'+
+    (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
+      '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
+      (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
     '<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{
-      const ref=sample(data,person.id);
+      const ref=sample(data,person.sample||person.id);
       const profile=data.designProfiles[person.id];
       return '<li><div><strong>'+h(person.name)+'</strong><p class="muted">'+
         h([person.outfit,person.props,ref?"Mẫu v"+ref.version:"Chưa có mẫu"].filter(Boolean).join(" · "))+
@@ -95,7 +98,11 @@ function assetList(data) {
         boards.map(([key,file])=>image("/media/"+file.split("/").map(encodeURIComponent).join("/"),data.designBoardTypes[key]||key)).join("")+'</details>':"")+
       '<div class="actions">'+button(draft?"Xem bản nháp":profile?"Sửa hồ sơ":"Tạo hồ sơ","edit-design-profile","small",person.id)+
       (profile?button("Gắn ảnh phụ kiện","design-boards","small",person.id):"")+'</div></article>';
-  }).join("")+'</div><h3>Bối cảnh của bộ</h3><div class="actions">'+openStep("Tạo bối cảnh","create-sets")+
+  }).join("")+'</div>'+
+    (data.images.some(row=>row.variant_of)?'<h3>Mẫu theo thời kỳ</h3><div class="gallery-models">'+
+      data.images.filter(row=>row.variant_of).map(row=>'<article class="panel stack"><strong>'+h(row.title)+
+        '</strong>'+image(row.image,row.period)+openStep(imageReviewLabel(row),row.image?"approve-characters":"create-characters",row.id)+'</article>').join("")+'</div>':"")+
+    '<h3>Bối cảnh của bộ</h3><div class="actions">'+openStep("Tạo bối cảnh","create-sets")+
     openStep("Duyệt bối cảnh","approve-sets")+'</div>'+
     (data.backgrounds.length?'<div class="gallery-models">'+data.backgrounds.map(row=>image(row.image,
       [row.location,row.variant,row.version?"v"+row.version:""].filter(Boolean).join(" · "))).join("")+'</div>':
@@ -120,6 +127,9 @@ export function flowThree(data,state) {
         (frames?"Khung truyện":"Cảnh từ kịch bản đã duyệt")+'</h3>'+
         storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames)+'</div>';
   return '<section class="panel gallery-card stack">'+
+    (data.directionChecks?.length?'<details><summary>'+new Set(data.storyboard.map(s=>s.source_scene_id)).size+
+      ' cảnh · '+photos.size+' khung · '+data.directionChecks.length+' lượt kiểm tra storyboard</summary>'+
+      data.directionChecks.map(row=>'<p><b>'+h(row.first)+'</b> · '+h(row.assessment)+'</p>').join("")+'</details>':"")+
     (data.narrativeHandoff?'<div class="media-title"><div class="actions">'+
       openStep("Chuẩn bị tạo hình","art","",data.images.length?"small":"primary")+
       (data.images.length?openStep("Tạo khung truyện","create-shots")+openStep("Kiểm định ảnh","gemini"):"")+

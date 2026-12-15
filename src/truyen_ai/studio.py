@@ -32,6 +32,8 @@ from .studio_script_quality import ScriptAuditor
 from .studio_state import ChapterState, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
+from . import director
+from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
 from .work_control import WorkStopped
@@ -149,7 +151,15 @@ class Studio:
 
     def _flows(self, story: str) -> dict:
         folder = self.store.story_dir(story)
-        return {scope: load_flow(folder, scope) for scope in FLOW_ACTIONS}
+        flows = {scope: load_flow(folder, scope) for scope in FLOW_ACTIONS}
+        if getattr(self.provider, "name", "") == "9router":
+            for node in flows["2"]["nodes"]:
+                options = node["settings"]
+                if node["action"] == "art" and options.get("artMode") != "offline":
+                    options.update(artMode="director", model=QA_MODEL, effort=QA_EFFORT)
+                if node["action"] == "render":
+                    options.setdefault("comicLayout", "plain")
+        return flows
 
     def chapter(self, story: str, chapter: int) -> ChapterRun:
         if not isinstance(chapter, int) or isinstance(chapter, bool):
@@ -225,10 +235,13 @@ class Studio:
         storyboard = [{
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
+                "duration", "source_scene_id", "change", "offscreen", "camera", "transition",
             )},
+            "narration": " ".join(line["text"] for line in scene["lines"]),
             "cast": [{**person, "id": aliases.get(key, key)}
                      for person in scene["cast"] if (key := character_key(person["name"]))],
-        } for scene in run.scenes(snapshot.approval)] if narrative else []
+        } for scene in (snapshot.plan["scenes"] if snapshot.plan and snapshot.plan.get("direction") else
+                           run.scenes(snapshot.approval))] if narrative else []
         source = run.source()
         revision = digest(source)
         flow_job = self.jobs.latest(story, "flow", chapter) or load(snapshot.folder / "flow-status.json")
@@ -287,6 +300,7 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "directionChecks": (snapshot.plan or {}).get("direction", {}).get("checks", []),
             "backgrounds": backgrounds, "videoSize": target,
             "designProfiles": design_library.profiles(run),
             "designDrafts": design_library.source_drafts(run),
@@ -1170,11 +1184,15 @@ class Studio:
     def _step(self, run, state, step, defaults, rows, job, instruction, requested):
         action, conf = step["action"], step["settings"]
         guidance = "\n".join(filter(None, (step_inputs(step).get("guidance"), instruction)))
+        directed = (action == "art" and conf.get("artMode") != "offline"
+                    and getattr(self.provider, "name", "") == "9router")
+        if directed:
+            guidance = "\n".join(filter(None, (step["prompt"], instruction)))
         art_codex = action == "art" and (
             conf.get("artMode") == "codex" or not conf.get("artMode") and self.provider.status()["state"] == "connected"
         )
         reading_with_gemini = action == "read" and (conf.get("provider") or requested.get("provider")) == "gemini"
-        if action in AI_ACTIONS and (action != "art" or art_codex):
+        if action in AI_ACTIONS and (action != "art" or art_codex or directed):
             provider = self.gemini if reading_with_gemini else self.provider
             if reading_with_gemini:
                 model = conf.get("geminiModel") or requested.get("geminiModel", "")
@@ -1183,7 +1201,8 @@ class Studio:
                 resolved = provider.options(model)
             else:
                 choices = model_choices(defaults, conf, requested)
-                resolved = provider.options(choices.get("model", ""), choices.get("effort", ""))
+                resolved = (provider.options(QA_MODEL, QA_EFFORT) if directed else
+                            provider.options(choices.get("model", ""), choices.get("effort", "")))
             job.configure_model(resolved)
             run.runner = StudioAgent(
                 self.store.project, run.path / "studio" / "cache", provider, resolved,
@@ -1208,7 +1227,9 @@ class Studio:
                 profiles = design_library.profiles(run)
                 if prepare_web and getattr(self.provider, "supports_web_research", False):
                     profiles = self._research(run, job)
-                run.prepare(local_prompts=not art_codex, instructions=guidance if not art_codex else "",
+                direction = director.direct(run, run.runner, profiles) if directed else None
+                run.prepare(local_prompts=directed or not art_codex, instructions=guidance if directed or not art_codex else "",
+                            direction=direction,
                             regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint,
                             profiles=profiles)
             batch.complete()

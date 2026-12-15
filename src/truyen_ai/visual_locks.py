@@ -140,6 +140,9 @@ def design_cues(scene, profiles):
         profile = profiles.get(key)
         if not profile:
             continue
+        if person.get("sample"):
+            # The period-specific sheet controls anatomy, costume and scale in this frame.
+            continue
         facts = [profile[field] for field in ("silhouette", "scale") if profile.get(field)]
         applicable = {role for role in PROP_BOARDS if prop_board_id(key, role) in selected}
         for fact in re.split(r"(?<=[.!?])\s+", profile.get("equipment", "")):

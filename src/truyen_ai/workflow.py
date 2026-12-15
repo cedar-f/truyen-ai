@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import design_library, scene_art, style_reference, visual_locks
+from . import design_library, director, scene_art, style_reference, visual_locks
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -17,7 +17,7 @@ from .script_history import preserve_previous_review, record_review
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
 from .visual_prompts import filter_positive, language_profile, series_negative
 
-IMAGE_WAIT_STATES = {"Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
+IMAGE_WAIT_STATES = {"Chờ khung trước", "Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
 
 
 def split_source(source: str, limit: int) -> list[str]:
@@ -568,7 +568,7 @@ class ChapterRun:
         return result
 
     def prepare(self, local_prompts: bool = False, *, instructions: str = "", regenerate: bool = False,
-                on_section=None, checkpoint=None, profiles=None) -> dict:
+                on_section=None, checkpoint=None, profiles=None, direction=None) -> dict:
         with self.store.lock(self.story_id):
             approved = self.approved()
             plan_path = self.path / "image-jobs.json"
@@ -581,6 +581,10 @@ class ChapterRun:
 
             extra_jobs = previous_plan.get("extra_reference_jobs", {}) if same_style else {}
             scenes = self.scenes(approved)
+            if direction:
+                if approved["script_hash"] != direction["script_hash"]:
+                    raise StoryError("Kịch bản đã đổi trong khi lập storyboard.")
+                scenes = director.expand(scenes, direction)
             if same_script:
                 overrides = {scene["scene_id"]: scene["shot_override"] for scene in previous_plan["scenes"]
                              if scene.get("shot_override")}
@@ -621,13 +625,15 @@ class ChapterRun:
 
             library = scene_art.background_library(self)
             old_groups = (previous_plan or {}).get("scene_groups", {})
-            if same_script and same_style and any(group.get("edited") for group in old_groups.values()):
+            if same_script and same_style and not direction and any(group.get("edited") for group in old_groups.values()):
                 groups = old_groups
             else:
                 groups = scene_art.scene_groups(
                     scenes, runner=None if local_prompts else self.runner, library=library,
                     style=self.story["style"], instructions=instructions,
                 )
+            if direction:
+                director.configure_groups(groups, scenes)
             plan = {
                 "script_hash": approved["script_hash"], "scenes": scenes, "references": references,
                 "jobs": jobs, "states": list(states.values()),
@@ -646,7 +652,8 @@ class ChapterRun:
                 scene_art.bind_background(self, plan, group, library)
                 for tag in group["shots"]:
                     by_shot[tag] = group["id"]
-            scene_art.vary_narration_camera(scenes, {tag: groups[key]["background"] for tag, key in by_shot.items()})
+            if not direction:
+                scene_art.vary_narration_camera(scenes, {tag: groups[key]["background"] for tag, key in by_shot.items()})
             # One small turn at a time even when the chapter has many frames.
             prepared_refs = set()
             for start in range(0, len(scenes), 2):
@@ -702,6 +709,8 @@ class ChapterRun:
                         "prompts": [{key: job[key] for key in ("id", "title", "prompt")} for job in jobs[first_job:]],
                     }, (len(scenes) + 1) // 2)
 
+            if direction:
+                director.variants(self, plan, direction, previous_plan if same_script and same_style else {})
             if previous_plan:
                 old_jobs = {job["id"]: job for job in previous_plan["jobs"]}
                 for job in jobs:
@@ -842,6 +851,11 @@ class ChapterRun:
         if plan.get("style_hash"):
             inputs.append(plan["style_hash"])
         scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), {})
+        if scene.get("source_scene_id"):
+            members = group["shots"]
+            index = members.index(job["id"])
+            earlier = members[index - 1] if index else None
+            inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         profiles = plan.get("character_designs", {})
         if scene.get("design_active") and (cues := visual_locks.design_cues(scene, profiles)):
             inputs.append(cues)
@@ -935,6 +949,16 @@ class ChapterRun:
         models = [plan["references"][key]["file"] for key in job["references"]]
         if any(not file or not self.store.asset(file).is_file() for file in models):
             return "Chờ mẫu"
+        if job.get("variant_of") and job["file"] and job.get("base_file") != models[0]:
+            return "Cần tạo lại"
+        if plan.get("direction") and job.get("group"):
+            members = plan["scene_groups"][job["group"]]["shots"]
+            index = members.index(job["id"])
+            if index:
+                earlier = self.job(plan, members[index - 1])
+                if (not earlier["approved"] or not earlier["file"] or not self.store.asset(earlier["file"]).is_file()
+                        or earlier.get("needs_regeneration") or earlier.get("image_basis") != self.shot_basis(plan, earlier)):
+                    return "Chờ khung trước"
         if style := style_reference.load_style(self):
             if not self.store.asset(style["file"]).is_file():
                 return "Chờ mẫu"
@@ -1044,7 +1068,9 @@ class ChapterRun:
                 references.append({**approved, "role": "character"})
                 details.append("Đây là biến thể của mẫu đã duyệt. Giữ nguyên nhận diện của nhân vật trong mẫu gốc.")
             profile = plan.get("character_designs", {}).get(key)
-            if profile:
+            if job.get("variant_of"):
+                details.append("Chỉ vẽ phiên bản được chỉ định. Không trộn thiết kế của hai thời kỳ.")
+            elif profile:
                 separate = [design_library.BOARDS[board] for board in design_library.PROP_BOARDS
                             if profile.get("boards", {}).get(board)]
                 details.append("Hồ sơ tạo hình v" + str(profile["version"]) + "\n" +
@@ -1187,6 +1213,11 @@ class ChapterRun:
             details.append(render_prompt("visual-quality"))
         if not legacy_sheet:
             details.append("NEGATIVE PROMPT · Chi tiết cần tránh\n" + render_prompt("visual-negative-" + kind))
+            if job.get("negative"):
+                details.append(job["negative"])
+            if scene and scene.get("source_scene_id"):
+                details.append("Không xoắn cổ hay lưng, lệch khớp vai, thừa ngón, mọc tay hoặc dính người vào nền. "
+                               "Không nhân đôi, đảo chủ đạo cụ, đổi phục trang, đảo trục hoặc để trống chỗ đang có người.")
             if negative := series_negative(language):
                 details.append("Các chi tiết cần tránh thêm của bộ\n" + negative)
         details.append(render_prompt("visual-output"))
@@ -1417,6 +1448,8 @@ class ChapterRun:
                 if authored != job["prompt"]:
                     job.update(prompt=authored, custom_prompt=True)
                 job.update(file=relative, origin=origin.strip() or "nhap-tep", approved=False, size=list(size))
+                if job.get("variant_of"):
+                    job["base_file"] = plan["references"][job["variant_of"]]["file"]
                 if job["kind"] == "reference":
                     job["prompt_format"] = 2
                 if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):
@@ -1471,9 +1504,12 @@ class ChapterRun:
                 prior = active or self.approved_references().get(key)
                 if prior and prior["file"] and prior["file"] != job["file"]:
                     job["prior_sample"] = prior
-                reference = self.store.add_reference(self.story_id, job["title"], job["file"], job["origin"])
-                design_library.mark_style(self, reference)
-                design_library.sync_plans(self, key, reference=reference)
+                if job.get("variant_of"):
+                    reference = dict(active, file=job["file"], origin=job["origin"], version=active["version"] + 1)
+                else:
+                    reference = self.store.add_reference(self.story_id, job["title"], job["file"], job["origin"])
+                    design_library.mark_style(self, reference)
+                    design_library.sync_plans(self, key, reference=reference)
                 job.pop("approved_sample", None)
                 if active is not None:
                     plan["references"][key] = reference

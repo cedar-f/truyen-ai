@@ -26,7 +26,7 @@ export function statusIcon(state, label = states[state] || "Bản nháp", inButt
 }
 const artStatus = {"Đã duyệt":"done","Đạt · Chờ duyệt":"waiting","Cần xem":"waiting","Lỗi kiểm định":"error",
   "Chờ kiểm định":"ready","Cần tạo lại":"waiting","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked",
-  "Chờ chọn hồi tưởng":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
+  "Chờ chọn hồi tưởng":"waiting","Chờ khung trước":"waiting","Chờ vật mốc":"waiting","Chờ ảnh":"ready"};
 export function imageReviewLabel(item) {
   if (item?.status!=="Chờ duyệt") return item?.status||"";
   if (item.quality?.error) return "Lỗi kiểm định";
@@ -38,7 +38,7 @@ export function imageStatus(item) {
   return '<span class="actions" role="status"><span aria-hidden="true">'+
     statusIcon(artStatus[label]||"waiting",label,true)+'</span>'+h(label)+'</span>';
 }
-export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc"].includes(item.status);
+export const imageLocked = item => ["Chờ mẫu","Chờ bối cảnh","Chờ chọn hồi tưởng","Chờ vật mốc","Chờ khung trước"].includes(item.status);
 export const imageBatchApprovable = item => item.status==="Chờ duyệt" && !!item.quality?.checked && !item.quality.error && !item.quality.issues.length;
 export const imageBatchLabels = {
   "image-run-all":"Tạo ảnh đang chờ",
@@ -403,6 +403,7 @@ function imageStudio(data, ui, kind, creation=false) {
   const locked=imageLocked(job);
   const lockMessage={"Chờ mẫu":"Kiểm tra mẫu nhân vật và ảnh phụ kiện. Cần đủ ảnh đã duyệt trước khi dựng khung.",
     "Chờ bối cảnh":backgrounds?"Duyệt ảnh chuẩn gốc trước khi tạo biến thể này.":"Duyệt ảnh chuẩn bối cảnh để mở khung này.",
+    "Chờ khung trước":"Duyệt khung liền trước trong cùng cảnh để tiếp tục.",
     "Chờ chọn hồi tưởng":"Mở storyboard để chọn khung gốc của hồi tưởng.",
     "Chờ vật mốc":"Mở storyboard để đối chiếu vật mốc với mặt bằng của cảnh."};
   const mode=ui.imageMode??"9router";
@@ -605,9 +606,8 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("","Tự động khi đã kết nối",settings.artMode||"")+
-      option("local","Từ kịch bản trên máy",settings.artMode)+
-      option("codex","ChatGPT soạn prompt",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">') : "")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v6 · Phân cảnh qua 9Router",settings.artMode||"director")+
+      option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">') : "")+
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
       option("codex","ChatGPT",settings.provider||"codex")+
       option("gemini","Gemini · Antigravity",settings.provider)+'</select>'):"")+

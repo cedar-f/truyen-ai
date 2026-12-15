@@ -53,7 +53,7 @@ LEGACY_IMAGE_GATE = (
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 CHOICES = {
     "provider": {"codex", "gemini"},
-    "artMode": {"local", "codex"},
+    "artMode": {"local", "codex", "director", "offline"},
     "researchMode": {"saved", "web"},
     "readWorkers": {"1", "2"},
     "voiceMode": {"local", "manual"},

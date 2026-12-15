@@ -197,3 +197,80 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     validate_frames(frames, units, world)
     return dict(version=6, script_hash=approved["script_hash"], world=world, units=units, frames=frames,
                 checks=[check for _, check in checked])
+
+def expand(scenes, direction):
+    by_scene = {s["scene_id"]: s for s in scenes}
+    world = direction["world"]
+    forms = {f["id"]: f for f in world["forms"]}
+    sets = {row["id"]: row for row in world["scenes"]}
+    result = []
+    validate_frames(direction["frames"], direction["units"], world)
+    for unit, frame in zip(direction["units"], direction["frames"]):
+        source = by_scene[unit["parent"]]
+        setting = sets[unit["parent"]]
+        cast, avoid = [], [frame["avoid"]]
+        for actor in frame["visible"]:
+            form = forms[actor["form"]]
+            cast.append(dict(name=form["identity"], outfit=form["wardrobe"], props=actor["props"] or "Không",
+                             form=form["id"], blocking=actor["blocking"], body=form["body"]))
+            avoid.append(form["forbidden"])
+        outside = [forms[k]["identity"] for k in frame["offscreen"]]
+        if outside:
+            avoid.append("Ngoài khung, không vẽ: " + ", ".join(outside) + ". Không cho thấy vị trí trống của họ.")
+        shot = "\n".join([frame["camera"], frame["action"], "Diễn biến · " + frame["change"],
+                          "Trục không gian · " + setting["axis"],
+                          *(f"{a['name']} · {a['body']} · {a['blocking']}" for a in cast)])
+        index = unit["beat"].split("-b")[-1]
+        result.append(dict(source, scene_id=unit["beat"], source_scene_id=unit["parent"],
+                           title=source["title"] + " · " + index, cast=cast, lines=[unit], shot=shot,
+                           offscreen=outside, duration=unit["seconds"], camera=frame["camera"],
+                           change=frame["change"], negative="\n".join(filter(None, avoid)),
+                           layout=setting["layout"], axis=setting["axis"], transition=setting["transition"]))
+    return result
+
+
+def configure_groups(groups, scenes):
+    by_id = {s["scene_id"]: s for s in scenes}
+    first_timeline = {}
+    for group in groups.values():
+        opening = by_id[group["shots"][0]]
+        group.update(layout=opening["layout"], staging=opening["axis"])
+        timeline = group["timeline"]
+        if first_timeline.setdefault(group["location"], timeline) != timeline:
+            group["variant"] = timeline
+
+
+def variants(run, plan, direction, previous):
+    """Keep canonical cast IDs for continuity and prop boards. Bind the matching period sheet separately."""
+    forms = {f["id"]: f for f in direction["world"]["forms"]}
+    plan["direction"] = {field: direction[field] for field in ("version", "world", "checks")}
+    plan["prompt_source"] = "director"
+    refs = plan["references"]
+    jobs = {j["id"]: j for j in plan["jobs"]}
+    variants = {}
+    for scene in plan["scenes"]:
+        shot = jobs[scene["scene_id"]]
+        shot["references"] = []
+        for actor in scene["cast"]:
+            base = actor["character_id"]
+            form = forms[actor["form"]]
+            design = compact([form[k] for k in ("body", "wardrobe", "period", "forbidden")])
+            key = base + "-look-" + digest(design)[:10]
+            actor["sample"] = key
+            if key not in variants:
+                title = refs[base]["name"] + " · " + form["period"]
+                text = (f"Mẫu {title}. Mẫu gốc chỉ để đối chiếu nhận diện. Ưu tiên hình thể và phục trang "
+                        "của thời kỳ này khi có khác biệt. Giữ nét đặc trưng có thể nhận ra.\n"
+                        + form["body"] + "\n" + form["wardrobe"] +
+                        "\nThống nhất hình chính, góc nghiêng và chi tiết. Không đưa đạo cụ nhất thời lên mẫu.")
+                job = run.new_job("ref-" + key, "reference", title, text, [base], key)
+                job.update(variant_of=base, negative=form["forbidden"], period=form["period"])
+                variants[key] = job
+                refs[key] = dict(character_id=key, name=title, version=0, file="", origin="")
+                prior = previous.get("references", {}).get(key)
+                if prior and prior["file"] and run.store.asset(prior["file"]).is_file():
+                    refs[key] = prior
+            if key not in shot["references"]:
+                shot["references"].append(key)
+        shot.update(negative=scene["negative"], duration=scene["duration"], source_scene_id=scene["source_scene_id"])
+    plan["jobs"][0:0] = list(variants.values())
