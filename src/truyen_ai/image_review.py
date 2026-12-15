@@ -237,7 +237,8 @@ def derivative_region(item, quality):
 def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=False, guidance=""):
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
-    roles = {"background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
+    roles = {"continuity": "Mốc tư thế trong cùng cảnh",
+             "background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
              "event": "Khung hồi tưởng gốc", "style": "Chỉ đối chiếu nét vẽ", **BOARDS,
              "base": "Ảnh gốc của biến thể bối cảnh", "layout": "Phác thảo bố cục"}
     attachments = [f"Ảnh 1 (cần kiểm tra): {source.name}"]

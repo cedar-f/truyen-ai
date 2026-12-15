@@ -876,6 +876,8 @@ class ChapterRun:
             inputs.append([by_id.get(key) for key in scene["landmarks"]])
         if job.get("layout_file"):
             inputs.append(job["layout_file"])
+        if job.get("continuity_anchor"):
+            inputs.append(job["continuity_anchor"])
         return digest(json_text(inputs))
 
     def recheck_neighbor(self, before, tag):
@@ -1179,6 +1181,11 @@ class ChapterRun:
         if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
             details.append(extra)
         if job["kind"] == "shot":
+            if anchor := job.get("continuity_anchor"):
+                references.insert(0, dict(name=anchor["id"], role="continuity", file=anchor["file"], version=0))
+                details.append("Ảnh 1 là mốc tư thế cùng cảnh. Ưu tiên tuyệt đối tương quan chân, tay, "
+                               "điểm tì và độ cao nền đã chốt trong ảnh này. Giữ vai, góc máy và biểu cảm "
+                               "theo nhịp hiện tại. Không đưa thêm người hoặc hành động từ ảnh mốc vào khung.")
             if (layout := job.get("layout_file")) and self.store.asset(layout).is_file():
                 references.append({"name": "Phác thảo " + job["id"], "file": layout, "version": 0, "role": "layout"})
                 details.append("Dùng phác thảo để khóa góc máy, vị trí, tỷ lệ và cử chỉ. Lấy tạo hình và chất liệu từ mẫu đã duyệt.")
@@ -1263,7 +1270,8 @@ class ChapterRun:
         if references:
             roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
                      **design_library.BOARDS, "style": "Chỉ lấy nét vẽ",
-                     "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh", "layout": "Phác thảo bố cục"}
+                     "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh", "layout": "Phác thảo bố cục",
+                     "continuity": "Mốc tư thế trong cùng cảnh"}
             names = []
             index = 0
             for ref in references:

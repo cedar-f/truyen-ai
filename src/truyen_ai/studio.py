@@ -1846,7 +1846,10 @@ class Studio:
         while True:
             job.checkpoint(between_sections=True)
             blocked, findings = {}, {}
-            if run.pending_images(plan):
+            anchors = director_repair.alignments(run,plan)
+            if anchors:
+                findings = {key:row["issues"] for key,row in anchors.items() if key not in holds}
+            elif run.pending_images(plan):
                 job.update(stage="images", directorCurrent="")
                 message = self._auto_image_gate(run, state, step, defaults, flow, job, requested,
                                                 chapter=True, blocked=blocked)
@@ -1865,7 +1868,7 @@ class Studio:
                                      for i in quality["issues"]]
                 if message and not blocked:
                     return message
-            if not run.pending_images(plan):
+            if not anchors and not run.pending_images(plan):
                 job.checkpoint(between_sections=True)
                 report = sequence_review.report(run, plan)
                 if not report:
@@ -1890,7 +1893,8 @@ class Studio:
                     continue
                 target = run.job(plan, tag)
                 insert = bool(director_repair.insert_anchor(run, plan, target, rows))
-                if not insert and (reason := director_repair.locked_reason(run, plan, target)):
+                anchor = anchors.get(tag)
+                if not insert and (reason := director_repair.locked_reason(run, plan, target, alignment=bool(anchor))):
                     holds[tag] = reason
                     continue
                 job.update(stage="director", directorCurrent=tag, directorCalls=job.data.get("directorCalls", 0)+1)
@@ -1899,13 +1903,13 @@ class Studio:
                 with self.image_batches.stage(job, tag, "reviewing"):
                     reply = director_repair.propose(run, plan, tag, rows, job, self.provider,
                                                     self.provider.options(QA_MODEL, QA_EFFORT),
-                                                    self._ai_timeout(run, job), instruction, insert=insert)
+                                                    self._ai_timeout(run, job), instruction, insert=insert, anchor=anchor)
                 if reply["mode"] == "hold":
                     holds[tag] = reply["reason"] + " " + reply["decision"]
                     continue
                 job.checkpoint()
                 try:
-                    added = director_repair.apply(run, expected, tag, rows, reply)
+                    added = director_repair.apply(run, expected, tag, rows, reply, anchor=anchor)
                 except StoryError as exc:
                     holds[tag] = str(exc)
                     continue

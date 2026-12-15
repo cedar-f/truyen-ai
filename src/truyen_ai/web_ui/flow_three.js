@@ -52,7 +52,7 @@ export function productionBar(data, job, busy, tab) {
       button(tag,"director-open","small",tag)+'<span>'+h(note)+'</span></div>').join("")+'</div>':
       resume&&auto.message?'<p class="director-hold">'+h(auto.message)+'</p>':"")+
     (!active&&!complete&&!resume?'<p class="muted director-note">ChatGPT qua 9Router · Director đổi phương án tối đa '+
-      h(data.directorLimits.perImage)+' lần mỗi ảnh, thêm 1 lần nếu toàn cảnh vắng vai bị lỗi bố cục lặp lại. Tối đa '+
+      h(data.directorLimits.perImage)+' lần mỗi ảnh, thêm 1 lần cho toàn cảnh lỗi bố cục lặp lại hoặc để khớp tư thế với ảnh đã khóa. Tối đa '+
       h(data.directorLimits.perRun)+' lượt mỗi lần chạy. Bạn duyệt video cuối.</p>':"");
 }
 

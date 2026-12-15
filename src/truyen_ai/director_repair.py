@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import re
 
 from . import director, sequence_review, world_bible, character_design
 from .contracts import NUMBER, TEXT, array, obj, validate
 from .prompt_library import image_prompt_file
-from .store import StoryError, digest, json_text, slug, write_json
+from .store import StoryError, digest, json_text, read_json, slug, write_json
 
 MAX_CHANGES = 2
 MAX_PER_RUN = 24
@@ -61,10 +62,10 @@ def _budget(plan, item):
     return len(attempts), MAX_CHANGES + int(extra)
 
 
-def locked_reason(run, plan, item):
+def locked_reason(run, plan, item, *, alignment=False):
     tag = item["id"]
     attempts, limit = _budget(plan, item)
-    if attempts >= limit:
+    if attempts >= limit and not (alignment and attempts == limit and not item.get("continuity_anchor")):
         return f"Đã hết {limit} lượt đổi phương án. Xem lịch sử rồi chỉnh thủ công."
     if item.get("custom_prompt") or image_prompt_file(run.path, plan["script_hash"], tag).exists():
         return "Prompt riêng đã được giữ nguyên. Xem lại chỉ dẫn của khung."
@@ -78,6 +79,55 @@ def locked_reason(run, plan, item):
     if item.get("layout_file") or scene.get("shot_override") or scene.get("recall", {}).get("mode") == "reuse":
         return "Giữ nguyên phác thảo, chỉ dẫn đã chốt hoặc ảnh hồi tưởng. Cần bạn xem lại."
     return ""
+
+
+def alignments(run, plan):
+    """If several cuts contradict a locked shot, repair the shared outlier, once per shot."""
+    path = run.path / "studio" / "sequence-review.json"
+    if not path.exists() or not plan.get("world_migration"):
+        return {}
+    report = read_json(path)
+    fresh = report.get("revision") == run.image_plan_hash(plan)
+    jobs = {j["id"]:j for j in plan["jobs"] if j["kind"]=="shot"}
+    queued = set()
+    for key, j in jobs.items():
+        if j.get("needs_regeneration") and j.get("directorHistory"):
+            last = j["directorHistory"][-1]
+            if (last["file"] == j["file"] and last["after"] == j["prompt"]
+                    and any(i in report["issues"] for i in last["findings"])):
+                queued.add(key)
+    if not fresh and not queued:
+        return {}
+    work = {}
+    for group in plan["scene_groups"].values():
+        tags = group["shots"]
+        issues = [i for i in report["issues"] if i["cause"]=="staging" and i["frame"] in tags]
+        if len(issues)<2 or (not fresh and not any(i["frame"] in queued for i in issues)):
+            continue
+        locked = {t for t in tags if jobs[t].get("custom_prompt") and jobs[t]["approved"]}
+        if not locked.intersection(i["frame"] for i in issues):
+            continue
+        common = set(tags)
+        for issue in issues:
+            common &= set(re.findall(r"[\w-]+", issue["evidence"]+" "+issue["fix"]))
+        def cast(key):
+            return {a["form"] for a in _scene(plan,key)["cast"]}
+        for key in tags:
+            item = jobs[key]
+            if (key not in common and key not in queued or not item.get("directorHistory")
+                    or not (item["approved"] or key in queued) or item.get("continuity_anchor")
+                    or locked_reason(run,plan,item,alignment=True) or not cast(key)):
+                continue
+            later = tags[tags.index(key)+1:tags.index(key)+7]
+            options = [t for t in later if (t in common or t in locked) and jobs[t]["approved"]
+                       and not jobs[t].get("needs_regeneration") and cast(key) <= cast(t)
+                       and run.store.asset(jobs[t]["file"]).is_file()]
+            if not options:
+                continue
+            selected = min(options, key=lambda t:(cast(t)!=cast(key),t not in locked))
+            work[key] = dict(id=selected, file=jobs[selected]["file"], issues=issues,
+                             recheck=key in queued)
+    return work
 
 
 def _cast(plan, scene, findings):
@@ -120,7 +170,8 @@ def insert_anchor(run, plan, item, findings):
     return None
 
 
-def propose(run, plan, tag, findings, job, provider, options, timeout, instruction, *, migration=False, insert=False):
+def propose(run, plan, tag, findings, job, provider, options, timeout, instruction, *, migration=False,
+            insert=False, anchor=None):
     item = run.job(plan, tag)
     files, labels = [], []
 
@@ -129,6 +180,8 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
             files.append(path)
             labels.append(label)
 
+    if anchor:
+        attach("MỐC TƯ THẾ VÀ KHÔNG GIAN · "+anchor["id"], anchor["file"])
     attach("Khung hoặc mẫu cần sửa", item["file"])
     repair = item.get("image_repair", {})
     attach("Lần sửa bị loại", repair.get("rejected"))
@@ -180,6 +233,15 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
     for past in reversed(brief["history"]):
         attach("Phương án trước", past["file"])
     schema = PLAN
+    if anchor:
+        brief.update(allow_split=False, match=(
+            "Chỉ restage hoặc hold. Ảnh 1 ở cùng cảnh là mốc đã duyệt. Sửa đúng target theo mốc đó thay "
+            "vì sửa ngược mốc theo ảnh target như gợi ý cũ. Đối chiếu phía tay, chân, điểm tì, độ cao bệ, "
+            "vị trí người và nền trực tiếp với ảnh 1. Bỏ giả định trái phải tự sinh trái ảnh 1, dùng mốc "
+            "gần xa, bên trái phải của màn hình. Không sao chép biểu cảm hoặc diễn biến muộn hơn. "
+            "Giữ đúng vai đang thấy ở target. Mô tả đúng ảnh cần vẽ, không dùng số thứ tự tham chiếu."))
+        if anchor["recheck"]:
+            brief["match"] += " Nếu ảnh target đã đúng mốc, mô tả đúng tư thế đó để kiểm định lại ảnh hiện có."
     if insert:
         anchor = insert_anchor(run, plan, item, findings)
         if not anchor:
@@ -303,13 +365,24 @@ def _restage(run, plan, item, reply, findings):
     return pairs[-1][1]["id"] if split else ""
 
 
-def apply(run, expected, tag, findings, reply):
+def apply(run, expected, tag, findings, reply, *, anchor=None):
     """Commit the corrected brief and dependency changes together, never approving an image."""
     with run.store.image_lock(run.story_id):
         plan = run.plan()
         if run.image_plan_hash(plan) != expected:
             raise StoryError("Storyboard đã đổi trong lúc Director xử lý. Nạp lại trước khi tiếp tục.")
-        if reply["mode"] == "insert":
+        if anchor:
+            item = run.job(plan,tag)
+            source = run.job(plan,anchor["id"])
+            if (item.get("continuity_anchor") or not source["approved"] or source["file"] != anchor["file"]
+                    or source["group"] != item["group"] or reply["mode"] != "restage"):
+                raise StoryError("Mốc liên kết đã đổi hoặc không còn cùng cảnh.")
+            added = revise(run,plan,tag,findings,reply,alignment=True)
+            item["continuity_anchor"] = dict(id=source["id"], file=source["file"])
+            if anchor["recheck"]:
+                item.pop("needs_regeneration",None)
+                item["image_basis"] = run.shot_basis(plan,item)
+        elif reply["mode"] == "insert":
             added = insert_coverage(run, plan, tag, findings, reply)
         else:
             added = revise(run, plan, tag, findings, reply)
@@ -359,10 +432,10 @@ def insert_coverage(run, plan, tag, findings, reply):
     return key
 
 
-def revise(run, plan, tag, findings, reply):
+def revise(run, plan, tag, findings, reply, *, alignment=False):
     """Validate and modify an isolated plan before the caller commits it."""
     item = run.job(plan, tag)
-    if reason := locked_reason(run, plan, item):
+    if reason := locked_reason(run, plan, item, alignment=alignment):
         raise StoryError(reason)
     before = item["prompt"]
     mode = reply["mode"]

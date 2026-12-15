@@ -31,6 +31,8 @@ Bản xem thử lưu mẫu và trạng thái thị giác để dùng ở những
 
 Khi ảnh khóa cuối một nhóm vẫn minh họa phần cuối câu trước và thiếu một diễn biến, Director có thể chia thời gian hiển thị câu trước cho hai ảnh đã duyệt, rồi thêm tranh riêng cho câu còn thiếu. Studio kiểm tra thứ tự từ và thời gian trước khi lưu. Prompt và ảnh khóa không thay đổi. Nếu có một lỗi hình thể nhỏ lặp lại từ mẫu, Studio có thể sửa vùng đó trên khung truyện, giữ nguyên mẫu gốc và kiểm định lại hình đã sửa.
 
+Khi nhiều lỗi dàn cảnh cùng liên quan một khung đã khóa, Director có thể đối chiếu ngược với ảnh đã duyệt của cùng nhóm bối cảnh và cùng hình thái nhân vật. Ảnh mốc dùng cho tư thế và vị trí, không thay lời kể. Studio gắn bản chụp tại thời điểm đối chiếu để tránh vòng phụ thuộc và vẫn kiểm tra lại chuỗi sau khi sửa.
+
 ## Dữ liệu và khôi phục
 
 Sao lưu toàn thư mục data khi Studio đang rảnh. Mỗi bộ có world-bible/memory.sqlite3, settings.json, thư mục art và chỉ mục source.sqlite3 nếu có EPUB. Hồ sơ trích xuất, báo cáo và cache lưu tại studio trong mỗi chương. Khi di chuyển dữ liệu sang máy khác cần cấu hình lại kết nối trong Windows Credential Manager. Thư mục versions/pre-v7-* lưu bản image-jobs.json trước đối chiếu. Các tệp tranh và video cũ vẫn nằm trong thư mục chương. Không sao chép chồng dữ liệu giữa các bản Studio đang chạy.

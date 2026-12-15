@@ -121,6 +121,43 @@ class Migration(unittest.TestCase):
         history.append(dict(findings=[dict(cause="staging")]))
         self.assertIn("hết 3",lock())
 
+    def test_sequence_uses_later_matching_cast_only_for_shared_staging_error(self):
+        from copy import deepcopy
+        from truyen_ai import director_repair as repair
+        from truyen_ai.store import write_json
+        self.fixture.wait()
+        plan=self.run.plan()
+        plan["world_migration"]=dict(version=7)
+        scene=plan["scenes"][0]
+        tag=scene["scene_id"]
+        item=self.run.job(plan,tag)
+        item["directorHistory"]=[dict(mode="restage",findings=[self.fixture.finding])]
+        locked,wide="s001-b02","s001-b03"
+        for key in (locked,wide):
+            row=deepcopy(scene)
+            row["scene_id"]=key
+            plan["scenes"].append(row)
+            plan["scene_groups"][item["group"]]["shots"].append(key)
+            j=dict(item,id=key,custom_prompt=key==locked,directorHistory=[])
+            plan["jobs"].append(j)
+        plan["scenes"][1]["cast"]=[]
+        issues=[dict(self.fixture.finding,frame=k,evidence=f"Lệch giữa {tag} và {wide}.") for k in (locked,wide)]
+        path=self.run.path/"studio"/"sequence-review.json"
+        write_json(path,dict(revision=self.run.image_plan_hash(plan),issues=issues))
+        anchors=repair.alignments(self.run,plan)
+        self.assertEqual(list(anchors),[tag])
+        self.assertEqual(anchors[tag]["id"],wide)
+        item["continuity_anchor"]=dict(id=wide,file=item["file"])
+        request=self.run.image_request(plan,item)
+        self.assertEqual(request["references"][0]["role"],"continuity")
+        write_json(path,dict(revision=self.run.image_plan_hash(plan),issues=issues))
+        self.assertFalse(repair.alignments(self.run,plan))
+        item.pop("continuity_anchor")
+        self.assertFalse(repair.alignments(self.run,plan))
+        item["custom_prompt"]=True
+        write_json(path,dict(revision=self.run.image_plan_hash(plan),issues=issues))
+        self.assertFalse(repair.alignments(self.run,plan))
+
     def test_relocate_first_frame_preserves_remaining_chain(self):
         self.fixture.wait()
         plan=self.run.plan()
