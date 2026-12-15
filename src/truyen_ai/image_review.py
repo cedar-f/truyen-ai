@@ -90,7 +90,9 @@ def finish_repair(run, item, quality, job):
     if not repeated and (not quality.get("checked") or guard["scored"] and not quality.get("scored")):
         return False, ""
     message = ""
-    if repeated or _score(quality["issues"]) >= _score(guard["issues"]):
+    # A locally correctable size difference is independent of artistic improvement.
+    art_issues = [row for row in quality["issues"] if row["code"] != "size"]
+    if repeated or _score(art_issues) >= _score(guard["issues"]):
         outcome = "lặp lại ảnh đã có" if repeated else "chưa cải thiện kiểm định"
         message = f"Ảnh {item['id']} {outcome}. Studio giữ bản tốt hơn để bạn xem."
     with run.store.image_lock(run.story_id):

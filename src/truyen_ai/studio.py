@@ -1710,7 +1710,8 @@ class Studio:
                 request["prompt"] += "\n\n" + guidance
             self._generate_image(run, job, tag, request, references, options, target, audit=False)
         limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
-        for attempt in range(image_review.MAX_REPAIRS + 1):
+        # The local output-size conversion and QA of a restored frame do not consume drawing attempts.
+        for attempt in range(image_review.MAX_REPAIRS + 3):
             job.checkpoint()
             plan = run.plan()
             item = run.job(plan, tag)
@@ -1752,14 +1753,15 @@ class Studio:
                 return ""
             if quality["repairScope"] == "FIX_BASE_ASSET":
                 return f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
-            if attempt == image_review.MAX_REPAIRS or item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
-                return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
             if quality["canUpscale"] and not edit:
                 self._resize_image(run, job, item, revision, target)
+            elif item.get("image_repair", {}).get("auto_attempts", 0) >= image_review.MAX_REPAIRS:
+                return f"Ảnh {tag} vẫn có vấn đề sau khi AI sửa. Mở ảnh để xem nhận xét."
             else:
                 self._repair_image(run, plan, item, job, options, target, guidance, quality, edit)
                 edit = ""
             job.result_saved()
+        return f"Cần xem lại ảnh {tag} sau khi kiểm định."
 
     def _repair_image(self, run, plan, item, job, options, target, guidance, quality, edit):
         tag = item["id"]
