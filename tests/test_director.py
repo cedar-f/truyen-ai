@@ -123,3 +123,50 @@ class DirectorTest(unittest.TestCase):
         rank = first_use_order(plan, deps)
         self.assertEqual(rank["character"], rank["first"])
         self.assertLess(rank["set"], rank["secondSet"])
+
+    def test_end_to_end_two_shots_one_voice_line(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PIL import Image
+        from test_workflow import WorkflowTests
+        from truyen_ai.director import beats
+        from truyen_ai.media import import_audio, render, verify_video
+        from truyen_ai.sequence_review import inspect, report
+
+        fixture = WorkflowTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        run = fixture.run1
+        run.draft()
+        run.approve()
+        import_audio(run, "s001-l01", fixture.voice)
+        approved = run.approved()
+        original, = beats(run, run.scenes(approved))
+        self.assertTrue(original["measured"])
+        parts = [dict(original, text="Tôi chờ", end=.5),
+                 dict(original, text="bên bờ.", start=.5, beat="s001-b02")]
+        frames = [dict(id=unit["beat"], visible=[], offscreen=[], camera="toàn", action="sóng vỗ",
+                       change="nước dâng", avoid="nhà") for unit in parts]
+        setting = dict(id="s001", layout="bờ sông", axis="trái", transition="mở", residents=[])
+        direction = dict(version=6, units=parts, frames=frames, world=dict(forms=[], scenes=[setting]),
+                         script_hash=approved["script_hash"], checks=[])
+        plan = run.prepare(local_prompts=True, direction=direction)
+        for i, tag in enumerate([*run.active_background_ids(plan), "s001-b01", "s001-b02"]):
+            Image.new("RGB", (240, 120), ("green", "red", "blue")[i]).save(fixture.image1)
+            run.import_image(tag, fixture.image1, "fixture")
+            run.approve_image(tag)
+        with self.assertRaisesRegex(StoryError, "liên kết"):
+            render(run, layout="plain", publish=False)
+        job = SimpleNamespace(checkpoint=lambda: None, cancel=None, log=lambda _: None,
+                              codex_turn=Mock(return_value={"text": '{"issues":[]}'}))
+        slots = SimpleNamespace(stage=lambda *args: nullcontext())
+        for _ in range(2):
+            self.assertFalse(inspect(run, None, {}, job, slots, 5))
+        job.codex_turn.assert_called_once()
+        self.assertEqual(report(run, run.plan())["lines"], 1)
+        preview = render(run, layout="plain", publish=False, log=job.log)
+        self.assertEqual(preview["line_count"], 1)
+        self.assertEqual(preview["scene_count"], 2)
+        self.assertFalse((run.path / "published.json").exists())
+        verify_video(run, preview, job)
