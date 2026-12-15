@@ -2090,6 +2090,7 @@ async function click(actionName, choice) {
       const origin=chapterKey();
       const keyed=(rows,get)=>Object.fromEntries(rows.map(item=>[item.id,get(item)]));
       const body={revisions:keyed(items,item=>item.imageRevision)};
+      if (auto) body.preview=!!$("#image-auto-preview")?.checked;
       if (!auto) body.kind=choice;
       if (auto||actionName==="image-repair-all") {
         const edits=auto?auto.edits:items;

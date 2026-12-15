@@ -41,7 +41,7 @@ class DirectorTest(unittest.TestCase):
         units = beats(run, run.scenes(approved))
         form = dict(id="past", identity="Mây", period="Trước chiến tranh", body="trẻ",
                     wardrobe="áo xanh", forbidden="áo đỏ")
-        world = dict(forms=[form], scenes=[dict(id="s001", residents=["past"], layout="sông", axis="trái", transition="vào")])
+        world = dict(forms=[form, dict(form, id="now")], scenes=[dict(id="s001", residents=["past"], layout="sông", axis="trái", transition="vào")])
         frame = dict(id=units[0]["beat"], visible=[dict(form="past", props="", blocking="phải")], offscreen=[],
                      camera="toàn cảnh", action="đứng", change="vào", avoid="cổ vặn")
         plan = run.prepare(local_prompts=True, direction=dict(version=6, script_hash=approved["script_hash"],

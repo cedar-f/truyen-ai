@@ -410,7 +410,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 text(body.get("splitAt", ""), 60, "Khung mở cảnh mới"),
             )}
         if route == "/api/image-auto-all":
-            return studio.start_image_auto_batch(run, body.get("revisions"), body.get("repairs"), body.get("suggestions"))
+            return studio.start_image_auto_batch(run, body.get("revisions"), body.get("repairs"), body.get("suggestions"),
+                                                 preview=body.get("preview") is True)
         if route in {"/api/image-run-all", "/api/image-approve-all", "/api/image-audit-all", "/api/image-repair-all"}:
             kind = text(body.get("kind", ""), 12, "Loại ảnh")
             revisions = body.get("revisions")

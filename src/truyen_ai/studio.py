@@ -1599,7 +1599,7 @@ class Studio:
             run.import_image(tag, output, "upscaled", expected_revision=revision)
         job.result_saved()
 
-    def start_image_auto_batch(self, run, revisions, repairs=None, suggestions=None):
+    def start_image_auto_batch(self, run, revisions, repairs=None, suggestions=None, *, preview=False):
         """Run chapter art only, without launching script, voice or video jobs."""
         with self.jobs.while_idle(run.story_id, include_images=True):
             state = ChapterState(run)
@@ -1607,8 +1607,10 @@ class Studio:
             if revisions != {item["id"]: item["imageRevision"] for item in state.images}:
                 raise StoryError("Danh sách ảnh vừa thay đổi. Nạp lại trước khi chạy tất cả ảnh chương.")
             pending = set(run.pending_images(plan))
-            if not pending:
+            if not pending and not preview:
                 raise StoryError("Tất cả ảnh cần cho chương đã được duyệt.")
+            if preview and not state.audio_ok:
+                raise StoryError("Cần có đủ giọng đọc để dựng bản xem thử.")
             flow = self._flows(run.story_id)["2"]
             defaults = self.get_defaults(run.story_id)
             rows = {row["action"]: row for row in state.nodes("2", flow, defaults)}
@@ -1633,6 +1635,19 @@ class Studio:
                 if hold:
                     job.update(state="waiting")
                     return hold
+                if preview:
+                    settings = rows["render"]["settings"]
+                    if plan.get("direction") and not pending:
+                        if hold := self._sequence_check(run, job):
+                            job.update(state="waiting")
+                            return hold
+                    candidate = render(run, log=job.log, hide_scene_labels=settings.get("sceneLabels") != "show",
+                                       resolution=settings.get("resolution", "720p"),
+                                       layout=settings.get("comicLayout", "comic"), publish=False,
+                                       cancel=job.cancel, progress=job.progress)
+                    write_json(state.folder / "candidate.json", candidate)
+                    verify_video(run, candidate, job)
+                    return "Đã kiểm định ảnh và dựng bản xem thử. Chờ duyệt video."
                 return f"Đã duyệt {len(pending)} ảnh. Phần hình ảnh của chương đã hoàn tất."
 
             return self._image_job(run, flow, node, perform, batch="all")
@@ -1640,6 +1655,8 @@ class Studio:
     def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, chapter=False, edits=None):
         plan = self._require_image_plan(state)
         pending = set(run.pending_images(plan))
+        if plan.get("direction") and job.data.get("autoAll"):
+            chapter = True
         kinds = {kind for kind in IMAGE_GATES if chapter or step["action"] in (IMAGE_GATES[kind], IMAGE_CREATES[kind])}
         items = [item for item in run.image_jobs(plan) if item["id"] in pending and item["kind"] in kinds]
         if not items:

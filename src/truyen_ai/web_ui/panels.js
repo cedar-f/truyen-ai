@@ -362,7 +362,8 @@ function qualityPanel(data, ui, job) {
 export function chapterImageControls() {
   return '<section class="image-auto">'+
     '<div><p id="image-auto-description">Studio tự tạo, kiểm định, sửa tối đa 2 lần mỗi ảnh và <strong>tự duyệt ảnh đạt</strong>. '+
-    'Khung phụ thuộc chờ khung trước được duyệt. Studio giữ nguyên ảnh đã duyệt, không tạo giọng đọc hay video.</p>'+
+    'Khung phụ thuộc chờ khung trước được duyệt. Studio giữ nguyên giọng đọc và các ảnh còn hợp lệ.</p>'+
+    '<label><input type="checkbox" id="image-auto-preview"> Dựng bản xem thử khi đã đủ ảnh và giọng đọc</label>'+
     '<p id="image-auto-note" hidden></p></div>'+
     '<button type="button" class="button primary" data-action="image-auto-all" disabled '+
     'aria-describedby="image-auto-description image-auto-note">Chạy tất cả ảnh chương</button></section>'+

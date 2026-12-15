@@ -248,6 +248,8 @@ def variants(run, plan, direction, previous):
     refs = plan["references"]
     jobs = {j["id"]: j for j in plan["jobs"]}
     variants = {}
+    single = {f["id"] for f in forms.values()
+              if sum(g["identity"] == f["identity"] for g in forms.values()) == 1}
     for scene in plan["scenes"]:
         shot = jobs[scene["scene_id"]]
         shot["references"] = []
@@ -256,6 +258,16 @@ def variants(run, plan, direction, previous):
             form = forms[actor["form"]]
             design = compact([form[k] for k in ("body", "wardrobe", "period", "forbidden")])
             key = base + "-look-" + digest(design)[:10]
+            if (form["id"] in single and base not in plan.get("character_designs", {})
+                    and "ref-" + base in jobs):
+                # A new single-form subject has no separate identity sheet to derive from.
+                actor["sample"] = base
+                sample = jobs["ref-" + base]
+                sample.update(prompt=" · ".join([form["identity"], form["period"], form["body"], form["wardrobe"]]),
+                              negative=form["forbidden"])
+                if base not in shot["references"]:
+                    shot["references"].append(base)
+                continue
             actor["sample"] = key
             if key not in variants:
                 title = refs[base]["name"] + " · " + form["period"]

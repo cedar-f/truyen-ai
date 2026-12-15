@@ -1203,7 +1203,10 @@ class ChapterRun:
                     file = f"Mẫu {index} · {file}"
                 names.append(f"{file} · {roles[ref['role']]} · {ref['name']}{version}")
             details.append("Vai trò của ảnh tham chiếu\n" + "\n".join(names))
-            if job["references"]:
+            if job.get("variant_of"):
+                details.append("Mẫu gốc liên kết cùng danh tính. Khi có biến hình hoặc đổi tuổi, cơ thể, khuôn mặt, "
+                               "tỷ lệ và trang phục phải đúng mô tả thời kỳ mới, không pha trộn hai hình dạng.")
+            elif job["references"]:
                 details.append(render_prompt("visual-reference-match"))
             if any(ref["role"] == "previous" for ref in references):
                 details.append(render_prompt("visual-previous"))
