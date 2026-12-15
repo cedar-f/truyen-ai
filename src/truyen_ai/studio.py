@@ -135,8 +135,17 @@ class Studio:
                     world_bible.remember_art(self.chapter(run.story_id,n),old)
         return len(numbers)
 
-    def start_bible(self, run, *, migrate=False):
+    def start_bible(self, run, *, migrate=False, art_only=False):
         def perform(job):
+            if art_only:
+                plan = run.plan()
+                world = plan["direction"]["world"]
+                if not character_design.art_key(run, world):
+                    raise StoryError("Cần EPUB, mức kế thừa Cao, phân tích Kết hợp hoặc Toàn bộ và truyện có nguồn nền.")
+                notes = character_design.art_notes(run, self._bible_agent(run,job), world,
+                                                   plan.get("character_designs", {}))
+                job.update(message=f"Tìm được {len(notes)} gợi ý tạo hình. Đã giữ nguyên kịch bản và tranh.")
+                return
             count = self._build_bible(run,job,full=not migrate)
             if migrate:
                 plan = run.plan()
@@ -150,7 +159,7 @@ class Studio:
                 job.update(message=f"World Bible đã cập nhật {count} chương.")
         with self.jobs.while_idle(run.story_id,all_jobs=True):
             self._require_image_router()
-            if migrate and not run.plan().get("direction"):
+            if (migrate or art_only) and not run.plan().get("direction"):
                 raise StoryError("Cần storyboard của Director trước khi đối chiếu.")
             return self.jobs.start(run.story_id,run.number,"bible",perform,scope="1",step="world-bible")
 

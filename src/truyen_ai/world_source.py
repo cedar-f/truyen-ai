@@ -111,3 +111,54 @@ def search(run, query="", *, inclusive=False, exact=False):
         return stats
     finally:
         db.close()
+
+
+def book_hash(run):
+    path = folder(run) / "source.sqlite3"
+    if not path.exists():
+        return ""
+    db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)
+    try:
+        return db.execute("SELECT hash FROM books").fetchone()[0]
+    finally:
+        db.close()
+
+
+def art_passages(run, identities, *, limit=10):
+    """Separate, bounded lookup for the art editor only. Never feed raw rows to story prompts."""
+    path = folder(run) / "source.sqlite3"
+    if not path.exists():
+        return {}
+    db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)
+    # Rank descriptive passages above repeated dialogue. Keep the spine index as provenance
+    # even when two sections have the same printed number or use a different translation.
+    terms = " OR ".join(phrase(x) for x in (
+        "mặc", "khoác", "áo", "giáp", "mão", "đội", "trang phục", "màu", "đeo", "dáng",
+        "hoa văn", "pháp bảo", "hình dáng", "bên hông", "trên tay", "trang sức", "tay cầm"))
+    result = {}
+    try:
+        for identity, aliases in list(identities.items())[:24]:
+            names = list(dict.fromkeys([identity, *aliases]))[:8]
+            words = " OR ".join(filter(None, (phrase(n) for n in names)))
+            if not words:
+                continue
+            rows, used = [], set()
+            for query in (f"({words}) AND ({terms})", words):
+                sql = """SELECT seq,number,line,text FROM passages JOIN chapters USING(seq)
+                         WHERE passages MATCH ? ORDER BY rank,seq,line LIMIT ?"""
+                for seq, number, line, text in db.execute(sql, (query,limit*5)):
+                    if seq in used or len(rows)>=limit:
+                        continue
+                    match = next((n for n in names if n and n.casefold() in text.casefold()), None)
+                    if match is None:
+                        continue
+                    start = max(0, text.casefold().find(match.casefold())-160)
+                    rows.append(dict(id=f"{seq}.{line}", chapter=number, text=text[start:start+420]))
+                    used.add(seq)
+                if len(rows)>=limit:
+                    break
+            if rows:
+                result[identity] = rows
+    finally:
+        db.close()
+    return result

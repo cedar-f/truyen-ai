@@ -20,6 +20,37 @@ function facts(rows) {
     button("Ẩn khỏi bộ nhớ","wb-hide","small",r.id)+'</details></article>').join("");
 }
 
+function wardrobe(data) {
+  const groups=new Map(), changes=data.design.changes||[], catalog=Object.entries(data.catalog||{});
+  if(!catalog.length) return "";
+  for(const [id,info] of catalog) {
+    if(!groups.has(info.name)) groups.set(info.name,[]);
+    groups.get(info.name).push({id,...info});
+  }
+  const count=catalog.reduce((n,[,row])=>n+row.suggestions.length,0);
+  const book=data.books.chapters && data.settings.mode!=="original" && data.settings.inheritance==="high" &&
+    data.settings.policy!=="incremental";
+  return '<details class="wb-wardrobe"><summary>Vật phẩm và phụ kiện · '+groups.size+' nhân vật và nhóm · '+
+    changes.length+' mốc · '+count+' gợi ý từ EPUB</summary><p class="muted">Mốc ghi theo cảnh và thời kỳ. Số khung là số lần xuất hiện của vai. Gợi ý từ sách chưa xác nhận vật có mặt trong cảnh.</p>'+
+    (book?button("Tra cứu tạo hình trong EPUB qua 9Router","wb-job","small","art"):"")+
+    Array.from(groups,([actor,forms])=>{
+      const events=changes.filter(c=>forms.some(f=>c.form===f.id));
+      const items=[...new Set(events.map(c=>c.item))];
+      return '<details class="wb-actor"><summary>'+h(actor)+' · '+(items.length?h(items.join(", ")):"Chưa ghi nhận mốc vật phẩm")+
+        '</summary>'+forms.map(f=>{
+          const look=data.design.forms?.find(r=>r.form===f.id);
+          const notes=f.suggestions.map(s=>'<li>'+h(s.phrase)+' <small>· EPUB '+
+            (s.chapter?'chương '+h(s.chapter)+' · ':"")+'mục và đoạn '+h(s.source)+'</small></li>').join("");
+          return '<article class="wb-row"><b>'+h(f.period)+'</b> · '+f.frames.length+' khung'+
+            (look?'<p>'+h(look.accessory)+' <small>· '+name(look.confidence)+'</small></p>':"")+
+            events.filter(c=>c.form===f.id).map(c=>'<p><b>'+h(c.scene)+' · '+h(c.item)+' · '+name(c.status)+
+              '</b><br>'+h(c.evidence)+'</p>').join("")+
+            (notes?'<div class="wb-hints"><b>Gợi ý mỹ thuật từ sách</b><ul>'+notes+'</ul></div>':"")+
+            (f.frames.length?'<small>'+h(f.frames.join(", "))+'</small>':"")+'</article>';
+        }).join("")+'</details>';
+    }).join("")+'</details>';
+}
+
 export function bibleView(data,chapter,term,kind) {
   const s=data.settings, m=data.migration, d=data.design, book=data.books;
   const list=data.facts.length?facts(data.facts):callout("Chưa có dữ kiện phù hợp tại mốc này.","info");
@@ -28,7 +59,7 @@ export function bibleView(data,chapter,term,kind) {
     button("Sau","wb-page","small",String(data.page+1),data.count<=(data.page+1)*40)+'</div>';
   return '<div id="world-bible" class="stack"><div class="wb-summary"><strong>'+data.docs+' chương đã đọc</strong><span>'+
     data.approved+' kịch bản đã duyệt</span><span>'+data.count+' dữ kiện phù hợp đến chương '+chapter+'</span></div>'+
-    '<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
+    wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
     '<form class="stack" data-form="wb-config"><div class="field-row">'+field("Loại truyện",select("mode",data.modes,s.mode))+
     field("Tác phẩm nền",'<input name="base" maxlength="300" value="'+h(s.base)+'">')+'</div><div class="field-row">'+
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+
@@ -36,7 +67,7 @@ export function bibleView(data,chapter,term,kind) {
     field("Thiết lập chung, không ghi bí mật tương lai",'<textarea name="notes" rows="3" maxlength="4000">'+h(s.notes)+'</textarea>')+
     '<button class="button primary">Lưu thiết lập</button></form>'+
     '<form data-form="wb-book" class="stack">'+field("EPUB tham khảo · tối đa 48 MB",'<input required name="file" type="file" accept=".epub">')+
-    '<span class="muted">Lập chỉ mục trên máy. Khi có kế thừa, các đoạn liên quan từ chương trước có thể được gửi kèm yêu cầu AI.</span>'+
+    '<span class="muted">Lập chỉ mục trên máy. Kịch bản chỉ tham khảo chương trước. Ở mức kế thừa Cao, chế độ Kết hợp hoặc Toàn bộ có thể gửi trích đoạn liên quan trong cả sách cho 9Router để tra cứu mỹ thuật riêng.</span>'+
     '<button class="button">'+(book.chapters?"Thay chỉ mục EPUB hiện tại":"Lập chỉ mục EPUB")+'</button></form></details>'+
     '<details><summary>Thêm thiết lập tác giả</summary><form class="stack" data-form="wb-add"><div class="field-row">'+
     field("Nhóm",select("kind",data.kinds,"character"))+field("Tên",'<input name="subject" required maxlength="180">')+'</div>'+
@@ -47,7 +78,7 @@ export function bibleView(data,chapter,term,kind) {
     '<input type="number" min="1" name="'+k+'" '+(i===2?'placeholder="Không hạn"':'value="'+chapter+'" required')+'>')).join("")+
     '</div><button class="button primary">Lưu và khóa</button></form></details>'+
     (d.forms?'<details><summary>Tạo hình · '+d.forms.length+' hình thái và '+d.changes.length+' mốc vật phẩm</summary>'+
-    d.forms.map(f=>'<article class="wb-row"><b>'+h(f.form)+' · '+name(f.confidence)+'</b><p>'+h(f.signature)+'</p><p>'+
+    d.forms.map(f=>'<article class="wb-row"><b>'+h(data.catalog?.[f.form]?.name||f.form)+' · '+h(f.form)+' · '+name(f.confidence)+'</b><p>'+h(f.signature)+'</p><p>'+
     h(f.accessory)+'</p><small>'+h(f.effects)+' · Tránh '+h(f.avoid)+'</small></article>').join("")+
     d.changes.map(c=>'<p><strong>'+h(c.scene)+' · '+h(c.item)+'</strong> · '+name(c.status)+' · '+h(c.owner)+'<br>'+h(c.evidence)+'</p>').join("")+'</details>':"")+
     (m.version?'<details><summary>Đối chiếu v7 · '+m.checked+' ảnh · '+m.changed.length+' khung được sửa</summary>'+

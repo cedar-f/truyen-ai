@@ -102,3 +102,30 @@ class MemoryTests(unittest.TestCase):
         design=dict(forms=[],changes=[item,dict(item,scene="s2",form="b"),dict(item,scene="s3",status="lost")])
         self.assertEqual(character_design.at(design,world,"s2",["a"])["changes"],[item])
         self.assertEqual(character_design.at(design,world,"s3",["a"])["changes"][0]["status"],"lost")
+
+    def test_isolated_art_lookup_only_accepts_cited_phrases_for_matching_person(self):
+        path=self.one.path/"art.epub"
+        with ZipFile(path,"w") as f:
+            f.writestr("META-INF/container.xml",'<container><rootfile full-path="book.opf"/></container>')
+            f.writestr("book.opf",'<package><manifest><item href="a.html" id="a"/></manifest>'
+                       '<spine><itemref idref="a"/></spine></package>')
+            f.writestr("a.html",'<h2>Chương 8</h2><p>Tiểu Vân khoác áo xanh, trở thành nữ vương.</p>')
+        world_source.index(self.one,path)
+        self.one.draft()
+        self.one.approve()
+        world=dict(forms=[dict(id=k,identity=n,period="nay") for k,n in (("a","Mây"),("b","An"))])
+        agent=Mock()
+        agent.request.return_value=dict(motifs=[dict(form=k,source=s,phrase=t) for k,s,t in
+            (("a","1.1","áo xanh"),("b","1.1","áo xanh"),("a","1.3","áo xanh"),("a","1.1","khăn đỏ"))])
+        def lookup():
+            return character_design.art_notes(self.one,agent,world,{"a":dict(name="Mây",aliases=["Tiểu Vân"])})
+        self.assertEqual(lookup(),[])
+        wb.configure(self.one,dict(mode="sequel",inheritance="high",policy="hybrid"))
+        notes=lookup()
+        self.assertEqual([m["phrase"] for m in notes],["áo xanh"])
+        self.assertEqual(lookup(),notes)
+        self.assertEqual(agent.request.call_count,1)
+        self.assertNotIn("nữ vương",str(notes))
+        self.assertNotIn("áo xanh",str(wb.context(self.two,"Tiểu Vân",current=True)))
+        wb.configure(self.one,dict(mode="sequel",inheritance="high",policy="incremental"))
+        self.assertFalse(lookup())

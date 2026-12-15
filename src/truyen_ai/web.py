@@ -316,8 +316,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         if route == "/api/world-bible":
             run = self._run(body)
             mode = body.get("action")
-            if mode in ("build","migrate"):
-                return studio.start_bible(run, migrate=mode=="migrate")
+            if mode in ("build","migrate","art"):
+                return studio.start_bible(run, migrate=mode=="migrate", art_only=mode=="art")
             with studio.jobs.while_idle(story,all_jobs=True):
                 if mode == "config":
                     return world_bible.configure(run, body.get("settings"))

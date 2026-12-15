@@ -138,7 +138,7 @@ def direct(run, agent, profiles):
     units = beats(run, scenes)
     world = world_plan(run, agent, scenes, profiles)
     if (world_bible.folder(run) / "memory.sqlite3").exists():
-        design = character_design.analyze(run, agent, world)
+        design = character_design.analyze(run, agent, world, profiles=profiles)
         for row in world["scenes"]:
             row["design"] = character_design.at(design, world, row["id"], row["residents"])
     scene_map = {s["scene_id"]: s for s in scenes}
