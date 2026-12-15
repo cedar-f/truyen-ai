@@ -44,6 +44,9 @@ class Evidence(unittest.TestCase):
         self.assertEqual(cues["b1"]["level"], 2)
         self.assertEqual(cues["b1"]["skills"][0]["owner"], "Mây")
         self.assertEqual(profiles["A"]["skills"][0]["status"], "script")
+        limited = program()
+        limited["profiles"][0]["ceiling"] = 1
+        self.assertEqual(self.resolve(limited,spectacle="extreme")[1]["b1"]["level"],1)
         for key in ("b2","unknown"):
             result=program()
             result["encounters"][0]["beats"].append(cue(key))
@@ -76,6 +79,21 @@ class Evidence(unittest.TestCase):
         self.assertEqual(self.resolve(result, records)[1]["b1"]["skills"][0]["status"],"author")
         with self.assertRaises(combat.PlanError):
             self.resolve(result,records,creativity="faithful")
+
+    def test_residue_never_appears_early_or_crosses_a_time_cut(self):
+        from truyen_ai import action_direction
+        first = dict(combat=cue(), continuous=True, environment={"area":"Sông"})
+        next_beat = dict(continuous=True, environment={"area":"Sông"}, intent="Lặng", direction="Cận",
+                         phase="pause", kind="thought", presentation="page")
+        rows = [first, dict(first), next_beat]
+        combat.carry_residue(rows)
+        self.assertNotIn("residue",rows[1])
+        self.assertIn("Đọng sương",action_direction.brief({"motion":action_direction.cue(next_beat)}))
+        for change in (dict(continuous=False),dict(environment_reset=True),dict(environment={"area":"Khu khác"})):
+            current=dict(continuous=True,environment={"area":"Sông"})
+            current.update(change)
+            combat.carry_residue([first,current])
+            self.assertNotIn("residue",current)
 
 
 class Options(unittest.TestCase):
@@ -200,4 +218,3 @@ class CombatFlow(unittest.TestCase):
                 self.assertTrue(all(p.is_file() for p in files))
             self.assertFalse(any(p.exists() for p in files))
             self.assertTrue(path.exists())
-

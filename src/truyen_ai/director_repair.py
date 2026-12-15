@@ -441,7 +441,7 @@ def insert_coverage(run, plan, tag, findings, reply):
     if any(j["id"] == key for j in plan["jobs"]):
         raise StoryError("Đã có khung bổ sung ở vị trí này.")
     extra = deepcopy(scene)
-    for field in ("motion", "environment", "performance", "continuous", "kind", "intent", "combat"):
+    for field in ("motion", "environment", "performance", "continuous", "kind", "intent", "combat", "residue"):
         extra.pop(field, None)
         extra["lines"][0].pop(field, None)
     for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues"):

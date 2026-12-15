@@ -81,13 +81,19 @@ def pace(units, density="normal"):
 
 
 def cue(unit):
-    return {k: unit[k] for k in ("kind", "phase", "intent", "direction", "presentation")}
+    motion = {k: unit[k] for k in ("kind", "phase", "intent", "direction", "presentation")}
+    if unit.get("residue"):
+        motion["residue"] = unit["residue"]
+    return motion
 
 
 def brief(scene):
     if not (motion := scene.get("motion")):
         return ""
     lines = [motion["intent"], motion["direction"]]
+    if motion.get("residue"):
+        lines.append("Giữ dấu tích của nhịp trước nếu lọt vào góc nhìn. Không lặp lại hiệu ứng tức thời. "
+                     + motion["residue"])
     if motion["kind"] in ACTIVE:
         lines += [f"{a['name']} · {role['movement']} {role['effects']} {role['limits']}"
                   for a in scene["cast"] if (role := scene.get("performance", {}).get(a.get("form")))]

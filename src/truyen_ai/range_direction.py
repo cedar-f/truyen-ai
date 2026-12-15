@@ -67,6 +67,7 @@ def plan_passage(run, plan, first, last, agent, density):
     units = [dict(s["lines"][0], beat=s["scene_id"]) for s in rows]
     for unit in units:
         unit.pop("combat", None)
+        unit.pop("residue", None)
     start = plan["scenes"].index(rows[0])
     if start:
         agent.instructions += "\nNgay trước đoạn này: " + plan["scenes"][start-1]["shot"][:600]

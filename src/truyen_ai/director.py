@@ -153,6 +153,7 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
             unit.update(kind=cue["kind"], intent=cue["turn"],
                         section="|".join((unit["section"], cue["encounter"], cue["kind"])))
     units = action_direction.pace(units, density)
+    combat.carry_residue(units)
     for unit in units:
         setting = next(s for s in world["scenes"] if s["id"] == unit["parent"])
         unit["performance"] = {form: styles[form] for form in setting["residents"] if form in styles}

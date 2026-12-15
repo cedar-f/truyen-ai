@@ -179,7 +179,8 @@ def resolve(result, units, world, sources, options):
                 if options["creativity"] == "faithful" and skill["source"] != tag:
                     raise PlanError("Chỉ dùng dẫn chứng trực tiếp của nhịp " + tag)
                 chosen.append(dict(form=owner, owner=roles[owner]["name"], **skill))
-            level = min(group["level"], 5 if options["scale"]=="auto" else int(options["scale"]))
+            ceiling = max((role["ceiling"] for role in roles.values()), default=5)
+            level = min(group["level"], ceiling, 5 if options["scale"]=="auto" else int(options["scale"]))
             cues[tag] = dict(beat, skills=chosen, roles=roles, encounter=first, level=level, title=group["title"],
                              goal=group["goal"], outcome=group["outcome"], spectacle=options["spectacle"],
                              creativity=options["creativity"], effects=options["effects"])
@@ -224,6 +225,19 @@ def performance(cue):
             for key, role in cue["roles"].items()}
 
 
+def carry_residue(units):
+    """Attach the prior beat's lasting traces only once its last drawing has passed."""
+    for prior, current in zip(units, units[1:]):
+        prev = prior.get("combat")
+        if not prev or not current.get("continuous") or current.get("environment_reset"):
+            continue
+        if current.get("combat", {}).get("beat") == prev["beat"]:
+            continue
+        text = prev["vfx"]["residue"].strip()
+        if text and prior["environment"]["area"] == current["environment"]["area"]:
+            current["residue"] = text
+
+
 def brief(scene):
     """Describe the current drawing only, without leaking the outcome or future skills."""
     cue = scene["combat"]
@@ -263,4 +277,3 @@ def frame_avoid(text, cue):
         r"(?:không|tránh|cấm)(?: được)?(?: vẽ| thêm| dùng| tạo| xuất hiện)?(?: các| mọi)? "
         r"(?:hiệu ứng(?: thần thông| phép thuật)?|thần thông|phép thuật|phép màu|năng lực siêu nhiên)[.!]?",
         part.strip(), flags=re.I))
-
