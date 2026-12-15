@@ -32,7 +32,7 @@ from .studio_script_quality import ScriptAuditor
 from .studio_state import ChapterState, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
-from . import director, sequence_review
+from . import director, director_repair, sequence_review
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -267,6 +267,8 @@ class Studio:
         guidance = {kind: next((node["prompt"] for node in rows if node["action"] == create), "")
                     for kind, create in IMAGE_CREATES.items()}
         for image in snapshot.images:
+            if history := image.get("directorHistory"):
+                image["directorHistory"] = [{**row, "image": media_url(row["file"])} for row in history]
             if instruction := guidance[image["kind"]]:
                 image["detailedPrompt"] += "\n\n" + instruction
             if quality := image_review.summary(run, snapshot.plan, image, target,
@@ -302,6 +304,7 @@ class Studio:
             "storyboard": storyboard,
             "sequenceReview": sequence_review.report(run, snapshot.plan),
             "directionChecks": (snapshot.plan or {}).get("direction", {}).get("checks", []),
+            "directorLimits": {"perImage": director_repair.MAX_CHANGES, "perRun": director_repair.MAX_PER_RUN},
             "backgrounds": backgrounds, "videoSize": target,
             "designProfiles": design_library.profiles(run),
             "designDrafts": design_library.source_drafts(run),
@@ -700,6 +703,8 @@ class Studio:
                 phase = "content" if content_only else config.get("phase", phase)
                 auto_repair, repair_mode = config.get("autoRepair", False), config.get("repairMode", "")
                 auto_all = config.get("autoAll", False)
+                if previous.get("previewOnly") and phase != "production":
+                    raise StoryError("Tiếp tục lượt dựng bản xem thử ở Flow 3.")
                 review_revision = config.get("reviewRevision", "")
                 saved_apply = previous.get("scriptRepairApplied", {})
                 if saved_apply and saved_apply["after"] == ChapterState(run).script_hash:
@@ -743,8 +748,19 @@ class Studio:
                 automation = {"timeoutMinutes": minutes, "impactLimit": limit}
                 if not resume_id and not cluster_job:
                     write_json(self.store.story_dir(story) / "studio" / "automation.json", automation)
+            preview_only = bool(auto_all and phase == "production")
+            if preview_only:
+                self._require_image_router()
+                snapshot = ChapterState(run)
+                if not snapshot.script_ok or body.get("scriptRevision", snapshot.script_hash) != snapshot.script_hash:
+                    raise StoryError("Kịch bản đã đổi hoặc chưa được duyệt. Nạp lại trước khi dựng hình.")
+                if resume_id and previous.get("scriptRevision") != snapshot.script_hash:
+                    raise StoryError("Kịch bản đã đổi. Bắt đầu lượt mới từ bản đã duyệt.")
+                if self.jobs.active_job(story, "voice"):
+                    raise StoryError("Đợi lượt giọng đọc hiện tại hoàn tất rồi tiếp tục.")
             return self.jobs.start(
                 story, run.number, "flow", perform, scope=scope, step=target,
+                metadata={"previewOnly": True, "scriptRevision": snapshot.script_hash} if preview_only else None,
                 summary=run.path / "studio" / "flow-status.json",
                 surface="chat" if from_chat else "", request_text=instruction if from_chat else "",
                 source_revision=source_revision, chat_id=chat_id,
@@ -788,9 +804,10 @@ class Studio:
                  auto_repair=False, repair_mode="", review_revision="", auto_all=False, phase="") -> bool:
         attempted = set()
         voice_job = ""
+        preview_only = auto_all and phase == "production"
         impact_limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT) if auto_all else None
         while True:
-            job.checkpoint()
+            job.checkpoint(between_sections=preview_only)
             with self.jobs.lock:
                 flows = self._flows(run.story_id)
                 defaults = self.get_defaults(run.story_id)
@@ -804,6 +821,14 @@ class Studio:
                         return False
                     selected = cluster_phase_nodes(flows[scope], phase)
                     rows = [row for row in rows if row["id"] in selected]
+                    if preview_only:
+                        if snapshot.script_hash != job.data["scriptRevision"]:
+                            raise StoryError("Kịch bản vừa đổi. Dừng lượt dựng bản xem thử.")
+                        render_step = next(row for row in rows if row["action"] == "render")
+                        if render_step["status"] == "done":
+                            job.update(message="Đã có bản xem thử. Chờ bạn xem và duyệt video.", stage="preview")
+                            return True
+                        rows = [row for row in rows if row["action"] != "approve-video"]
                 versions = {key: entry["version"] for key, entry in flows.items()}
                 job.update(flowVersions=versions)
             if target:
@@ -871,9 +896,20 @@ class Studio:
                     raise StoryError("Bước chưa có đầu ra hợp lệ sau khi chạy.")
                 attempted.add(attempt)
                 result, wait_message = None, ""
-                if action in IMAGE_KIND_BY_GATE and auto_all:
+                if preview_only and action in IMAGE_ACTIONS:
+                    wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
+                                                         requested, instruction)
+                elif preview_only and action == "render":
+                    # Also handle resumes where every still passed but the sequence failed.
+                    wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
+                                                         requested, instruction)
+                    if not wait_message:
+                        job.checkpoint(between_sections=True)
+                        job.update(stage="render", value=None)
+                        result = self._step(run, ChapterState(run), step, defaults, rows, job, instruction, requested)
+                elif action in IMAGE_KIND_BY_GATE and auto_all:
                     wait_message = self._auto_image_gate(run, snapshot, step, defaults, flows[scope], job, requested)
-                elif auto_all and action == "approve-video":
+                elif auto_all and not preview_only and action == "approve-video":
                     try:
                         self._approve_render(run, snapshot, snapshot.candidate_revision, job=job)
                     except VideoReviewError as exc:
@@ -890,6 +926,8 @@ class Studio:
                         return False
                     job.update(step=tag, scope=scope, model=None)
                 else:
+                    if preview_only:
+                        job.update(stage=action)
                     result = self._step(run, snapshot, step, defaults, rows, job, instruction, requested)
                 if wait_message:
                     job.log(wait_message)
@@ -1236,9 +1274,13 @@ class Studio:
             batch.complete()
         elif action == "voice":
             if conf.get("voiceMode") != "manual":
-                synthesize(run, log=job.log, cancel=job.cancel, progress=job.progress)
+                def progress(*args, **kwargs):
+                    job.progress(*args, **kwargs)
+                    if job.data.get("previewOnly"):
+                        job.checkpoint(between_sections=True)
+                synthesize(run, log=job.log, cancel=job.cancel, progress=progress)
         elif action == "render":
-            if state.plan and state.plan.get("direction"):
+            if state.plan and state.plan.get("direction") and not job.data.get("previewOnly"):
                 if hold := self._sequence_check(run, job):
                     raise StoryError(hold)
             check = video_review_result(run, state.draft) if state.draft_ok else {}
@@ -1652,7 +1694,8 @@ class Studio:
 
             return self._image_job(run, flow, node, perform, batch="all")
 
-    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, chapter=False, edits=None):
+    def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, chapter=False, edits=None,
+                         blocked=None):
         plan = self._require_image_plan(state)
         pending = set(run.pending_images(plan))
         if plan.get("direction") and job.data.get("autoAll"):
@@ -1685,7 +1728,11 @@ class Studio:
             kind = by_tag[tag]
             if plan.get("direction") and kind == "shot":
                 run.recheck_neighbor(plan, tag)
-            return self._auto_image(run, job, tag, choices[kind], target, guidance[kind], (edits or {}).get(tag, ""))
+            hold = self._auto_image(run, job, tag, choices[kind], target, guidance[kind], (edits or {}).get(tag, ""))
+            if hold and blocked is not None:
+                with job.lock:
+                    blocked[tag] = hold
+            return hold
 
         def changed(tag):
             current = run.plan()
@@ -1698,13 +1745,91 @@ class Studio:
         if holds:
             remaining = job.data["value"]["total"] - job.data["value"]["completed"]
             return f"Còn {remaining} ảnh chưa duyệt. " + " ".join(holds)
-        if plan.get("direction") and "shot" in kinds and not run.pending_images(run.plan()):
+        if blocked is None and plan.get("direction") and "shot" in kinds and not run.pending_images(run.plan()):
             return self._sequence_check(run, job)
         return ""
 
     def _sequence_check(self, run, job):
         return sequence_review.inspect(run, self.provider, self.provider.options(QA_MODEL, QA_EFFORT),
                                        job, self.image_batches, self._ai_timeout(run, job))
+
+    def _directed_images(self, run, state, step, defaults, flow, job, requested, instruction):
+        """Drain independent work before changing the plan. Never retry a transport error here."""
+        plan = self._require_image_plan(state)
+        if not plan.get("direction"):
+            return "Cần storyboard v6. Mở Chuẩn bị tạo hình và chọn Director trước khi chạy tự động."
+        holds = {}
+        while True:
+            job.checkpoint(between_sections=True)
+            blocked, findings = {}, {}
+            if run.pending_images(plan):
+                job.update(stage="images", directorCurrent="")
+                message = self._auto_image_gate(run, state, step, defaults, flow, job, requested,
+                                                chapter=True, blocked=blocked)
+                plan = run.plan()
+                for tag, reason in blocked.items():
+                    if tag in holds:
+                        continue
+                    item = run.job(plan, tag)
+                    quality = image_review.summary(run, plan, item, self._video_size(flow),
+                                                   impact_limit=job.data["automation"]["impactLimit"]) or {}
+                    if not (quality.get("checked") and quality["scored"] and quality["issues"]):
+                        holds[tag] = reason
+                        continue
+                    findings[tag] = [dict(cause=i["code"], evidence=i["message"], fix=quality["prompt"],
+                                          scope=quality["repairScope"], suspect=quality["suspectAsset"])
+                                     for i in quality["issues"]]
+                if message and not blocked:
+                    return message
+            if not run.pending_images(plan):
+                job.checkpoint(between_sections=True)
+                report = sequence_review.report(run, plan)
+                if not report:
+                    job.update(stage="sequence", value=None, directorCurrent="")
+                    self._sequence_check(run, job)
+                    report = sequence_review.report(run, plan)
+                if not report:
+                    raise StoryError("Chưa có kiểm định chuỗi khớp với storyboard hiện tại.")
+                if not report["issues"]:
+                    job.update(directorHolds={}, directorCurrent="")
+                    return ""
+                for issue in report["issues"]:
+                    findings.setdefault(issue["frame"], []).append(issue)
+            changed = False
+            for tag, rows in findings.items():
+                job.checkpoint(between_sections=True)
+                if job.data.get("directorCalls", 0) >= director_repair.MAX_PER_RUN:
+                    holds[tag] = "Đã hết lượt Director cho lần chạy này. Xem lại trước khi tiếp tục."
+                    continue
+                if reason := director_repair.locked_reason(run, plan, run.job(plan, tag)):
+                    holds[tag] = reason
+                    continue
+                job.update(stage="director", directorCurrent=tag, directorCalls=job.data.get("directorCalls", 0)+1)
+                job.log(f"Director · Đổi phương án cho {tag}")
+                expected = run.image_plan_hash(plan)
+                with self.image_batches.stage(job, tag, "reviewing"):
+                    reply = director_repair.propose(run, plan, tag, rows, job, self.provider,
+                                                    self.provider.options(QA_MODEL, QA_EFFORT),
+                                                    self._ai_timeout(run, job), instruction)
+                if reply["mode"] == "hold":
+                    holds[tag] = reply["reason"] + " " + reply["decision"]
+                    continue
+                job.checkpoint()
+                try:
+                    added = director_repair.apply(run, expected, tag, rows, reply)
+                except StoryError as exc:
+                    holds[tag] = str(exc)
+                    continue
+                job.log(f"Director · {tag} · " + reply["decision"] + (f" · Thêm {added}" if added else ""))
+                job.result_saved()
+                changed = True
+                plan = run.plan()
+            job.update(directorCurrent="", directorHolds=holds.copy())
+            if not changed:
+                return "Cần bạn xử lý. " + (" ".join(f"{k} · {v}" for k, v in list(holds.items())[:3])
+                                             or "Kiểm tra các ảnh còn thiếu và tham chiếu phụ thuộc.")
+            state = ChapterState(run)
+            plan = self._require_image_plan(state)
 
     def _auto_image(self, run, job, tag, options, target, guidance, edit):
         plan = run.plan()
@@ -1750,6 +1875,11 @@ class Studio:
                 return f"Tham chiếu của {tag} vừa đổi. Kiểm định lại trước khi duyệt."
             _, hold = image_review.finish_repair(run, item, quality, job)
             if hold:
+                if job.data.get("previewOnly") and item.get("image_repair", {}).get("guard"):
+                    restored = run.plan()
+                    prior = image_review.summary(run, restored, run.job(restored, tag), target, impact_limit=limit)
+                    if prior and not prior["checked"]:
+                        continue
                 if not (plan.get("direction") and item["kind"] == "shot" and
                         item.get("image_repair", {}).get("auto_attempts", 0) < image_review.MAX_REPAIRS):
                     return hold

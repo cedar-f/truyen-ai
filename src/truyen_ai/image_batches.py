@@ -66,6 +66,8 @@ class ImageBatches:
                     raise _BatchStopped
         try:
             job.checkpoint()
+            if job.data.get("previewOnly"):
+                job.checkpoint(between_sections=True)
             with job.lock:
                 progress = job.data.get("value")
                 if isinstance(progress, dict) and stage in progress:
@@ -130,6 +132,8 @@ class ImageBatches:
                     ready = deque(sorted(ready, key=lambda tag: priority.get(tag, float("inf"))))
                 while ready and len(pending) < workers and not failed and not progress.get("failed"):
                     job.checkpoint()
+                    if job.data.get("previewOnly"):
+                        job.checkpoint(between_sections=True)
                     tag = ready.popleft()
                     if tag in extra:
                         if not changed(tag):
