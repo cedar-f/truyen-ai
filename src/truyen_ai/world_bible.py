@@ -11,7 +11,7 @@ import unicodedata
 from .contracts import TEXT, array, obj
 from .store import StoryError, digest, json_text, read_json, write_json
 
-KINDS = ("character", "relationship", "event", "location", "rule", "secret", "state", "item", "design")
+KINDS = ("character", "relationship", "event", "location", "rule", "secret", "state", "item", "design", "ability")
 MODES = ("original", "adaptation", "retelling", "prequel", "sequel", "parallel", "source")
 DEFAULT = dict(mode="original", base="", notes="", inheritance="medium", policy="hybrid")
 SCHEMA = obj(facts=array(obj(kind={"type": "string", "enum": list(KINDS)}, subject=TEXT,
@@ -23,7 +23,8 @@ subject = tên chính của người/vật/địa danh hoặc cặp quan hệ, d
 thời gian trong truyện hoặc dòng hồi ức, known_by chỉ liệt kê người có bằng chứng đã biết, [] nếu chưa rõ.
 source bắt buộc là một mã có thật trong rows (chọn mốc đầu tiên khán giả biết từng ý).
 Tách event, relationship, location, rule, secret, state (thân phận, biến đổi), item (chủ và trạng thái vật),
-character (gồm cả bí danh), design (chi tiết nhận diện, phong thái, trang phục, phụ kiện theo thời kỳ).
+character (gồm cả bí danh), design (chi tiết nhận diện, phong thái, trang phục, phụ kiện theo thời kỳ),
+ability (subject là tên riêng của vai, detail ghi năng lực đã thể hiện, trạng thái và giới hạn tại mốc).
 Phân biệt lời kể thiếu tin cậy/giả thuyết (reported) với diễn biến xác định (explicit). Chỉ mô tả tình tiết
 đã thể hiện, không lấy tương lai của nguyên tác gán cho bản chuyển thể. Kịch bản duyệt quyết định tạo hình.
 Đề xuất tạo hình khi thiếu chỉ dùng kind design và status suggestion, không biến thành cốt truyện. Tôn trọng
@@ -312,10 +313,11 @@ def remember_art(run, plan):
                 states[(a["character_id"],s["timeline"])] = dict(
                     name=a["name"], period=s["timeline"], place=s["location"], form=a.get("form"),
                     props=a["props"], outfit=a["outfit"], source=s["scene_id"])
-    from . import environment
+    from . import combat, environment
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),
                     style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values()),
+                    combat_styles=combat.snapshot(plan, approved),
                     **environment.snapshot(plan, approved)))
     from . import character_design
     character_design.supplement(run,plan)
@@ -414,7 +416,7 @@ def dashboard(run, q="", kind="", page=0):
         from . import environment
         visuals = environment.snapshot(plan, {j["id"] for j in plan["jobs"] if j.get("approved")})
     return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
-                visuals=visuals,
+                visuals=visuals, abilities=plan["direction"].get("abilities", {}) if world else {},
                 count=count, facts=rows, page=page, migration=migration, design=design, catalog=catalog,
                 kinds=KINDS, modes=MODES)
 
