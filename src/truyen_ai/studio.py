@@ -1729,7 +1729,18 @@ class Studio:
                 return f"Tham chiếu của {tag} vừa đổi. Kiểm định lại trước khi duyệt."
             _, hold = image_review.finish_repair(run, item, quality, job)
             if hold:
-                return hold
+                if not (plan.get("direction") and item["kind"] == "shot" and
+                        item.get("image_repair", {}).get("auto_attempts", 0) < image_review.MAX_REPAIRS):
+                    return hold
+                # A failed region edit restores the previous image. Re-evaluate that image, not the failed one.
+                plan = run.plan()
+                item = run.job(plan, tag)
+                if item.get("image_repair", {}).get("guard"):
+                    return hold
+                quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
+                if not quality.get("checked"):
+                    continue
+                quality = dict(quality, repairScope="FULL_REGEN")
             plan = run.plan()
             item = run.job(plan, tag)
             revision = run.image_request(plan, item)["revision"]
@@ -1757,13 +1768,20 @@ class Studio:
         if guidance:
             request["prompt"] += "\n\n" + guidance
         source = run.store.asset(item["file"])
+        if (plan.get("direction") and item["kind"] == "shot" and not edit
+                and item.get("image_repair", {}).get("auto_attempts", 0) >= 1):
+            quality = dict(quality, repairScope="FULL_REGEN")
         box = None if edit else image_review.repair_region(quality)
         request["imageRepair"] = image_review.guarded_repair(run, item, quality, box=box)
         if plan.get("direction") and quality.get("repairScope") == "FULL_REGEN" and not edit:
             # Feeding the faulty composition back as image 1 makes the model copy it even on a full redraw.
             request["prompt"] += ("\n\nVẽ lại bố cục từ đầu theo các mẫu đã duyệt. "
                                   "Giữ đúng dữ kiện của khung hiện tại. Bắt buộc xử lý các lỗi sau.\n"
-                                  + quality["prompt"])
+                                  + quality["prompt"] +
+                                  "\nNếu góc cũ không khả thi về giải phẫu, di chuyển máy hoặc dùng góc ba phần tư "
+                                  "để thấy rõ các điểm tì và khớp. Duy trì trục, hành động, chiều chuyển động, "
+                                  "mốc không gian và quan hệ kích thước. Góc máy có thể che chi tiết ngoài trọng tâm. "
+                                  "Không thay hành động hoặc thêm người, chữ, đạo cụ.")
             self._generate_image(run, job, tag, request, references, options, target, audit=False)
             return
         request["prompt"] += f"\n\nẢnh cần chỉnh sửa: {source.name}. Giữ các phần đã khớp."
