@@ -1,6 +1,8 @@
 """Chapter-local ability evidence and encounter plans. Never rewrite approved speech."""
 from __future__ import annotations
 
+import re
+
 from . import world_bible, world_source
 from .contracts import TEXT, array, obj
 from .store import StoryError, character_key, json_text, read_json, write_json
@@ -139,6 +141,8 @@ def resolve(result, units, world, sources, options):
                 raise PlanError("Trùng hoặc thiếu mã năng lực " + code)
             source = sources.get(src)
             if src in ranks:
+                if key not in residents[units[ranks[src]]["parent"]]:
+                    raise PlanError("Vai không thuộc cảnh dẫn chứng " + key + " · " + src)
                 source = dict(text=units[ranks[src]]["text"], layer="script")
             if src == "suggestion":
                 source = dict(text="", layer="suggestion")
@@ -195,8 +199,11 @@ def plan(run, agent, scenes, world, units, options):
             prior.setdefault((style["name"],style["timeline"]),style)
         if len(prior) >= 40:
             break
-    args = dict(options=options, guidance=agent.instructions, genre=run.story["style"], evidence=sources,
+    scope = {u["parent"] for u in units}
+    args = dict(options=dict(options, focus=[k for k in options["focus"] if k in scope]),
+                guidance=agent.instructions, genre=run.story["style"], evidence=sources,
                 forms=world["forms"], previous_styles=list(prior.values())[:40],
+                context=[{k:s[k] for k in ("scene_id","location","timeline","shot")} for s in scenes],
                 scenes=[dict(id=s["id"], residents=s["residents"], state=s["state"]) for s in world["scenes"]],
                 beats=[{k:u[k] for k in ("beat","parent","text","seconds")} for u in units])
     prompt = GUIDE + json_text(args)
@@ -209,4 +216,51 @@ def plan(run, agent, scenes, world, units, options):
                                "Đối chiếu mốc năng lực", check=check)
     profiles, cues = check(result)
     return profiles, [dict(u, combat=cues[u["beat"]]) if u["beat"] in cues else u for u in units]
+
+
+def performance(cue):
+    return {key:dict(form=key, movement=role["style"], effects=role["palette"]+" · "+role["signature"],
+                     limits=role["state"]+" · "+role["limits"]+" · Trần cấp "+str(role["ceiling"]))
+            for key, role in cue["roles"].items()}
+
+
+def brief(scene):
+    """Describe the current drawing only, without leaking the outcome or future skills."""
+    cue = scene["combat"]
+    phase = scene["motion"]["phase"]
+    level = cue["level"]
+    visible = {a["form"] for a in scene["cast"]}
+    scale = {"auto":"Cỡ cảnh theo diễn biến", "subtle":"Tiết chế, ưu tiên biểu cảm",
+             "epic":"Tạo chiều sâu lớp gần, trung, xa. Ở đỉnh cho thấy tỷ lệ nhân vật với toàn cảnh",
+             "extreme":"Ở đỉnh, dùng phối cảnh cực rộng và tương phản mạnh nhất mà câu chuyện cho phép"}
+    intensity = {"auto":"Tương phản theo nhịp", "subtle":"Nét mực nhẹ, ít hạt, ánh sáng tiết chế",
+                 "high":"Nhấn rõ hiệu ứng bằng tương phản mực, ánh phản trên chất liệu và không khí có chiều sâu"}
+    lines = [f"Cấp {level}/5 · {LEVELS[level-1]}. "+scale[cue["spectacle"]]+". "+intensity[cue["effects"]]+".",
+             "Diễn biến của nhịp · "+cue["turn"], "Tương quan · "+cue["advantage"],
+             "Chỉ minh họa một thời điểm đúng lời và góc máy. Không vẽ tên chiêu hay chữ."]
+    if phase in ("echo","pause"):
+        lines.append("Thể hiện dư âm và dấu tích đúng thời điểm, không lặp lại lúc thi triển.")
+        layers = ("body","surroundings","residue")
+    else:
+        lines += ["Năng lực đã đối chiếu · "+s["owner"]+" · "+s["name"]+" · "+s["effect"]
+                  for s in cue["skills"] if s["form"] in visible]
+        layers = ("body","energy","motion") if phase in ("build","rush") else tuple(LAYERS)[:-1]
+        if phase in ("build","rush"):
+            lines.append("Chỉ gợi đà và dấu hiệu khởi phát. Không lộ trước kết quả.")
+        elif phase == "peak":
+            lines.append("Khung tràn trang, cho thấy quy mô qua phản ứng nhiều lớp của không gian.")
+    lines += [LAYERS[k]+" · "+cue["vfx"][k] for k in layers if cue["vfx"][k].strip()]
+    lines.append("Không lẫn hiệu ứng giữa các vai. Giữ gương mặt, hình thể và giới hạn thời kỳ. Không thêm phép hay biến cố.")
+    return "\n".join(lines)
+
+
+def frame_avoid(text, cue):
+    """Remove only standalone blanket bans from machine-generated frame guidance."""
+    if not cue or not cue["skills"]:
+        return text
+    clauses = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
+    return " ".join(part for part in clauses if not re.fullmatch(
+        r"(?:không|tránh|cấm)(?: được)?(?: vẽ| thêm| dùng| tạo| xuất hiện)?(?: các| mọi)? "
+        r"(?:hiệu ứng(?: thần thông| phép thuật)?|thần thông|phép thuật|phép màu|năng lực siêu nhiên)[.!]?",
+        part.strip(), flags=re.I))
 

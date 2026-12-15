@@ -205,6 +205,10 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
         if scene.get("motion"):
             brief.update(environment=scene["environment"], motion=scene["motion"], performance=scene["performance"])
+        if scene.get("combat"):
+            brief["combat"] = scene["combat"]
+            brief["combat_policy"] = ("Giữ đúng chủ thể, nguồn, giới hạn và diễn biến của kỹ năng. "
+                                      "Không cấm hiệu ứng đã duyệt hoặc thêm kỹ năng. Sửa đúng nhịp bị lỗi.")
         brief["world_bible"] = world_bible.for_scenes(run, run.scenes(run.approved()),
                                                     [scene["source_scene_id"]], director.compact(source))
         brief["design"] = character_design.at(character_design.saved(run,plan), plan["direction"]["world"],
@@ -437,7 +441,7 @@ def insert_coverage(run, plan, tag, findings, reply):
     if any(j["id"] == key for j in plan["jobs"]):
         raise StoryError("Đã có khung bổ sung ở vị trí này.")
     extra = deepcopy(scene)
-    for field in ("motion", "environment", "performance", "continuous", "kind", "intent"):
+    for field in ("motion", "environment", "performance", "continuous", "kind", "intent", "combat"):
         extra.pop(field, None)
         extra["lines"][0].pop(field, None)
     for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues"):

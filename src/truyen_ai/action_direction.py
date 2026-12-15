@@ -93,11 +93,14 @@ def brief(scene):
                   for a in scene["cast"] if (role := scene.get("performance", {}).get(a.get("form")))]
         lines.append("Chỉ vẽ thời điểm đang mô tả. Vệt chuyển động, phản lực, vật liệu, không khí phải "
                      "ăn theo trọng tâm ảnh. Không sao chép dáng và góc máy từ ảnh trước.")
-        if motion["phase"] == "peak":
+        if not scene.get("combat") and motion["phase"] == "peak":
             lines.append("Khung cao trào tràn trang. Hiệu ứng mực phải đọc được ở cỡ thumbnail. Tại tâm chuyển động "
                          "cho nét sáng vỡ hình răng cưa tương phản đen trắng, vệt tốc độ vuốt nhọn và ánh phản "
                          "trên vật liệu. Với cảnh kỳ ảo có va chạm, tạo sóng áp lực mạnh uốn cong lớp không khí, "
                          "hất bụi và mảnh vụn tỏa thành cung lớn có hướng, rõ hơn cả ánh nền. Tất cả là thủ pháp "
                          "đồ họa, không thêm năng lực. Để nét mặt, tư thế và tâm điểm rõ ràng.")
+    if scene.get("combat"):
+        from . import combat
+        lines.append(combat.brief(scene))
     return "\n".join(lines)
 

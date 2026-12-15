@@ -65,6 +65,8 @@ def plan_passage(run, plan, first, last, agent, density):
     world["forms"] = [f for f in world["forms"] if f["id"] in roles]
     world.pop("baseline_forms", None)
     units = [dict(s["lines"][0], beat=s["scene_id"]) for s in rows]
+    for unit in units:
+        unit.pop("combat", None)
     start = plan["scenes"].index(rows[0])
     if start:
         agent.instructions += "\nNgay trước đoạn này: " + plan["scenes"][start-1]["shot"][:600]
@@ -73,7 +75,7 @@ def plan_passage(run, plan, first, last, agent, density):
 
 def replace(run, before, first, last, direction):
     """Build a candidate in memory. Validate text coverage and external references before writing."""
-    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") != "7.1":
+    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2"):
         raise StoryError("Bản phân cảnh không khớp kịch bản hoặc phiên bản.")
     plan = deepcopy(before)
     revision = run.image_plan_hash(before)
@@ -129,7 +131,10 @@ def replace(run, before, first, last, direction):
     plan["passage"] = dict(revision=revision, first=first, last=last, old_count=len(rows),
                            density=direction["density"], edition=direction["edition"])
     plan["direction"]["checks"].extend(direction["checks"])
-    plan["direction"]["edition"] = "7.1"
+    plan["direction"]["edition"] = direction["edition"]
+    if "abilities" in direction:
+        plan["direction"].setdefault("abilities", {}).update(direction["abilities"])
+        plan["passage"]["combat_options"] = direction["combat_options"]
     sequence_review.verify_coverage(run, plan)
     return plan
 
@@ -211,7 +216,7 @@ def commit(run, before, candidate):
         revision = run.image_plan_hash(before)
         if run.image_plan_hash(run.plan()) != revision or candidate["passage"]["revision"] != revision:
             raise StoryError("Các ảnh đã đổi trong lúc lập kế hoạch. Vui lòng tải lại.")
-        backup = run.path / "versions" / ("pre-7.1-" + revision[:16])
+        backup = run.path / "versions" / ("pre-" + candidate["passage"]["edition"] + "-" + revision[:16])
         write_json(backup / "image-jobs.json", before)
         write_json(run.path / "image-jobs.json", candidate)
 

@@ -1,9 +1,9 @@
 """Offline checks for ability evidence, isolation and choreography."""
-from copy import deepcopy
+import json
 import unittest
 from unittest.mock import Mock
 
-from truyen_ai import combat, world_bible
+from truyen_ai import combat, director, environment, image_review, sequence_review, world_bible
 from truyen_ai.contracts import validate
 from truyen_ai.store import StoryError
 import test_director_preview as draft
@@ -118,4 +118,49 @@ class Options(unittest.TestCase):
         with self.assertRaisesRegex(StoryError,"network"):
             combat.plan(self.run,agent,[],Evidence.world,units,combat.DEFAULT)
         self.assertEqual(agent.request.call_count,3)
+
+
+class CombatProvider(draft.Provider):
+    def turn(self, prompt, options, *, schema=None, emit, **kwargs):
+        if schema == combat.SCHEMA:
+            result = program("s001-b01")
+            result["profiles"][0]["skills"][0]["quote"] = "ngồi bên bờ"
+            return {"text":json.dumps(result)}
+        if schema == environment.SCRIPT:
+            self.env_prompt = prompt
+        if schema == director.BOARD:
+            self.board_prompt = prompt
+        if schema == image_review.SCORED_REVIEW_SCHEMA:
+            self.last_qa = prompt
+        if schema == sequence_review.ACTION_REVIEW:
+            return {"text":json.dumps(dict(issues=[], scores=dict.fromkeys(sequence_review.WEIGHTS, 8),
+                                           weakest="", evidence="", fix=""))}
+        return super().turn(prompt,options,schema=schema,emit=emit,**kwargs)
+
+
+class CombatFlow(unittest.TestCase):
+    def test_plan_to_visual_prompt_and_approval(self):
+        fx=draft.DirectorPreviewTests()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        provider=fx.studio.provider=fx.provider=CombatProvider()
+        combat.configure(fx.run,fx.original["script_hash"],dict(spectacle="epic",effects="high",focus=["s001"]))
+        fx.wait()
+        view=fx.assert_preview()
+        plan=fx.run.plan()
+        self.assertEqual(plan["direction"]["edition"],"7.2")
+        self.assertEqual(plan["direction"]["abilities"]["A"]["name"],"Mây")
+        self.assertEqual(plan["scenes"][0]["motion"]["kind"],"power")
+        self.assertIn("Vệt nước",provider.env_prompt)
+        self.assertIn("Vệt nước",provider.board_prompt)
+        self.assertIn("Sương bạc",provider.draws[-1])
+        self.assertIn("Mặt nước lõm",provider.draws[-1])
+        self.assertIn("Mây đổi hướng",provider.draws[-1])
+        self.assertIn("Sương",provider.last_qa)
+        self.assertEqual(len(combat.snapshot(plan,{"s001-b01"})),1)
+        self.assertFalse(combat.snapshot(plan,set()))
+        self.assertEqual(combat.frame_avoid("Không dùng thần thông. Không chữ.",cue()),"Không chữ.")
+        self.assertEqual(combat.frame_avoid("Không dùng thần thông.",None),"Không dùng thần thông.")
+        self.assertEqual(world_bible.dashboard(fx.run)["abilities"]["A"]["skills"][0]["status"],"script")
+        self.assertEqual(view["sequenceReview"]["frames"],1)
 

@@ -866,6 +866,8 @@ class ChapterRun:
             earlier = environment.predecessor(group, job["id"])
             if scene.get("environment"):
                 inputs.extend([scene["environment"], scene.get("motion"), scene.get("performance")])
+            if scene.get("combat"):
+                inputs.append(scene["combat"])
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         if scene.get("world_cues"):
             inputs.append(scene["world_cues"])

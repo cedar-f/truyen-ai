@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import action_direction, world_bible, character_design, environment
+from . import action_direction, combat, world_bible, character_design, environment
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -145,11 +145,19 @@ def direct(run, agent, profiles, *, density="normal"):
 
 
 def stage(run, agent, approved, scenes, world, units, density="normal"):
+    options = combat.settings(run, approved["script_hash"])
+    profiles, units = combat.plan(run, agent, scenes, world, units, options)
     units, styles = environment.plan(run, agent, scenes, world, units)
+    for unit in units:
+        if cue := unit.get("combat"):
+            unit.update(kind=cue["kind"], intent=cue["turn"],
+                        section="|".join((unit["section"], cue["encounter"], cue["kind"])))
     units = action_direction.pace(units, density)
     for unit in units:
         setting = next(s for s in world["scenes"] if s["id"] == unit["parent"])
         unit["performance"] = {form: styles[form] for form in setting["residents"] if form in styles}
+        if unit.get("combat"):
+            unit["performance"].update(combat.performance(unit["combat"]))
     scene_map = {s["scene_id"]: s for s in scenes}
     by_scene = {s["id"]: s for s in world["scenes"]}
     forms = {f["id"]: f for f in world["forms"]}
@@ -169,7 +177,7 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
         context = [{"direction": by_scene[k], "script": scene_map[k]} for k in ids]
         start = units.index(rows[0])
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
-        prompt = action_direction.GUIDE + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
+        prompt = action_direction.GUIDE + combat.CHECK + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
 ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
@@ -194,7 +202,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
         previous = proposals[index-1][-2:] if index else []
         following = proposals[index+1][:2] if index+1 < len(batches) else []
         frames = proposals[index]
-        prompt = action_direction.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
+        prompt = action_direction.CHECK + combat.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
 trục nhìn và tỷ lệ nhân vật, tuổi/hình thể/quân phục đúng thời điểm, đạo cụ đúng chủ, tư thế tự nhiên.
 Kiểm tra avoid không loại bỏ trọng tâm lời kể, không gán tay trống do thiếu thông tin. Đối chiếu World Bible.
 Mỗi beat phải có một frame cùng id. Mọi residents của cảnh phải có đúng một trạng thái visible (form)
@@ -229,8 +237,8 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     if len(checked) > 1:
         frames, bridges = reconcile(agent, checked, units, world, scene_map)
         checks.extend(bridges)
-    return dict(version=7, edition="7.1", density=density, script_hash=approved["script_hash"], world=world, units=units, frames=frames,
-                checks=checks)
+    return dict(version=7, edition="7.2", density=density, script_hash=approved["script_hash"], world=world,
+                units=units, frames=frames, checks=checks, abilities=profiles, combat_options=options)
 
 
 def reconcile(agent, checked, units, world, scene_map):
@@ -247,7 +255,7 @@ def reconcile(agent, checked, units, world, scene_map):
                     scenes=[{k: scene_map[s][k] for k in ("scene_id", "shot", "location", "timeline")} for s in parents],
                     states=[s for s in world["scenes"] if s["id"] in parents],
                     beats=[units[i] for i in involved], frames=[frames[i] for i in involved])
-        prompt = action_direction.CHECK + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
+        prompt = action_direction.CHECK + combat.CHECK + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
 kịch bản gốc, vị trí, tư thế đứng/ngồi/quỳ, người ngoài khung, vật cầm, góc và ánh sáng. Nếu hai phía tự
 đổi tư thế trái nhau, giữ tư thế đã xác lập. Không tự dựng thêm chuyển động để giải thích chỉ dẫn
 tự sinh. Khi chuyển thời gian, tôn trọng thời kỳ mới. Chỉ sửa mâu thuẫn thật ở ID trong cuts, xuất
@@ -278,7 +286,7 @@ def expand(scenes, direction):
     for unit, frame in zip(direction["units"], direction["frames"]):
         source = by_scene[unit["parent"]]
         setting = sets[unit["parent"]]
-        cast, avoid = [], [frame["avoid"]]
+        cast, avoid = [], [combat.frame_avoid(frame["avoid"], unit.get("combat"))]
         for actor in frame["visible"]:
             form = forms[actor["form"]]
             cast.append(dict(name=form["identity"], outfit=form["wardrobe"], props=actor["props"] or "Không",
@@ -304,6 +312,8 @@ def expand(scenes, direction):
             result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
             result[-1]["motion"] = action_direction.cue(unit)
             result[-1]["environment_reset"] = unit.get("environment_reset", False)
+        if unit.get("combat"):
+            result[-1]["combat"] = unit["combat"]
         if setting.get("design"):
             visible = {a["form"] for a in cast}
             result[-1]["world_cues"] = [forms[d["form"]]["identity"] + " · " + d["signature"]
@@ -332,6 +342,8 @@ def variants(run, plan, direction, previous):
     plan["direction"] = {field: direction[field] for field in ("version", "world", "checks")}
     if direction.get("edition"):
         plan["direction"].update(edition=direction["edition"], density=direction["density"])
+    if "abilities" in direction:
+        plan["direction"].update(abilities=direction["abilities"], combat_options=direction["combat_options"])
     plan["prompt_source"] = "director"
     refs = plan["references"]
     jobs = {j["id"]: j for j in plan["jobs"]}
