@@ -88,6 +88,8 @@ def alignments(run, plan):
         return {}
     report = read_json(path)
     fresh = report.get("revision") == run.image_plan_hash(plan)
+    if not fresh and plan.get("sequence_policy") == "world_bible":
+        return {}
     jobs = {j["id"]:j for j in plan["jobs"] if j["kind"]=="shot"}
     queued = set()
     for key, j in jobs.items():

@@ -45,6 +45,28 @@ class Migration(unittest.TestCase):
         self.assertIn("Áo xanh",self.run.plan()["scenes"][0]["world_cues"][0])
         self.assertTrue(list((world_bible.folder(self.run)/"art").glob("*.json")))
 
+    def test_world_focused_preview_rechecks_chain_without_redrawing(self):
+        from truyen_ai import sequence_review, image_review
+        from truyen_ai.store import write_json
+        self.fixture.wait()
+        p=self.run.plan()
+        target=self.run.job(p,p["scenes"][0]["scene_id"])
+        standard=image_review.review_input(self.run,p,target)[-1]
+        before=list(self.fixture.provider.draws)
+        p["sequence_policy"]="world_bible"
+        write_json(self.run.path/"image-jobs.json",p)
+        self.assertNotEqual(standard,image_review.review_input(self.run,p,target)[-1])
+        world_bible.author_fact(self.run,dict(subject="Mây",kind="design",detail="Đeo hoa tai bạc.",
+                                               start=1,reveal=1,known_by=[]))
+        with patch.object(self.fixture.provider,"turn",wraps=self.fixture.provider.turn) as calls:
+            self.fixture.wait()
+        reviews=[x.args[0] for x in calls.call_args_list if x.kwargs.get("schema")==sequence_review.REVIEW]
+        self.assertEqual(len(reviews),1)
+        self.assertIn("Đeo hoa tai bạc",reviews[0])
+        self.assertIn(sequence_review.FOCUS,reviews[0])
+        self.assertEqual(self.fixture.provider.draws,before)
+        self.fixture.assert_preview()
+
     def test_inherited_defect_edit_is_bounded_and_never_edits_a_sheet(self):
         from truyen_ai.image_review import derivative_region
         item=dict(kind="shot",directorHistory=[dict(mode="restage")])

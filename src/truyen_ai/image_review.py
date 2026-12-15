@@ -149,6 +149,9 @@ def review_input(run, plan, item):
               render_prompt(f"image-audit-{item['kind']}"), REVIEW_CODES]
     if plan.get("direction"):
         inputs.append(PERIOD_CHECKS)
+        if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
+            from .sequence_review import FOCUS
+            inputs.append(FOCUS)
         repair = item.get("image_repair", {})
         if item["kind"] == "shot" and (repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
                                        or (item.get("directorHistory") and item.get("image_repair"))):
@@ -262,6 +265,9 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     if priorities := narrative_checks(run, plan, item):
         prompt += "\n\n" + priorities
+    if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
+        from .sequence_review import FOCUS
+        prompt += "\n\n" + FOCUS + " Ghi sai khác nhỏ vào notes."
     guard = item.get("image_repair", {}).get("guard")
     if guard:
         baseline = run.store.asset(guard["item"]["file"])
