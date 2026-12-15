@@ -12,6 +12,7 @@ from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_batches import ImageBatches
 from .image_masks import mask_box, repair_crop, stitch_crop
+from .prompt_library import image_prompt_file
 from .media import (VIDEO_SIZES, VideoReviewError, export_vbee, import_audio, preview, render, synthesize,
                     verify_video, video_review_key, video_review_result)
 from .model_suggestions import MODEL_SUGGESTIONS
@@ -1887,7 +1888,9 @@ class Studio:
                 if job.data.get("directorCalls", 0) >= director_repair.MAX_PER_RUN:
                     holds[tag] = "Đã hết lượt Director cho lần chạy này. Xem lại trước khi tiếp tục."
                     continue
-                if reason := director_repair.locked_reason(run, plan, run.job(plan, tag)):
+                target = run.job(plan, tag)
+                insert = bool(director_repair.insert_anchor(run, plan, target, rows))
+                if not insert and (reason := director_repair.locked_reason(run, plan, target)):
                     holds[tag] = reason
                     continue
                 job.update(stage="director", directorCurrent=tag, directorCalls=job.data.get("directorCalls", 0)+1)
@@ -1896,7 +1899,7 @@ class Studio:
                 with self.image_batches.stage(job, tag, "reviewing"):
                     reply = director_repair.propose(run, plan, tag, rows, job, self.provider,
                                                     self.provider.options(QA_MODEL, QA_EFFORT),
-                                                    self._ai_timeout(run, job), instruction)
+                                                    self._ai_timeout(run, job), instruction, insert=insert)
                 if reply["mode"] == "hold":
                     holds[tag] = reply["reason"] + " " + reply["decision"]
                     continue
@@ -1988,6 +1991,17 @@ class Studio:
                 job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
                 return ""
             if quality["repairScope"] == "FIX_BASE_ASSET":
+                if (job.data.get("previewOnly") and (box := image_review.derivative_region(item,quality))
+                        and not image_prompt_file(run.path,plan["script_hash"],tag).exists()):
+                    job.log(f"Director · Giữ mẫu đã duyệt, sửa chi tiết cục bộ trên khung {tag}")
+                    request, _ = self._image_inputs(run, plan, item, revision)
+                    request["imageRepair"] = image_review.guarded_repair(run,item,quality,box=box)
+                    request["prompt"] = ("Chỉ có một ảnh cắt từ khung truyện. Giữ nguyên nét, màu, ánh sáng, "
+                        "bố cục và các điểm nối ở mép ảnh. Không vẽ lại nhân vật hoặc toàn cảnh. "
+                        "Chỉ khắc phục dị dạng trong vùng cắt, bỏ qua yêu cầu sửa bất kỳ mẫu nào khác.")
+                    self._generate_image(run, job, tag, request, [run.store.asset(item["file"])],
+                                         options, target, repair=quality["prompt"], audit=False)
+                    continue
                 return f"{tag} cần kiểm tra lại tài sản đã duyệt · {quality['suspectAsset']}."
             if quality["canUpscale"] and not edit:
                 self._resize_image(run, job, item, revision, target)

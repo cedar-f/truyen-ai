@@ -220,6 +220,20 @@ def repair_region(quality):
     return None
 
 
+def derivative_region(item, quality):
+    """An inherited defect can be corrected on the shot without ever editing a locked model sheet."""
+    issues = quality.get("issues", [])
+    if (quality.get("repairScope") != "FIX_BASE_ASSET" or not quality.get("scored")
+            or item["kind"] != "shot" or not item.get("directorHistory") or item.get("custom_prompt")
+            or item.get("image_repair", {}).get("auto_attempts") or len(issues) != 1
+            or issues[0]["code"] != "identity" or not issues[0].get("box")):
+        return None
+    x, y, right, bottom = mask_box(issues[0]["box"])
+    if max(right-x,bottom-y)>225:
+        return None
+    return (max(0,x-12),max(0,y-12),min(1000,right+12),min(1000,bottom+12))
+
+
 def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=False, guidance=""):
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]

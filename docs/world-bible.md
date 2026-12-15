@@ -21,9 +21,15 @@ Có thể lập chỉ mục EPUB ở phần thiết lập. Tệp được đọc
 
 ## Từ văn bản tới video
 
+Trong **Vật phẩm và phụ kiện**, mở từng vai để xem các thời kỳ, danh sách khung có mặt, mốc thay đổi và dẫn chứng. “Ngoài khung” chỉ mô tả điều nhìn thấy. “Chưa rõ” giữ nguyên sự bất định khi truyện chưa cho biết kết quả.
+
+Với truyện có nguồn nền, mức kế thừa Cao và chế độ Kết hợp hoặc Toàn bộ, bước tạo hồ sơ mỹ thuật có thể tra cứu riêng trong toàn cuốn EPUB. Tên và biệt danh dùng để chọn một số đoạn liên quan cho 9Router. Bộ lọc giữ cụm từ ngắn có trong đoạn được dẫn và khớp với tên đang tra. Gợi ý vẫn có thể sai vai hoặc thời kỳ. Studio hiển thị chúng riêng, kèm vị trí trong sách. Không sử dụng chúng để xác nhận sự kiện, chuyển chủ hay yêu cầu vẽ lại tranh cũ. Với một storyboard có sẵn, nút **Tra cứu tạo hình trong EPUB** chỉ cập nhật phần tham khảo. Muốn chốt một chi tiết cho truyện, thêm thiết lập tác giả với mốc áp dụng tương ứng.
+
 Flow 1 dùng hồ sơ chung trong ngữ cảnh AI và điều phối cập nhật. Flow 2 đưa thông tin đã mở theo thời gian vào đọc, viết, kiểm định và sửa. Flow 3 lập hồ sơ theo thời kỳ, phân biệt vật ngoài hình với thất lạc, kiểm tra trạng thái từng cảnh trước khi chuyển sang tạo hình. Phần lời kể và kịch bản đã duyệt có ưu tiên hơn suy luận về nguyên tác. Chi tiết được AI trích xuất vẫn có thể sai. Có thể xem dẫn chứng và lưu đính chính của tác giả.
 
 Bản xem thử lưu mẫu và trạng thái thị giác để dùng ở những chương sau. Mẫu chỉ tự gắn lại khi khớp nhận diện gốc, thời kỳ, thiết kế và phong cách. Hình ảnh được kiểm định riêng và theo chuỗi. Tác vụ Flow 3 dừng ở bản xem thử, giữ bản bàn giao cũ tới khi người dùng duyệt video mới.
+
+Khi ảnh khóa cuối một nhóm vẫn minh họa phần cuối câu trước và thiếu một diễn biến, Director có thể chia thời gian hiển thị câu trước cho hai ảnh đã duyệt, rồi thêm tranh riêng cho câu còn thiếu. Studio kiểm tra thứ tự từ và thời gian trước khi lưu. Prompt và ảnh khóa không thay đổi. Nếu có một lỗi hình thể nhỏ lặp lại từ mẫu, Studio có thể sửa vùng đó trên khung truyện, giữ nguyên mẫu gốc và kiểm định lại hình đã sửa.
 
 ## Dữ liệu và khôi phục
 

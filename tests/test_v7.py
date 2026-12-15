@@ -1,8 +1,7 @@
 """Studio v7 migration, local browser and preview regressions. All models are fakes."""
 import json
-import time
 from importlib.util import find_spec
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +44,18 @@ class Migration(unittest.TestCase):
         self.assertEqual(world_bible.dashboard(self.run)["docs"],1)
         self.assertIn("Áo xanh",self.run.plan()["scenes"][0]["world_cues"][0])
         self.assertTrue(list((world_bible.folder(self.run)/"art").glob("*.json")))
+
+    def test_inherited_defect_edit_is_bounded_and_never_edits_a_sheet(self):
+        from truyen_ai.image_review import derivative_region
+        item=dict(kind="shot",directorHistory=[dict(mode="restage")])
+        issue=dict(code="identity",box=[283,309,312,419])
+        quality=dict(repairScope="FIX_BASE_ASSET",issues=[issue],scored=True)
+        self.assertEqual(derivative_region(item,quality),(271,297,324,431))
+        for safe in (dict(kind="reference"),dict(custom_prompt=True),dict(directorHistory=[]),
+                     dict(image_repair={"auto_attempts":1})):
+            self.assertIsNone(derivative_region(dict(item,**safe),quality))
+        for refused in (dict(code="background"),dict(box=None),dict(box=[0,0,999,999])):
+            self.assertIsNone(derivative_region(item,dict(quality,issues=[dict(issue,**refused)])))
 
     def test_migration_copies_plan_and_rejects_stale_inspection(self):
         self.fixture.wait()
@@ -124,14 +135,49 @@ class Migration(unittest.TestCase):
         self.assertEqual(group["shots"],["next","last"])
         self.assertEqual(plan["scene_groups"][item["group"]]["location"],"Cầu")
 
+    def test_coverage_insert_keeps_both_prompts_and_partitions_the_prior_line(self):
+        from copy import deepcopy
+        from truyen_ai import director_repair as repair
+        self.fixture.wait()
+        plan=self.run.plan()
+        plan["world_migration"]=dict(version=7)
+        first=plan["scenes"][0]
+        first["duration"]=first["lines"][0]["seconds"]=4
+        item=self.run.job(plan,first["scene_id"])
+        other=deepcopy(first)
+        tag=other["scene_id"]="s001-b02"
+        other["lines"][0].update(beat=tag,id="s001-l02",text="Cô rời bến.")
+        plan["scenes"].append(other)
+        target=dict(item,id=tag,custom_prompt=True)
+        plan["jobs"].append(target)
+        plan["scene_groups"][item["group"]]["shots"].append(tag)
+        before=[(j["file"],j["prompt"]) for j in (item,target)]
+        issue=[dict(self.fixture.finding,frame=tag,cause="coverage")]
+        self.assertFalse(repair.insert_anchor(self.run,plan,target,[self.fixture.finding]))
+        answer=dict(preview.decision(tag=tag),mode="insert",split_after=4,axis="trái",
+                    set=dict(location="Biển",timeline="nay",mode="hien-tai",layout="mặt biển"))
+        original=[dict(lines=deepcopy(first["lines"]+other["lines"]))]
+        with patch.object(self.run,"scenes",return_value=original):
+            with self.assertRaises(StoryError):
+                repair.insert_coverage(self.run,deepcopy(plan),tag,issue,dict(answer,split_after=1))
+            new=repair.insert_coverage(self.run,plan,tag,issue,answer)
+            self.assertEqual(repair.sequence_review.verify_coverage(self.run,plan)["frames"],3)
+        self.assertEqual(before,[(j["file"],j["prompt"]) for j in (item,target)])
+        self.assertFalse(repair.insert_anchor(self.run,plan,target,issue))
+        self.assertFalse(self.run.job(plan,new)["approved"])
+        self.assertEqual(plan["scenes"][-1]["lines"][0]["id"],"s001-l02")
+        self.assertEqual(first["lines"][0]["end"],other["lines"][0]["start"])
+
     @unittest.skipUnless(find_spec("playwright"),"Optional Edge test")
     def test_world_dialog_add_and_search(self):
         from playwright.sync_api import sync_playwright
         server=StudioHTTP(self.studio,0)
         original=self.studio.view
+        release=Event()
         def slow_view(*args):
-            time.sleep(2)
-            return original(*args)
+            value=original(*args)
+            release.wait(8)
+            return value
         self.studio.view=slow_view
         Thread(target=server.serve_forever,daemon=True).start()
         self.addCleanup(server.server_close)
@@ -144,9 +190,12 @@ class Migration(unittest.TestCase):
             page.on("pageerror",lambda e:errors.append(str(e)))
             for path in ("account","gemini/account"):
                 page.route("**/api/"+path,lambda route:route.fulfill(json={"state":"signed-out"}))
-            page.goto(server.url,wait_until="domcontentloaded")
-            page.locator('[data-action="world-bible"]').click()
-            page.get_by_text("Thêm thiết lập tác giả").click()
+            with page.expect_response(lambda response: "/api/view?" in response.url) as view:
+                page.goto(server.url,wait_until="domcontentloaded")
+                page.locator('[data-action="world-bible"]').click()
+                page.get_by_text("Thêm thiết lập tác giả").click()
+                release.set()
+            self.assertTrue(view.value.ok)
             page.locator('input[name="subject"]').fill("Mây")
             page.locator('textarea[name="detail"]').fill("Đeo hoa tai bạc.")
             page.get_by_text("Lưu và khóa").click()
