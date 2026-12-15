@@ -31,11 +31,17 @@ def voice_label(voice_id: str) -> str:
 
 
 def installed_models(project: Path) -> dict[str, Path]:
-    folder = project / ".runtime" / "voices"
-    return {
-        model.stem: model for model in sorted(folder.glob("*.onnx"))
-        if model.with_suffix(".onnx.json").is_file()
-    }
+    # run.ps1 can use another checkout's .runtime/venv. Prefer complete
+    # project-local pairs, without hiding other voices from that installation.
+    local = project / ".runtime"
+    shared = Path(sys.prefix).parent
+    roots = (local, shared) if shared.name == ".runtime" and shared != local else (local,)
+    models = {}
+    for root in roots:
+        for model in sorted((root / "voices").glob("*.onnx")):
+            if model.is_file() and model.with_suffix(".onnx.json").is_file():
+                models.setdefault(model.stem, model)
+    return models
 
 
 def find_model(project: Path, voice_id: str) -> Path:

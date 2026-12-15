@@ -147,6 +147,7 @@ Với chương đã làm trước khi có bước bối cảnh, mở **Dựng b�
 
 ## Giọng đọc
 
+- Khi Studio dùng chung môi trường Python với bản cài đặt khác, Studio cũng tìm giọng Piper trong thư mục `.runtime/voices` của bản cài đặt đó. Nếu hai nơi có cùng giọng, Studio ưu tiên bản của dự án đang mở khi có đủ tệp `.onnx` và `.onnx.json`.
 - Chọn giọng đã cài, nhập câu mẫu và nghe trực tiếp. Gán theo bộ hoặc vai. **Chạy tất cả** tạo âm thanh cho các lượt lời cần xử lý khi dùng giọng trên máy. Các lượt nhập từ ngoài dùng lại được khi còn khớp câu đọc.
 - Đặt cách lấy giọng thành **Chờ nhập tệp** nếu muốn dùng Vbee. Tải bộ lời ZIP, làm giọng trong Vbee và nhập WAV/MP3 theo mã lượt. Khi sửa lời sau lúc lấy bộ tệp, xuất lại bộ lời để có đúng phiên bản. [Tra giọng và bộ tệp Vbee](huong-dan.md#dùng-hn-ngọc-huyền-của-vbee).
 

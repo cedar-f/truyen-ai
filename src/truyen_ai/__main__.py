@@ -138,7 +138,7 @@ def main(argv=None) -> int:
             print(json_text({
                 "python": sys.version.split()[0], "project": str(store.project), "data": str(store.data),
                 "codex": shutil.which(args.codex), "ffmpeg": ffmpeg_executable(),
-                "piper_model": str(voice_path(store.project)) if voice_path(store.project).is_file() else None,
+                "piper_model": str(model) if (model := voice_path(store.project)) else None,
             }))
             return 0
         if name == "voices":

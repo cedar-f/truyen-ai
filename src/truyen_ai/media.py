@@ -18,7 +18,8 @@ from .contracts import EMOTIONS, NARRATIVE_MODES
 from .narration import caption_blocks, voice_text
 from .store import StoryError, digest, json_text, read_json, write_json
 from .voices import (
-    DEFAULT_VOICE, LOCAL_ORIGINS, VBEE_ORIGIN, VBEE_VOICE, VIENEU_VOICES, chosen_voice, local_speech, settings,
+    DEFAULT_VOICE, LOCAL_ORIGINS, VBEE_ORIGIN, VBEE_VOICE, VIENEU_VOICES, chosen_voice, installed_models,
+    local_speech, settings,
 )
 from .workflow import ChapterRun
 from .work_control import check_cancelled
@@ -131,8 +132,8 @@ def audio_lines(run: ChapterRun) -> list[dict]:
     return [line for scene in run.scenes(run.approved()) for line in scene["lines"]]
 
 
-def voice_path(project: Path) -> Path:
-    return project / ".runtime" / "voices" / f"{DEFAULT_VOICE}.onnx"
+def voice_path(project: Path) -> Path | None:
+    return installed_models(project).get(DEFAULT_VOICE)
 
 
 def match_audio(run: ChapterRun, audio: dict, line: dict) -> Path | None:
