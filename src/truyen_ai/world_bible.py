@@ -81,9 +81,13 @@ def database(run):
 
 
 def stamp(run):
+    return file_stamp(run.path)
+
+
+def file_stamp(path):
     def mark(file):
         try:
-            s = (run.path / file).stat()
+            s = (path / file).stat()
             return [s.st_size, s.st_mtime_ns]
         except FileNotFoundError:
             return None
@@ -329,3 +333,44 @@ def inherit_look(run, key, job, refs, base):
                 refs[key] = ref
                 job.update(file=ref["file"], origin=ref["origin"], approved=True, base_file=row["base_file"])
                 break
+
+
+def dashboard(run, q="", kind="", page=0):
+    """A chapter-scoped browser. Editorial history is separate from the model's prompt."""
+    from .world_source import search
+    if kind and kind not in KINDS:
+        raise StoryError("Nhóm dữ kiện không hợp lệ.")
+    if len(q)>250 or not 0 <= page <= 100000:
+        raise StoryError("Từ khóa hoặc số trang không hợp lệ.")
+    with database(run) as db:
+        cond = """ FROM facts f LEFT JOIN documents d ON d.chapter=f.chapter
+                   WHERE hidden=0 AND (d.chapter IS NOT NULL OR f.layer='author')
+                   AND f.chapter<=? AND f.revealed_at<=?"""
+        args = [run.number,run.number]
+        if kind:
+            cond += " AND kind=?"
+            args.append(kind)
+        if query := _terms(q):
+            cond += " AND f.rowid IN (SELECT rowid FROM search WHERE search MATCH ?)"
+            args.append(query)
+        count = db.execute("SELECT count(*)"+cond,args).fetchone()[0]
+        rows = [dict(r) for r in db.execute("SELECT f.*"+cond+
+                " ORDER BY f.chapter DESC, f.position ASC, f.rowid ASC LIMIT 40 OFFSET ?",[*args,40*page])]
+        for row in rows:
+            row["known_by"] = json.loads(row["known_by"])
+        docs = db.execute("SELECT count(*),sum(layer='approved') FROM documents").fetchone()
+    migration = {}
+    file = run.path / "image-jobs.json"
+    if file.exists():
+        migration = read_json(file).get("world_migration",{})
+    art = run.path / "studio" / "art-bible.json"
+    design = read_json(art) if art.exists() else {}
+    return dict(settings=settings(run), books=search(run,q,inclusive=True), docs=docs[0], approved=docs[1] or 0,
+                count=count, facts=rows, page=page, migration=migration, design=design, kinds=KINDS, modes=MODES)
+
+
+def hide(run, key):
+    with database(run) as db:
+        if not db.execute("UPDATE facts SET hidden=1 WHERE id=? AND chapter<=? AND revealed_at<=?",
+                          (key,run.number,run.number)).rowcount:
+            raise StoryError("Không tìm thấy dữ kiện tại mốc này.")

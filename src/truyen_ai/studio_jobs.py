@@ -95,7 +95,7 @@ class StudioJobs:
         with self.lock:
             active = [self.jobs[tag].data for key, tag in self.active.items() if key[0] == story]
             busy = any(
-                (all_jobs or row["kind"] in {"flow", "cluster"}) and (
+                (all_jobs or row["kind"] in {"flow", "cluster", "bible"}) and (
                     chapter is None or row["kind"] != "cluster" and row["chapter"] == chapter
                 ) for row in active
             )

@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 
-from . import director, sequence_review
+from . import director, sequence_review, world_bible, character_design
 from .contracts import NUMBER, TEXT, array, obj, validate
 from .prompt_library import image_prompt_file
 from .store import StoryError, digest, json_text, slug, write_json
@@ -63,18 +63,21 @@ def _cast(plan, scene, findings):
     """Use only existing designs, including a resident hidden in this shot."""
     world = plan["direction"]["world"]
     setting = next(row for row in world["scenes"] if row["id"] == scene["source_scene_id"])
+    setting = scene.get("frame_setting", setting)
     allowed = set(setting["residents"]) | {p["form"] for p in scene["cast"]}
-    if any(row["cause"] in {"wardrobe", "identity", "asset"} or row.get("scope") == "FIX_BASE_ASSET"
+    if any(row["cause"] in {"wardrobe", "identity", "asset", "coverage"} or row.get("scope") == "FIX_BASE_ASSET"
            for row in findings):
         identities = {f["identity"] for f in world["forms"] if f["id"] in allowed}
         approved = {p["form"] for s in plan["scenes"] for p in s["cast"]
                     if p.get("form") and plan["references"].get(p.get("sample"), {}).get("file")}
+        approved.update(world.get("baseline_forms", {}))
         allowed.update(f["id"] for f in world["forms"] if f["identity"] in identities and f["id"] in approved)
     samples = {p["form"]: p for s in plan["scenes"] for p in s["cast"] if p.get("form") in allowed}
+    samples.update({key: row for key,row in world.get("baseline_forms", {}).items() if key in allowed})
     return setting, samples, [f for f in world["forms"] if f["id"] in samples]
 
 
-def propose(run, plan, tag, findings, job, provider, options, timeout, instruction):
+def propose(run, plan, tag, findings, job, provider, options, timeout, instruction, *, migration=False):
     item = run.job(plan, tag)
     files, labels = [], []
 
@@ -94,6 +97,14 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         index = plan["scenes"].index(scene)
         setting, samples, forms = _cast(plan, scene, findings)
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
+        brief["world_bible"] = world_bible.for_scenes(run, run.scenes(run.approved()),
+                                                    [scene["source_scene_id"]], director.compact(source))
+        brief["design"] = character_design.at(character_design.saved(run,plan), plan["direction"]["world"],
+                                              scene["source_scene_id"], [f["id"] for f in forms])
+        if any(i["cause"] == "coverage" for i in findings):
+            brief["coverage_policy"] = ("Nếu chỉ dẫn cũ mâu thuẫn với lời kể, ưu tiên lời kể. "
+                 "Cho phép dùng bóng dáng quần chúng vô danh ở xa trong hồi ức, không thêm vai có tên. "
+                 "Nếu nhịp thay đổi so với ảnh liền sau, mô tả rõ khác biệt khi chuyển cảnh.")
         brief.update(script=source, setting=setting, forms=forms, narration=scene["lines"][0]["text"],
                      allow_split=can_split(scene), neighbors=[])
         for form in forms:
@@ -109,10 +120,19 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         attach(ref["role"] + " · " + ref["name"], ref["file"])
     for past in reversed(brief["history"]):
         attach("Phương án trước", past["file"])
-    result = job.codex_turn(provider, GUIDE + director.compact(brief), options, schema=PLAN,
+    schema = PLAN
+    if migration:
+        schema = obj(**PLAN["properties"], destination=TEXT, axis=TEXT)
+        brief["sets"] = {k: [v["location"],v["timeline"],v["layout"]] for k,v in plan["scene_groups"].items()}
+        brief["migration"] = ("Nếu lời kể đã chuyển thân phận hoặc thời gian, ưu tiên minh họa lời hơn "
+            "ràng buộc sai của khung cũ. Có thể đổi form đúng thời kỳ của cùng vai, kể cả mẫu gốc. "
+            "Khi đó bỏ mã cũ khỏi offscreen, giữ các vai còn lại ở offscreen nếu cần. Chọn destination "
+            "là mã sets cho đúng bối cảnh mới đã có, axis là trục nhìn MỚI. Nếu cùng địa điểm và thời kỳ, "
+            "destination rỗng, axis rỗng. Chỉ dùng restage hoặc hold. Không ghép thời điểm.")
+    result = job.codex_turn(provider, GUIDE + director.compact(brief), options, schema=schema,
                             images=files, label="Director · " + tag, timeout=timeout)
     reply = json.loads(result["text"])
-    validate(reply, PLAN, "Director")
+    validate(reply, schema, "Director")
     if any(not reply[key].strip() or len(reply[key]) > 3000 for key in ("reason", "decision")):
         raise StoryError("Director thiếu nguyên nhân hoặc chỉ dẫn sửa hợp lệ.")
     return reply
@@ -191,6 +211,10 @@ def _restage(run, plan, item, reply, findings):
                          location=row["location"], timeline=slug(row["timeline"]) or "hien-tai")
         for key in ("shot", "camera", "cast", "change", "offscreen", "negative"):
             row[key] = revised[key]
+        if residents != setting["residents"]:
+            row["frame_setting"] = dict(setting, residents=residents)
+        if "world_cues" in revised:
+            row["world_cues"] = revised["world_cues"]
         target.update(prompt=row["shot"], negative=row["negative"],
                       references=list(dict.fromkeys(a["sample"] for a in row["cast"])))
     # Recompute the handoff from the last occurrence of each identity in each era.
@@ -207,30 +231,36 @@ def apply(run, expected, tag, findings, reply):
         plan = run.plan()
         if run.image_plan_hash(plan) != expected:
             raise StoryError("Storyboard đã đổi trong lúc Director xử lý. Nạp lại trước khi tiếp tục.")
-        item = run.job(plan, tag)
-        if reason := locked_reason(run, plan, item):
-            raise StoryError(reason)
-        before = item["prompt"]
-        mode = reply["mode"]
-        added = ""
-        if mode == "asset" and item["kind"] in ("reference", "background"):
-            if reply["decision"].strip() in before:
-                raise StoryError("Director lặp lại chỉ dẫn cũ.")
-            item["prompt"] = before + "\n" + reply["decision"].strip()
-        elif mode in ("restage", "split") and item["kind"] == "shot":
-            added = _restage(run, plan, item, reply, findings)
-            if not added and item["prompt"].strip() == before.strip():
-                raise StoryError("Director chưa thay đổi cách dàn cảnh.")
-        else:
-            raise StoryError("Phương án không phù hợp với loại ảnh.")
-        key = digest(json_text([item["prompt"], item["references"]]))
-        history = item.setdefault("directorHistory", [])
-        if any(entry["key"] == key for entry in history):
-            raise StoryError("Director lặp lại phương án đã thử.")
-        history.append(dict(key=key, mode=mode, file=item["file"], before=before, after=item["prompt"],
-                            reason=reply["reason"], decision=reply["decision"], findings=findings, added=added))
-        item.update(approved=False, needs_regeneration=True)
-        item.pop("image_repair", None)
-        sequence_review.verify_coverage(run, plan)
+        added = revise(run, plan, tag, findings, reply)
         write_json(run.path / "image-jobs.json", plan)
         return added
+
+
+def revise(run, plan, tag, findings, reply):
+    """Validate and modify an isolated plan before the caller commits it."""
+    item = run.job(plan, tag)
+    if reason := locked_reason(run, plan, item):
+        raise StoryError(reason)
+    before = item["prompt"]
+    mode = reply["mode"]
+    added = ""
+    if mode == "asset" and item["kind"] in ("reference", "background"):
+        if reply["decision"].strip() in before:
+            raise StoryError("Director lặp lại chỉ dẫn cũ.")
+        item["prompt"] = before + "\n" + reply["decision"].strip()
+    elif mode in ("restage", "split") and item["kind"] == "shot":
+        added = _restage(run, plan, item, reply, findings)
+        if not added and item["prompt"].strip() == before.strip():
+            raise StoryError("Director chưa thay đổi cách dàn cảnh.")
+    else:
+        raise StoryError("Phương án không phù hợp với loại ảnh.")
+    key = digest(json_text([item["prompt"], item["references"]]))
+    history = item.setdefault("directorHistory", [])
+    if any(entry["key"] == key for entry in history):
+        raise StoryError("Director lặp lại phương án đã thử.")
+    history.append(dict(key=key, mode=mode, file=item["file"], before=before, after=item["prompt"],
+                        reason=reply["reason"], decision=reply["decision"], findings=findings, added=added))
+    item.update(approved=False, needs_regeneration=True)
+    item.pop("image_repair", None)
+    sequence_review.verify_coverage(run, plan)
+    return added

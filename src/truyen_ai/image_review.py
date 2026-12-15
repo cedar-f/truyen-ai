@@ -217,6 +217,15 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
                            attachments="\n".join(attachments), image=request["prompt"])
+    if item["kind"] == "shot" and plan.get("direction"):
+        from . import world_bible
+        scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
+        memory = world_bible.for_scenes(run, run.scenes(run.approved()), [scene["source_scene_id"]],
+                                       json_text(scene["cast"]))
+        if memory:
+            prompt += ("\nĐối chiếu độc lập với lời kể và World Bible tại mốc này. Phân biệt chi tiết "
+                       "đã xác nhận với gợi ý mỹ thuật. Không đòi thêm vật ngoài khung.\n" +
+                       json_text({"memory": memory, "lines": scene["lines"]}))
     if plan.get("direction"):
         prompt += "\n\n" + PERIOD_CHECKS
     if scored:

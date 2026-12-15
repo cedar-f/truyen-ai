@@ -32,7 +32,7 @@ from .studio_script_quality import ScriptAuditor
 from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
-from . import director, director_repair, sequence_review
+from . import director, director_repair, sequence_review, world_bible, world_migration, character_design
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -103,6 +103,49 @@ class Studio:
     def _story(self, story: str) -> Path:
         self.store.story(story)
         return self.store.story_dir(story)
+
+    def _bible_agent(self, run, job):
+        return StudioAgent(self.store.project, run.path / "studio" / "cache", self.provider,
+                           self.provider.options(QA_MODEL, QA_EFFORT), "", job, self._ai_timeout(run,job))
+
+    def _build_bible(self, run, job, *, full=False, approved_only=False):
+        chapters = self.store.chapters(run.story_id)
+        config = world_bible.settings(run)
+        numbers = [c["number"] for c in chapters if full or config["policy"] == "full"
+                   or c["number"] <= run.number]
+        if not full and config["policy"] != "full":
+            numbers = [n for n in numbers if n == run.number and not approved_only
+                       or (self.store.chapter_dir(run.story_id,n)/"approved.json").exists()]
+        with world_bible.database(run) as db:
+            indexed = {row["chapter"]: row["stamp"] for row in db.execute("SELECT chapter,stamp FROM documents")}
+        candidates = []
+        for n in numbers:
+            path = self.store.chapter_dir(run.story_id,n)
+            if not full and indexed.get(n) == world_bible.file_stamp(path):
+                continue
+            candidates.append(self.chapter(run.story_id,n))
+        if candidates:
+            job.log(f"World Bible · Cập nhật {len(candidates)} chương")
+            world_bible.build_many(candidates, lambda r:self._bible_agent(r,job))
+        return len(numbers)
+
+    def start_bible(self, run, *, migrate=False):
+        def perform(job):
+            count = self._build_bible(run,job,full=not migrate)
+            if migrate:
+                plan = run.plan()
+                agent = self._bible_agent(run,job)
+                character_design.analyze(run,agent,plan["direction"]["world"],plan)
+                saved = world_migration.migrate(run, job, self.provider, agent.options,
+                                                self.image_batches, self._ai_timeout(run,job))
+                job.update(message=f"Đã đối chiếu {saved['checked']} khung. Cần tạo lại {len(saved['changed'])} khung.")
+            else:
+                job.update(message=f"World Bible đã cập nhật {count} chương.")
+        with self.jobs.while_idle(run.story_id,all_jobs=True):
+            self._require_image_router()
+            if migrate and not run.plan().get("direction"):
+                raise StoryError("Cần storyboard của Director trước khi đối chiếu.")
+            return self.jobs.start(run.story_id,run.number,"bible",perform,scope="1",step="world-bible")
 
     def create_project(self, story: str, title: str, style: str) -> str:
         story = self.store.add_story(story, title, style)
@@ -676,6 +719,8 @@ class Studio:
             if phase == "images" and cluster_job and (count := run.inherit_ready_visuals()):
                 job.log(f"Dùng lại {count} mẫu nhân vật hoặc bối cảnh đã duyệt trong bộ truyện.")
                 job.result_saved()
+            if self.router_config.enabled and (scope=="1" or phase=="production" or not target):
+                self._build_bible(run,job,approved_only=phase=="production")
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)
@@ -889,6 +934,8 @@ class Studio:
                                                 mode=repair_mode or "all", automatic=not target,
                                                 expected_review_revision=review_revision, impact_limit=impact_limit):
                     return False
+                if self.router_config.enabled:
+                    self._build_bible(run,job,approved_only=True)
                 if target:
                     return True
                 continue
@@ -1228,6 +1275,8 @@ class Studio:
 
     def _step(self, run, state, step, defaults, rows, job, instruction, requested):
         action, conf = step["action"], step["settings"]
+        if self.router_config.enabled and action in {"read","art","write","review"}:
+            self._build_bible(run,job,approved_only=action=="art")
         guidance = "\n".join(filter(None, (step_inputs(step).get("guidance"), instruction)))
         directed = (action == "art" and conf.get("artMode") != "offline"
                     and getattr(self.provider, "name", "") == "9router")
@@ -1295,6 +1344,7 @@ class Studio:
                             cancel=job.cancel, progress=job.progress, force=bool(check.get("error")))
             with self.store.lock(run.story_id):
                 write_json(state.folder / "candidate.json", output)
+                world_bible.remember_art(run, run.plan())
         elif action == "ai":
             inputs = [
                 {"step": row["title"], "result": row["record"]["result"][:4000]}
@@ -1385,6 +1435,7 @@ class Studio:
         scene_rows = run.scenes({"script": state.script}) if state.script else []
         data = {
             "project": run.story["title"], "chapter": run.chapter["title"],
+            "world_bible": world_bible.context(run,source[:2000],current=True),
             "excerpt": source[:5000],
             "scenes": [{"id": scene["scene_id"], "title": scene["title"], "shot": scene["shot"][:240],
                         "lines": [{"speaker": line["speaker"], "text": line["text"][:220]} for line in scene["lines"][:4]]}

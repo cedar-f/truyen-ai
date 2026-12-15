@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import design_library, director, scene_art, style_reference, visual_locks
+from . import design_library, director, scene_art, style_reference, visual_locks, world_bible
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -127,6 +127,7 @@ class ChapterRun:
     def segment_payload(self, segments: list[str], index: int, *, handoff_sources=None) -> dict:
         excerpt = segments[index]
         continuity = self.store.continuity(self.story_id, self.number, excerpt, content_only=True)
+        memory = world_bible.context(self, excerpt)
         if handoff_sources is not None:
             for record in continuity["sources"]:
                 if record["revision"] not in handoff_sources:
@@ -143,6 +144,7 @@ class ChapterRun:
             "next_context": adjacent_context(segments[index + 1], start=True) if index + 1 < len(segments) else "",
             "continuity": focused_continuity(continuity["reports"], excerpt),
             "relevant_states": continuity["relevant_states"],
+            **({"world_bible": memory} if memory else {}),
         }
 
     def source(self) -> str:
@@ -188,6 +190,7 @@ class ChapterRun:
                 for original, target in reversed(moved):
                     target.replace(original)
                 raise
+            world_bible.invalidate(self)
             return True
 
     def segments(self) -> list[str]:
@@ -534,6 +537,7 @@ class ChapterRun:
         self.store.archive_handoff(record)
         write_json(self.path / "narrative-handoff.json", record)
         write_json(self.path / "approved.json", approved)
+        world_bible.invalidate(self)
 
     def _reading_events(self) -> list[dict]:
         try:
@@ -856,6 +860,8 @@ class ChapterRun:
             index = members.index(job["id"])
             earlier = members[index - 1] if index else None
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
+        if scene.get("world_cues"):
+            inputs.append(scene["world_cues"])
         profiles = plan.get("character_designs", {})
         if scene.get("design_active") and (cues := visual_locks.design_cues(scene, profiles)):
             inputs.append(cues)
@@ -1164,6 +1170,9 @@ class ChapterRun:
                     ))))
                 if cast:
                     details.append("Vai trong khung\n" + "\n".join(cast))
+                if scene.get("world_cues"):
+                    details.append("Nét nhận diện theo thời kỳ, chỉ áp dụng cho vai trong khung. "
+                                   "Ưu tiên trạng thái ở nhịp hiện tại.\n" + "\n".join(scene["world_cues"]))
                 if scene.get("design_active"):
                     profiles = plan.get("character_designs", {})
                     clues = visual_locks.design_cues(scene, profiles)
