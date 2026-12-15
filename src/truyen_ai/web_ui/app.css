@@ -128,6 +128,10 @@ input[type=file]{font-size:12px;width:100%;overflow:hidden}
 details{border:1px solid var(--soft);border-radius:9px;padding:8px 10px;min-width:0}
 summary{cursor:pointer;font-size:12.5px;font-weight:620}
 .prose{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:13px;color:#333d53}
+.compiler-notes{min-width:0;padding:10px 12px;border:1px solid #cdd9eb;border-radius:9px;background:#f7faff;overflow-wrap:anywhere}
+.compiler-notes summary{cursor:pointer;color:#254d77;font-weight:600}
+.compiler-notes details{margin:10px 0}
+.compiler-warning{padding:8px 10px;border-left:3px solid #af6610;background:#fff4dc;color:#764609}
 pre.prose{background:#f6f7fb;padding:10px;border-radius:8px;max-height:260px;overflow:auto;white-space:pre-wrap;margin:6px 0}
 .media-title{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px}
 .video-shell{background:#161824;aspect-ratio:16/9;min-width:0;overflow:hidden;border-radius:8px;display:grid;place-items:center}

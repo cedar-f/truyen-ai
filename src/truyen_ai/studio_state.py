@@ -147,6 +147,7 @@ class ChapterState:
                 "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job),
                 "image": media_url(job["file"]),
                 "detailedPrompt": request["prompt"], "imageRevision": request["revision"],
+                **({"compiler": request["compiler"]} if "compiler" in request else {}),
                 "keep": request["keep"], "change": request["change"],
                 "referenceImages": [{**ref, "image": media_url(ref["file"])}
                                     for ref in request["references"] if ref["file"] and self.run.store.asset(ref["file"]).is_file()],

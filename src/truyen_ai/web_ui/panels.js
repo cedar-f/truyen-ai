@@ -109,7 +109,23 @@ export const localDate = (seconds, precise=false) => new Date(seconds*1000).toLo
 });
 const imageTile = (url, label) => url ? '<figure class="image-tile"><a href="'+h(url)+'" target="_blank" rel="noopener"><img src="'+h(url)+'" alt="'+h(label)+'" loading="lazy"></a><figcaption>'+h(label)+'</figcaption></figure>' : "";
 const referenceRoles={style:"Phong cách",character:"Mẫu nhân vật",background:"Bối cảnh",previous:"Khung trước cùng cảnh",base:"Bối cảnh gốc",
-  event:"Khung hồi tưởng gốc",scale:"Ảnh so tỷ lệ",equipment:"Phụ kiện",weapon:"Đạo cụ",layout:"Phác thảo bố cục"};
+  event:"Khung hồi tưởng gốc",scale:"Ảnh so tỷ lệ",equipment:"Phụ kiện",weapon:"Đạo cụ",layout:"Phác thảo bố cục",continuity:"Mốc tư thế"};
+export function compilerDetails(job) {
+  const info=job?.compiler;
+  if (!info) return "";
+  const text=job.detailedPrompt, boundary=text.lastIndexOf("\n\nNEGATIVE PROMPT · ");
+  const section=(name,content)=>'<details><summary>'+h(name)+'</summary><pre class="prose">'+h(content)+'</pre></details>';
+  const state=info.fallback?"Giữ prompt gốc":info.manual?"Ưu tiên chỉnh tay":info.phase||"Theo storyboard";
+  return '<details class="compiler-notes"'+(info.warnings.length?" open":"")+'><summary>Prompt Compiler · '+h(state)+'</summary>'+
+    (info.prior?'<p class="muted">Đây là prompt cho lần tạo tiếp theo. Việc kiểm định ảnh hiện tại vẫn dùng định dạng cũ.</p>':"")+
+    info.warnings.map(row=>'<p class="compiler-warning">'+h(row)+'</p>').join("")+
+    info.notes.map(row=>'<p class="muted">'+h(row)+'</p>').join("")+
+    (info.layers.length?'<p><strong>Lớp hiệu ứng được dùng</strong> · '+h(info.layers.join(", "))+'</p>':"")+
+    section("Mô tả gốc",job.prompt)+
+    (boundary<0?section("Prompt đầy đủ",text):section("Positive Prompt · Nội dung cần vẽ",text.slice(0,boundary))+
+      section("Negative Prompt · Chi tiết cần tránh và yêu cầu xuất ảnh",text.slice(boundary+2)))+
+    '<p class="muted">Studio gắn các mẫu theo danh sách ảnh tham chiếu. Chỉ dẫn riêng của bước tạo hoặc sửa ảnh sẽ được bổ sung khi chạy.</p></details>';
+}
 export function referenceList(job) {
   if (!job?.referenceImages?.length) return "";
   const images=job.referenceImages.map((ref,index)=>imageTile(ref.image,
@@ -435,7 +451,7 @@ function imageStudio(data, ui, kind, creation=false) {
     '<div class="actions"><button type="submit" class="button small"'+(locked?" disabled":"")+'>Nhập ảnh</button></div></form>';
   const creator="ChatGPT";
   const internal='<div class="actions">'+button((job.image?"Tạo lại bằng ":"Tạo ảnh bằng ")+creator,"generate-image","primary",job.id,locked)+'</div>'+
-    collapsible("Xem prompt đầy đủ",'<p class="prose">'+h(job.detailedPrompt)+'</p>');
+    (compilerDetails(job)||collapsible("Xem prompt đầy đủ",'<p class="prose">'+h(job.detailedPrompt)+'</p>'));
   const sets=backgrounds?new Map(jobs.map(item=>[item.id,item])):null;
   const choice=backgrounds?field("Cụm cảnh",'<select id="scene-group-choice">'+data.sceneGroups.map(item=>
     option(item.id,[item.shots[0],imageReviewLabel(sets.get(item.background)),item.location,item.variant].filter(Boolean).join(" · "),group?.id)).join("")+'</select>'):
@@ -607,7 +623,7 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.2 · Phân cảnh qua 9Router",settings.artMode||"director")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.3 · Phân cảnh qua 9Router",settings.artMode||"director")+
       option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">')+
       (data.combatSettings&&!editing?'<div class="actions">'+button("Combat Director · Chương "+data.chapter.number,"combat-settings","small")+'</div>':"")+
       field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Vừa phải · khoảng 2,5–3,5 giây mỗi ảnh",settings.actionDensity||"normal")+

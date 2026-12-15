@@ -1,4 +1,4 @@
-import {button, chapterHandoff, chapterImageControls, empty, field, h, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
+import {button, chapterHandoff, chapterImageControls, compilerDetails, empty, field, h, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
 const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
   "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
@@ -247,7 +247,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    directionNotes(scene)+'<p class="prose">'+h(scene.shot)+'</p>'+
+    directionNotes(scene)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{
@@ -263,7 +263,7 @@ function sceneDetails(row,data,frames,state) {
         image(photo.repairRejected,"Bản thử bị loại")+'</div>':photo?.image?"":'<p class="muted">Chưa có ảnh cho khung này.</p>')+
       (quality?.issues?.length?'<ul class="image-issues">'+quality.issues.map(issue=>'<li>'+h(issue.message)+'</li>').join("")+'</ul>':
         quality?.checked?'<p>Đã kiểm định ảnh.</p>':quality?.error?'<p>'+h(quality.error)+'</p>':"")+
-      (photo?.detailedPrompt?'<details><summary>Prompt đầy đủ</summary><p class="prose">'+
+      (photo?.detailedPrompt&&!photo.compiler?'<details><summary>Prompt đầy đủ</summary><p class="prose">'+
         h(photo.detailedPrompt)+'</p></details>':""):"")+'</article>';
 }
 function assetList(data) {

@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.2
+# Truyện AI Studio v7.3
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,16 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Prompt Compiler 7.3
+
+Mở **Flow 3 → Storyboard** hoặc **Khung và kiểm định**, chọn một khung rồi mở **Prompt Compiler**. So sánh mô tả gốc với nội dung cần vẽ và điều kiện cần tránh. Bên dưới có danh sách ảnh tự gắn. Với ảnh từ bản trước, đây là bản xem trước cho lần tạo mới. Các chỉ dẫn riêng khi tạo hoặc sửa và hướng dẫn đóng gói ảnh của 9Router được thêm khi gửi.
+
+Studio biên soạn tiếng Việt tại chỗ cho từng khung. Mô tả, góc máy, tạo hình và ngoại trang của khung quyết định nội dung. Gợi ý về cả chuỗi được tách khỏi một khoảnh khắc. Hiệu ứng phụ thuộc nhịp và vai hiện diện. Khi chuyển cảnh, Studio bỏ tư thế và dư âm tạm thời từ cảnh cũ. Chỉ dẫn chỉnh tay thay thế mô tả tự động, các mẫu và ràng buộc tạo hình vẫn được giữ.
+
+Khi phân cảnh mới, lượt kiểm định storyboard sẵn có nhận thêm gợi ý sẽ dùng để vẽ và có thể loại gợi ý sai nhịp. Không có lượt AI riêng cho Compiler. Dữ liệu bổ sung có thể tăng lượng văn bản xử lý. Trước khi gửi, Studio so khớp các trường nguồn, mẫu và điều cần tránh với prompt. Nếu đối chiếu thất bại, khung đó trở về cách ghép cũ và hiện cảnh báo. So khớp văn bản không phát hiện được mọi mâu thuẫn ngữ nghĩa. Kiểm định ảnh và mạch truyện vẫn chạy như trước.
+
+**Tiếp tục** giữ ảnh, đánh giá và storyboard đã lưu. Compiler áp dụng khi tạo mới hoặc sửa hình. Các khung đã vẽ chỉ dùng định dạng mới sau khi được tạo lại. Thay đổi phiên bản không tự chạy lại chương.
 
 ### Hành động và môi trường trong v7.1
 
