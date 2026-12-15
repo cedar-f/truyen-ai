@@ -103,6 +103,17 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(character_design.at(design,world,"s2",["a"])["changes"],[item])
         self.assertEqual(character_design.at(design,world,"s3",["a"])["changes"][0]["status"],"lost")
 
+    def test_costume_gaps_preserve_known_details_without_inventing_losses(self):
+        form=dict(id="a",identity="Mây",period="Nay",wardrobe="Áo xanh")
+        world=dict(forms=[form,dict(form,id="b",period="Xưa",wardrobe="Áo trắng")],baseline_forms={"b":{}})
+        shots=[dict(scene_id=tag,cast=[dict(form=k,props=note)]) for tag,k,note in
+               (("s1","a","Khăn"),("s2","a","Khăn"),("s3","b","Không"))]
+        catalog=character_design.inventory(dict(direction=dict(world=world),scenes=shots),{},[])
+        self.assertEqual(catalog["a"]["storyboard"],[dict(text="Khăn",frames=["s1","s2"])])
+        self.assertEqual(catalog["b"]["costume"],"Áo trắng")
+        self.assertEqual(catalog["b"]["status"],[])
+        self.assertEqual(catalog["b"]["storyboard"],[])
+
     def test_isolated_art_lookup_only_accepts_cited_phrases_for_matching_person(self):
         path=self.one.path/"art.epub"
         with ZipFile(path,"w") as f:

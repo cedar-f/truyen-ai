@@ -139,3 +139,41 @@ def saved(run, plan):
         if data["script"] == plan["script_hash"] and data["forms_hash"] in (digest(json_text(forms)),digest(json_text(world["forms"]))):
             return data
     return {}
+
+
+def inventory(plan, design, motifs):
+    """Merge only missing form details. Never promote storyboard directions to story facts."""
+    world = plan.get("direction", {}).get("world", {})
+    looks = {row["form"]:row for row in design.get("forms", [])}
+    catalog = {}
+    for form in world.get("forms", []):
+        key = form["id"]
+        visible = [(s["scene_id"],a) for s in plan["scenes"] for a in s["cast"] if a.get("form")==key]
+        if not visible and key in world.get("baseline_forms", {}):
+            continue
+        props = {}
+        for tag, actor in visible:
+            text = actor.get("props","").strip()
+            if text and text.casefold().rstrip(".") not in {"không","không có","chưa rõ","none","unknown"}:
+                props.setdefault(text, []).append(tag)
+        look = looks.get(key, {})
+        catalog[key] = dict(name=form["identity"], period=form["period"],
+            frames=[tag for tag,_ in visible], costume=form.get("wardrobe",""),
+            accessory=look.get("accessory",""), confidence=look.get("confidence",""),
+            status=[c for c in design.get("changes", []) if c["form"]==key],
+            storyboard=[dict(text=text,frames=tags) for text,tags in props.items()],
+            suggestions=[m for m in motifs if m["form"]==key])
+    return catalog
+
+
+def supplement(run, plan, agent=None):
+    """Refresh visual memory independently of image generation and acceptance."""
+    world = plan["direction"]["world"]
+    profiles = plan.get("character_designs", {})
+    notes = art_notes(run,agent,world,profiles)
+    catalog = inventory(plan,saved(run,plan),notes)
+    file = world_bible.folder(run) / "costumes" / f"{run.number:08d}.json"
+    data = dict(script=plan["script_hash"], catalog=catalog)
+    if not file.exists() or read_json(file) != data:
+        write_json(file,data)
+    return catalog

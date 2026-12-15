@@ -21,7 +21,7 @@ Có thể lập chỉ mục EPUB ở phần thiết lập. Tệp được đọc
 
 ## Từ văn bản tới video
 
-Trong **Vật phẩm và phụ kiện**, mở từng vai để xem các thời kỳ, danh sách khung có mặt, mốc thay đổi và dẫn chứng. “Ngoài khung” chỉ mô tả điều nhìn thấy. “Chưa rõ” giữ nguyên sự bất định khi truyện chưa cho biết kết quả.
+Trong **Vật phẩm và phụ kiện**, mở từng vai để xem các thời kỳ, danh sách khung có mặt, mốc thay đổi và dẫn chứng. “Ngoài khung” chỉ mô tả điều nhìn thấy. “Chưa rõ” giữ nguyên sự bất định khi truyện chưa cho biết kết quả. Mục **Đạo cụ trong storyboard** nhóm chỉ dẫn trùng theo mã khung và tách chúng khỏi mốc sự kiện. Hồ sơ trong `world-bible/costumes` giữ cả trang phục ở mẫu gốc đã dùng khi không có bản phân tích riêng cho mẫu đó.
 
 Với truyện có nguồn nền, mức kế thừa Cao và chế độ Kết hợp hoặc Toàn bộ, bước tạo hồ sơ mỹ thuật có thể tra cứu riêng trong toàn cuốn EPUB. Tên và biệt danh dùng để chọn một số đoạn liên quan cho 9Router. Bộ lọc giữ cụm từ ngắn có trong đoạn được dẫn và khớp với tên đang tra. Gợi ý vẫn có thể sai vai hoặc thời kỳ. Studio hiển thị chúng riêng, kèm vị trí trong sách. Không sử dụng chúng để xác nhận sự kiện, chuyển chủ hay yêu cầu vẽ lại tranh cũ. Với một storyboard có sẵn, nút **Tra cứu tạo hình trong EPUB** chỉ cập nhật phần tham khảo. Muốn chốt một chi tiết cho truyện, thêm thiết lập tác giả với mốc áp dụng tương ứng.
 

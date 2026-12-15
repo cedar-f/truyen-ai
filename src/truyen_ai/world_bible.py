@@ -315,6 +315,8 @@ def remember_art(run, plan):
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),
                     style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values())))
+    from . import character_design
+    character_design.supplement(run,plan)
 
 
 def history(run):
@@ -387,7 +389,7 @@ def dashboard(run, q="", kind="", page=0):
         for row in rows:
             row["known_by"] = json.loads(row["known_by"])
         docs = db.execute("SELECT count(*),sum(layer='approved') FROM documents").fetchone()
-    migration, catalog = {}, {}
+    migration, catalog, world = {}, {}, None
     file = run.path / "image-jobs.json"
     approved = run.path / "approved.json"
     current = read_json(approved)["script_hash"] if approved.exists() else None
@@ -396,22 +398,15 @@ def dashboard(run, q="", kind="", page=0):
         if plan["script_hash"]==current:
             migration = plan.get("world_migration",{})
             world = plan.get("direction",{}).get("world")
-            if world:
-                from . import character_design
-                profiles = plan.get("character_designs", {})
-                motifs = character_design.art_notes(run, None, world, profiles)
-                actors = {f["id"]: f for f in world["forms"]}
-                for key, form in actors.items():
-                    visible = [s["scene_id"] for s in plan["scenes"]
-                               if any(a.get("form") == key for a in s["cast"])]
-                    if not visible and key in world.get("baseline_forms", {}):
-                        continue
-                    catalog[key] = dict(name=form["identity"], period=form["period"], frames=visible,
-                                        suggestions=[m for m in motifs if m["form"] == key])
     art = run.path / "studio" / "art-bible.json"
     design = read_json(art) if art.exists() else {}
     if design.get("script") != current:
         design = {}
+    if world:
+        from . import character_design
+        design = character_design.saved(run,plan)
+        notes = character_design.art_notes(run,None,world,plan.get("character_designs", {}))
+        catalog = character_design.inventory(plan,design,notes)
     return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
                 count=count, facts=rows, page=page, migration=migration, design=design, catalog=catalog,
                 kinds=KINDS, modes=MODES)

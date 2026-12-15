@@ -143,9 +143,9 @@ class Studio:
                 world = plan["direction"]["world"]
                 if not character_design.art_key(run, world):
                     raise StoryError("Cần EPUB, mức kế thừa Cao, phân tích Kết hợp hoặc Toàn bộ và truyện có nguồn nền.")
-                notes = character_design.art_notes(run, self._bible_agent(run,job), world,
-                                                   plan.get("character_designs", {}))
-                job.update(message=f"Tìm được {len(notes)} gợi ý tạo hình. Đã giữ nguyên kịch bản và tranh.")
+                catalog = character_design.supplement(run,plan,self._bible_agent(run,job))
+                count = sum(len(f["suggestions"]) for f in catalog.values())
+                job.update(message=f"Tìm được {count} gợi ý tạo hình. Đã giữ nguyên kịch bản và tranh.")
                 return
             count = self._build_bible(run,job,full=not migrate)
             if migrate:

@@ -38,11 +38,14 @@ function wardrobe(data) {
       const items=[...new Set(events.map(c=>c.item))];
       return '<details class="wb-actor"><summary>'+h(actor)+' · '+(items.length?h(items.join(", ")):"Chưa ghi nhận mốc vật phẩm")+
         '</summary>'+forms.map(f=>{
-          const look=data.design.forms?.find(r=>r.form===f.id);
+          const props=(f.storyboard||[]).map(row=>'<p><small>'+h(row.frames.join(", "))+
+            '</small><br>'+h(row.text)+'</p>').join("");
           const notes=f.suggestions.map(s=>'<li>'+h(s.phrase)+' <small>· EPUB '+
             (s.chapter?'chương '+h(s.chapter)+' · ':"")+'mục và đoạn '+h(s.source)+'</small></li>').join("");
           return '<article class="wb-row"><b>'+h(f.period)+'</b> · '+f.frames.length+' khung'+
-            (look?'<p>'+h(look.accessory)+' <small>· '+name(look.confidence)+'</small></p>':"")+
+            (f.costume?'<p>'+h(f.costume)+' <small>· Mẫu tạo hình</small></p>':"")+
+            (f.accessory?'<p>'+h(f.accessory)+' <small>· '+name(f.confidence)+'</small></p>':"")+
+            (props?'<details><summary>Đạo cụ trong storyboard · '+f.storyboard.length+' ghi chú</summary>'+props+'</details>':"")+
             events.filter(c=>c.form===f.id).map(c=>'<p><b>'+h(c.scene)+' · '+h(c.item)+' · '+name(c.status)+
               '</b><br>'+h(c.evidence)+'</p>').join("")+
             (notes?'<div class="wb-hints"><b>Gợi ý mỹ thuật từ sách</b><ul>'+notes+'</ul></div>':"")+
