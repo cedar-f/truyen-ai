@@ -1661,6 +1661,17 @@ class Studio:
         items = [item for item in run.image_jobs(plan) if item["id"] in pending and item["kind"] in kinds]
         if not items:
             return ""
+        followups = []
+        if plan.get("direction") and "shot" in kinds:
+            # Include every possible successor in the dependency graph. Only re-audit the first
+            # unchanged neighbor after a replacement; propagate if that neighbor itself needs repair.
+            for group in plan["scene_groups"].values():
+                dirty = False
+                for tag in group["shots"]:
+                    if tag in pending:
+                        dirty = True
+                    elif dirty:
+                        followups.append(run.job(plan, tag))
         rows = {row["action"]: row for row in flow["nodes"]}
         choices, guidance = {}, {}
         for kind in dict.fromkeys(item["kind"] for item in items):
@@ -1672,11 +1683,20 @@ class Studio:
 
         def check(tag):
             kind = by_tag[tag]
+            if plan.get("direction") and kind == "shot":
+                run.recheck_neighbor(plan, tag)
             return self._auto_image(run, job, tag, choices[kind], target, guidance[kind], (edits or {}).get(tag, ""))
 
-        holds = self.image_batches.run(job, step, plan, items, "auto", check)
+        def changed(tag):
+            current = run.plan()
+            return run.job_status(current, run.job(current, tag)) != "Đã duyệt"
+
+        if followups:
+            by_tag.update({item["id"]: "shot" for item in followups})
+        holds = self.image_batches.run(job, step, plan, items, "auto", check,
+                                      followups=followups, changed=changed)
         if holds:
-            remaining = len(items) - job.data["value"]["completed"]
+            remaining = job.data["value"]["total"] - job.data["value"]["completed"]
             return f"Còn {remaining} ảnh chưa duyệt. " + " ".join(holds)
         if plan.get("direction") and "shot" in kinds and not run.pending_images(run.plan()):
             return self._sequence_check(run, job)

@@ -175,6 +175,16 @@ class DirectorTest(unittest.TestCase):
         self.assertEqual(preview["scene_count"], 2)
         self.assertFalse((run.path / "published.json").exists())
         verify_video(run, preview, job)
+        before = run.plan()
+        Image.new("RGB", (240, 120), "yellow").save(fixture.image1)
+        run.import_image("s001-b01", fixture.image1, "fixture")
+        run.approve_image("s001-b01")
+        run.recheck_neighbor(before, "s001-b02")
+        current = run.plan()
+        shot = run.job(current, "s001-b02")
+        self.assertEqual(shot["file"], run.job(before, "s001-b02")["file"])
+        self.assertEqual(run.job_status(current, shot), "Chờ duyệt")
+        self.assertFalse(report(run, current))
 
     def test_director_full_redraw_keeps_references_and_excludes_faulty_composition(self):
         from unittest.mock import Mock, patch

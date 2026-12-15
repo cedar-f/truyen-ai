@@ -872,6 +872,34 @@ class ChapterRun:
             inputs.append(job["layout_file"])
         return digest(json_text(inputs))
 
+    def recheck_neighbor(self, before, tag):
+        """A changed previous image requires QA first, not an unconditional redraw."""
+        old = self.job(before, tag)
+        if not old["approved"] or old.get("needs_regeneration") or not old["file"]:
+            return
+        members = before["scene_groups"][old["group"]]["shots"]
+        index = members.index(tag)
+        if not index or old.get("image_basis") != self.shot_basis(before, old):
+            return
+        previous_tag = members[index - 1]
+        with self.store.image_lock(self.story_id):
+            plan = self.plan()
+            item = self.job(plan, tag)
+            previous = self.job(plan, previous_tag)
+            if item != old or self.job_status(plan, previous) != "Đã duyệt":
+                return
+            if self.job(before, previous_tag)["file"] == previous["file"]:
+                return
+            basis = self.shot_basis(plan, item)
+            # Prove only the previous input changed. Never silently rebase a new persona, set or brief.
+            file = previous["file"]
+            previous["file"] = self.job(before, previous_tag)["file"]
+            unchanged = item["image_basis"] == self.shot_basis(plan, item)
+            previous["file"] = file
+            if unchanged:
+                item.update(approved=False, image_basis=basis)
+                write_json(self.path / "image-jobs.json", plan)
+
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
         if not job.get("group"):
             return None
