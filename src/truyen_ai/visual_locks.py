@@ -7,6 +7,11 @@ import unicodedata
 from .design_library import BOARDS, PROP_BOARDS, prop_board_id
 
 
+def director_locked(item):
+    """A viewer's decision belongs only to this version of this frame."""
+    return bool(item.get("kind") == "shot" and item.get("file") and item.get("director_lock") == item["file"])
+
+
 # These are storyboard categories, matching the two independently uploaded boards.
 # Keep accents here. For example, "vòng" and "vọng" have very different meanings.
 _TOKENS = {

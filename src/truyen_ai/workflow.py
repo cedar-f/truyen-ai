@@ -587,6 +587,8 @@ class ChapterRun:
                           and self.style_matches(previous_plan))
             if same_script and not regenerate and same_style:
                 return previous_plan
+            if same_script and same_style and any(visual_locks.director_locked(item) for item in previous_plan["jobs"]):
+                raise StoryError("Mở khóa các khung trước khi thay toàn bộ storyboard hoặc chọn đoạn khác.")
 
             extra_jobs = previous_plan.get("extra_reference_jobs", {}) if same_style else {}
             scenes = self.scenes(approved)
@@ -809,7 +811,8 @@ class ChapterRun:
     def image_plan_hash(plan: dict) -> str:
         # Extra character samples do not affect the frames or handoff for this chapter.
         fields = {key: value for key, value in plan.items() if key != "extra_reference_jobs"}
-        fields["jobs"] = [{key: value for key, value in job.get("approved_sample", job).items() if key != "prompt_exec"}
+        fields["jobs"] = [{key: value for key, value in job.get("approved_sample", job).items()
+                           if key not in {"prompt_exec", "director_lock"}}
                           for job in plan["jobs"]]
         if "background_jobs" in fields:
             fields["background_jobs"] = {tag: {key: value for key, value in fields["background_jobs"][tag].items()
@@ -927,7 +930,8 @@ class ChapterRun:
                 unchanged = item["image_basis"] == self.shot_basis(plan,item)
                 previous["file"] = file
                 if unchanged:
-                    item.update(approved=False, image_basis=basis)
+                    # A changed predecessor alone must not reopen a viewer-locked image.
+                    item.update(approved=visual_locks.director_locked(item), image_basis=basis)
                     write_json(self.path / "image-jobs.json", plan)
                     return
 
@@ -1380,6 +1384,8 @@ class ChapterRun:
         prompt = "\n\n".join(details)
         revision_parts = [plan["script_hash"], prompt, references, job["file"], job["approved"],
                           job.get("image_basis"), job.get("needs_regeneration")]
+        if visual_locks.director_locked(job):
+            revision_parts.append("director_locked")
         revision = digest(json_text(revision_parts))
         return {
             "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
@@ -1413,6 +1419,24 @@ class ChapterRun:
             write_json(folder / "job.json", manifest)
             return folder
 
+    def set_director_lock(self, tag, revision, locked):
+        if type(locked) is not bool:
+            raise StoryError("Chọn khóa hoặc mở khóa khung.")
+        with self.store.image_lock(self.story_id):
+            plan = self.plan()
+            item = self.job(plan, tag)
+            if item["kind"] != "shot" or not item["file"]:
+                raise StoryError("Chỉ khóa được khung truyện đã có ảnh.")
+            if self.image_request(plan, item)["revision"] != revision:
+                raise StoryError("Khung vừa thay đổi. Tải lại trước khi khóa hoặc mở khóa.")
+            if locked:
+                if self.job_status(plan, item) != "Đã duyệt" or item.get("image_repair", {}).get("guard"):
+                    raise StoryError("Hoàn tất kiểm định và duyệt ảnh trước khi khóa khung.")
+                item["director_lock"] = item["file"]
+            else:
+                item.pop("director_lock", None)
+            write_json(self.path / "image-jobs.json", plan)
+
     def edit_image_prompt(self, job_id: str, prompt: str, *, expected_revision="") -> None:
         if not prompt.strip():
             raise StoryError("Prompt ảnh cần có nội dung.")
@@ -1423,6 +1447,8 @@ class ChapterRun:
                 raise StoryError("Công việc ảnh vừa thay đổi. Nạp lại trước khi sửa.")
             value = prompt.strip()
             if self.image_prompt(plan, job) != value:
+                if visual_locks.director_locked(job):
+                    raise StoryError("Mở khóa khung trước khi sửa prompt.")
                 self._keep_approved_sample(plan, job)
                 path = image_prompt_file(self.path, plan["script_hash"], job_id)
                 write_bytes(path, (value + "\n").encode("utf-8"))
@@ -1464,6 +1490,8 @@ class ChapterRun:
                 raise StoryError("Khung vừa thay đổi. Mở lại storyboard.")
             plan = self.plan()
             item = self.job(plan, job_id)
+            if visual_locks.director_locked(item):
+                raise StoryError("Mở khóa khung trước khi thay phác thảo.")
             if source is None:
                 item.pop("layout_file", None)
             else:
@@ -1486,6 +1514,8 @@ class ChapterRun:
             current = self.shot_brief(job_id)
             if revision != current["revision"]:
                 raise StoryError("Khung hoặc mẫu đã đổi. Mở lại storyboard trước khi lưu.")
+            if visual_locks.director_locked(self.job(self.plan(), job_id)):
+                raise StoryError("Mở khóa khung trước khi thay storyboard.")
             known = {row["id"] for row in current["landmarks"]}
             if not isinstance(landmarks, list) or any(not isinstance(key, str) or key not in known for key in landmarks):
                 raise StoryError("Vật mốc tương tác phải thuộc mặt bằng đã lưu. Kiểm tra Dựng bối cảnh.")
@@ -1573,6 +1603,8 @@ class ChapterRun:
         with self.store.image_lock(self.story_id):
             plan = self.plan()
             job = self.job(plan, job_id)
+            if visual_locks.director_locked(job):
+                raise StoryError("Mở khóa khung trước khi thay ảnh.")
             if self.job_status(plan, job) in IMAGE_WAIT_STATES:
                 raise StoryError("Duyệt mẫu nhân vật và bối cảnh trước khi nhập khung.")
             if expected_revision and (self.image_request(plan, job, with_previous=with_previous)["revision"] != expected_revision or

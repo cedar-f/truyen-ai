@@ -46,7 +46,7 @@ def inspect(run, plan, job, provider, options, slots, timeout):
         data = dict(targets=ids, previous=rows[max(0,start-1):start], frames=chunk,
                     following=rows[start+5:start+6], world=bible)
         prompt = GUIDE + director.compact(data)
-        key = digest(json_text([prompt, options, sequence_review.REVIEW]))
+        key = digest(json_text([prompt, options, sequence_review.LEGACY_REVIEW]))
         cache = run.path / "studio" / "cache" / f"migration-{key}.json"
         job.checkpoint(between_sections=True)
         if cache.is_file():
@@ -55,9 +55,9 @@ def inspect(run, plan, job, provider, options, slots, timeout):
             with slots.stage(job, ids[0], "reviewing"):
                 job.log("World Bible · Đối chiếu " + ids[0] + " → " + ids[-1])
                 turn = job.codex_turn(provider, prompt, options, images=[run.store.asset(s["file"]) for s in chunk],
-                                      schema=sequence_review.REVIEW, timeout=timeout, label="Đối chiếu · "+ids[0])
+                                      schema=sequence_review.LEGACY_REVIEW, timeout=timeout, label="Đối chiếu · "+ids[0])
                 result = json.loads(turn["text"])
-            validate(result, sequence_review.REVIEW, "Đối chiếu hình")
+            validate(result, sequence_review.LEGACY_REVIEW, "Đối chiếu hình")
             if any(i["frame"] not in ids or not i["evidence"].strip() or not i["fix"].strip()
                    for i in result["issues"]):
                 raise StoryError("Cần kiểm tra lại dẫn chứng ở " + ids[0])

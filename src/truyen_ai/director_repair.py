@@ -8,6 +8,7 @@ import re
 from . import action_direction, director, environment, sequence_review, world_bible, character_design
 from .contracts import NUMBER, TEXT, array, obj, validate
 from .prompt_library import image_prompt_file
+from .visual_locks import director_locked
 from .store import StoryError, digest, json_text, read_json, slug, write_json
 
 MAX_CHANGES = 2
@@ -66,6 +67,8 @@ def _budget(plan, item):
 
 def locked_reason(run, plan, item, *, alignment=False):
     tag = item["id"]
+    if director_locked(item):
+        return "Đã khóa khung. Mở khóa nếu muốn cho phép Director sửa."
     attempts, limit = _budget(plan, item)
     if attempts >= limit and not (alignment and attempts == limit and not item.get("continuity_anchor")):
         return f"Đã hết {limit} lượt đổi phương án. Xem lịch sử rồi chỉnh thủ công."
@@ -89,6 +92,7 @@ def alignments(run, plan):
     if not path.exists() or not plan.get("world_migration"):
         return {}
     report = read_json(path)
+    report = sequence_review.respect_locks(report, sequence_review.locked_frames(plan))
     fresh = report.get("revision") == run.image_plan_hash(plan)
     if not fresh and plan.get("sequence_policy") == "world_bible":
         return {}
@@ -160,6 +164,8 @@ def _cast(plan, scene, findings):
 
 def insert_anchor(run, plan, item, findings):
     """Keep both images locked. Only their cut within the preceding line may move."""
+    if director_locked(item):
+        return None
     if (not plan.get("world_migration") or item["kind"] != "shot" or not item.get("custom_prompt")
             or not item["approved"] or not findings or any(i["cause"] != "coverage" for i in findings)):
         return None
@@ -173,7 +179,7 @@ def insert_anchor(run, plan, item, findings):
         return None
     prior = plan["scenes"][index-1]
     anchor = run.job(plan, prior["scene_id"])
-    if (anchor["group"] == item["group"] and anchor["approved"] and can_split(prior)
+    if (not director_locked(anchor) and anchor["group"] == item["group"] and anchor["approved"] and can_split(prior)
             and prior["source_scene_id"] == scene["source_scene_id"] and prior["duration"] >= 3
             and prior["lines"][0]["id"] != scene["lines"][0]["id"]):
         return prior

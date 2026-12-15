@@ -33,6 +33,14 @@ export function imageReviewLabel(item) {
   if (!item.quality?.checked) return "Chờ kiểm định";
   return item.quality.issues?.length?"Cần xem":"Đạt · Chờ duyệt";
 }
+export function directorLock(data, item) {
+  if (item?.kind!=="shot" || !item.image || (!item.directorLocked && item.status!=="Đã duyệt")) return "";
+  const busy=live(data.flowJob)||live(data.imageJob);
+  const hint=busy?"Tạm dừng và đợi lưu kết quả để đổi khóa.":
+    item.directorLocked?"Giữ nguyên ảnh này. Mở khóa để chỉnh sửa.":"Khóa để Director và các lượt tự động giữ nguyên ảnh.";
+  return '<div class="actions">'+button(item.directorLocked?"Mở khóa khung":"Khóa khung","director-lock","small",item.id,busy)+
+    '<small class="muted">'+h(hint)+'</small></div>';
+}
 export function imageStatus(item) {
   const label=imageReviewLabel(item);
   return '<span class="actions" role="status"><span aria-hidden="true">'+
@@ -458,7 +466,7 @@ function imageStudio(data, ui, kind, creation=false) {
   const choice=backgrounds?field("Cụm cảnh",'<select id="scene-group-choice">'+data.sceneGroups.map(item=>
     option(item.id,[item.shots[0],imageReviewLabel(sets.get(item.background)),item.location,item.variant].filter(Boolean).join(" · "),group?.id)).join("")+'</select>'):
     field(label,'<select id="image-choice" aria-label="'+h(label)+'" data-image-kind="'+h(kind)+'">'+
-      jobs.map(item=>option(item.id,[samples?item.title:item.id,imageReviewLabel(item),samples?"":item.title,
+      jobs.map(item=>option(item.id,[samples?item.title:item.id,imageReviewLabel(item),item.directorLocked?"Đã khóa":"",samples?"":item.title,
         item.extraReference?"Mẫu bổ sung":""].filter(Boolean).join(" · "),job.id)).join("")+'</select>');
   const flags=jobs.filter(item=>item.status==="Chờ duyệt" && !imageBatchApprovable(item));
   const openSet=data.steps["2"].some(row=>row.action==="approve-sets");
@@ -487,7 +495,7 @@ function imageStudio(data, ui, kind, creation=false) {
     (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
     gallery+(locked?callout(lockMessage[job.status]):"")+
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
-    preview+qualityPanel(data,ui,job)+
+    preview+directorLock(data,job)+qualityPanel(data,ui,job)+
     (job.status==="Chờ duyệt" && !imageBatchApprovable(job)?'<p class="muted">Cần kiểm định thành công và xử lý hết lỗi trước khi duyệt.</p>':"")+
     (job.image&&canApprove&&!creation?'<div class="actions">'+
     button("Duyệt ảnh","approve-image","small primary",job.id,!imageBatchApprovable(job))+'</div>':"")+

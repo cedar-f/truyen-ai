@@ -913,6 +913,7 @@ function imageBatchItems(kind, action) {
   // Use image jobs, not scene groups. Several groups can share one background.
   return app.data.images.filter(item=>{
     if (item.kind!==kind) return false;
+    if (item.directorLocked && ["image-run-all","image-repair-all"].includes(action)) return false;
     if (action==="image-run-all") return ["Chờ ảnh","Cần tạo lại"].includes(item.status);
     if (action==="image-approve-all") return imageBatchApprovable(item);
     if (action==="image-audit-all") return item.status==="Chờ duyệt" && (!item.quality?.checked || item.quality.error);
@@ -1005,9 +1006,11 @@ function refreshImageControls() {
   if (note.textContent!==noteText) note.textContent=noteText;
   note.hidden=!noteText;
   pane.querySelector("#image-prompt-notice").hidden=!dirty;
-  pane.querySelector('[data-action="save-image-prompt"]').disabled=!dirty||busy;
+  pane.querySelector('[data-action="save-image-prompt"]').disabled=!dirty||busy||item.directorLocked;
+  const directorLock=pane.querySelector('[data-action="director-lock"]');
+  if (directorLock) directorLock.disabled=dirty||busy;
   const generate=pane.querySelector('[data-action="generate-image"]');
-  if (generate) generate.disabled=locked||dirty||busy;
+  if (generate) generate.disabled=locked||dirty||busy||item.directorLocked;
   const bundle=pane.querySelector('[data-action="bundle"]');
   if (bundle) bundle.disabled=locked||dirty;
   const copy=pane.querySelector('[data-action="copy-image-prompt"]');
@@ -1015,11 +1018,11 @@ function refreshImageControls() {
   const approve=pane.querySelector('[data-action="approve-image"]');
   if (approve) approve.disabled=locked||dirty||busy||!imageBatchApprovable(item);
   const submit=pane.querySelector('[data-form="image-upload"] button[type="submit"]');
-  if (submit) submit.disabled=locked||dirty||busy||!!submit.form.dataset.submitting;
+  if (submit) submit.disabled=locked||dirty||busy||item.directorLocked||!!submit.form.dataset.submitting;
   const repair=pane.querySelector('[data-action="image-repair-apply"]');
-  if (repair) repair.disabled=locked||dirty||busy||!imageRepairText(app.ui,item).trim();
+  if (repair) repair.disabled=locked||dirty||busy||item.directorLocked||!imageRepairText(app.ui,item).trim();
   pane.querySelectorAll('[data-action="image-audit"],[data-action="image-upscale"],[data-action="edit-image-mask"]').forEach(control=>{
-    control.disabled=locked||dirty||busy;
+    control.disabled=locked||dirty||busy||(item.directorLocked && control.dataset.action!=="image-audit");
   });
   pane.querySelectorAll('[data-form="scene-group"] button,[data-form="scene-split"] button').forEach(control=>{
     control.disabled=busy||!!control.form.dataset.submitting;
@@ -2294,6 +2297,15 @@ async function click(actionName, choice) {
       await navigator.clipboard.writeText($("#image-detailed-prompt").value); notice("Đã sao chép prompt chi tiết."); break;
     case "copy-image-repair":
       await navigator.clipboard.writeText($("#image-repair").value); notice("Đã sao chép prompt sửa."); break;
+    case "director-lock": {
+      const item=app.data.images.find(row=>row.id===choice);
+      if (!item) break;
+      const locked=!item.directorLocked;
+      await action("director-lock",{id:choice,revision:item.imageRevision,locked});
+      await loadView();
+      notice((locked?"Đã khóa khung ":"Đã mở khóa khung ")+choice+".");
+      break;
+    }
     case "approve-image": {
       const image=app.data.images.find(item=>item.id===choice);
       if (!image) break;

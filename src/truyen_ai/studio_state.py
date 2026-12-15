@@ -11,6 +11,7 @@ from .studio_flow import AI_ACTIONS, IMAGE_ACTIONS, IMAGE_CREATES, IMAGE_GATES, 
 from .video_trash import hidden_videos
 from .voices import LOCAL_ORIGINS, chosen_voice, settings as voice_settings
 from .workflow import ChapterRun
+from .visual_locks import director_locked
 
 
 def load(path: Path, default=None):
@@ -146,6 +147,7 @@ class ChapterState:
                 **job, "prompt": self.run.image_prompt(self.plan, job),
                 "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job),
                 "image": media_url(job["file"]),
+                "directorLocked": director_locked(job),
                 "detailedPrompt": request["prompt"], "imageRevision": request["revision"],
                 **({"compiler": request["compiler"]} if "compiler" in request else {}),
                 "keep": request["keep"], "change": request["change"],

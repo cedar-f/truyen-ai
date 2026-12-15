@@ -2,7 +2,7 @@
 from copy import deepcopy
 from itertools import groupby
 
-from . import action_direction, director, environment, scene_art, sequence_review
+from . import action_direction, director, environment, scene_art, sequence_review, visual_locks
 from .prompt_library import image_prompt_file
 from .store import StoryError, write_json
 
@@ -39,7 +39,7 @@ def interval(run, plan, first, last):
         tag = scene["scene_id"]
         job = run.job(plan, tag)
         group = plan["scene_groups"][job["group"]]
-        if (job.get("custom_prompt") or job.get("layout_file") or scene.get("shot_override") or
+        if (visual_locks.director_locked(job) or job.get("custom_prompt") or job.get("layout_file") or scene.get("shot_override") or
                 scene.get("landmarks") or group.get("edited") or scene.get("recall", {}).get("mode") or
                 image_prompt_file(run.path, plan["script_hash"], tag).exists()):
             raise StoryError("Giữ nguyên chỉ dẫn đã khóa ở " + tag + ". Chọn đoạn khác.")

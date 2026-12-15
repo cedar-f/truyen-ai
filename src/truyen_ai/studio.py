@@ -41,6 +41,7 @@ from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
 from .work_control import WorkStopped
 from .workflow import IMAGE_WAIT_STATES, ChapterRun
+from .visual_locks import director_locked
 
 AI_TIMEOUT_MINUTES = 60
 REPAIR_STALL_ROUNDS = 2
@@ -1577,6 +1578,7 @@ class Studio:
         if revision != request["revision"]:
             raise StoryError("Cảnh, prompt hoặc ảnh tham chiếu vừa thay đổi. Nạp lại trước khi tạo.")
         request["kind"] = item["kind"]
+        request["directorLocked"] = director_locked(item)
         return request, [run.store.asset(ref["file"]) for ref in request["references"] if ref["file"]]
 
     @staticmethod
@@ -1670,6 +1672,8 @@ class Studio:
 
     def _generate_image(self, run, job, tag, request, references, options, target, *,
                         repair="", audit=True) -> str:
+        if request.get("directorLocked"):
+            raise StoryError(f"Mở khóa khung {tag} trước khi tạo lại.")
         self._require_image_router()
         if request.get("emptyDescription"):
             raise StoryError("Mô tả ảnh trống sau khi lọc từ cần tránh. Hãy chỉnh prompt hoặc danh sách từ cần tránh.")
@@ -2004,6 +2008,8 @@ class Studio:
         status = run.job_status(plan, item)
         if status == "Đã duyệt":
             return ""
+        if director_locked(item):
+            return f"Khung {tag} đã khóa nhưng đầu vào đã đổi. Kiểm tra khung trước khi tiếp tục."
         if status in IMAGE_WAIT_STATES:
             return f"{tag} đang {status.lower()}. Xem storyboard hoặc duyệt đầu vào rồi chạy tiếp."
         if item.get("group"):
@@ -2113,6 +2119,8 @@ class Studio:
         with self.jobs.while_idle(run.story_id, include_images=True):
             plan = self._require_image_plan(ChapterState(run))
             item = run.job(plan, tag)
+            if director_locked(item):
+                raise StoryError("Mở khóa khung trước khi tạo lại.")
             request, references = self._image_inputs(run, plan, item, revision)
             flow, node, choices = self._image_step(run, item["kind"], create=True)
             target = self._video_size(flow)
@@ -2157,10 +2165,11 @@ class Studio:
             plan = self._require_image_plan(ChapterState(run))
             target = self._video_size(self._flows(run.story_id)["2"])
             limit = self.automation(run.story_id)["impactLimit"]
-            excluded, prompts, checked = set(), {}, set()
+            excluded = {item["id"] for item in run.image_jobs(plan) if director_locked(item) and operation != "audit"}
+            prompts, checked = {}, set()
             if operation != "create":
                 for item in run.image_jobs(plan):
-                    if item["kind"] != kind or run.job_status(plan, item) != "Chờ duyệt":
+                    if item["kind"] != kind or item["id"] in excluded or run.job_status(plan, item) != "Chờ duyệt":
                         continue
                     quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
                     if quality.get("checked"):
@@ -2312,6 +2321,8 @@ class Studio:
             target = self._video_size(flow)
             if upscale and not (image_review.summary(run, plan, item, target) or {}).get("canUpscale"):
                 raise StoryError("Chỉ tăng kích thước cho khung đang thiếu điểm ảnh và không có cảnh báo khác.")
+            if upscale and director_locked(item):
+                raise StoryError("Mở khóa khung trước khi tăng kích thước.")
             def perform(job):
                 if upscale:
                     self._resize_image(run, job, item, revision, target)

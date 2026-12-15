@@ -120,7 +120,8 @@ class DirectorPreviewTests(unittest.TestCase):
         self.run.review()
         self.run.approve()
         self.original = self.run.approved()
-        self.finding = dict(frame="s001-b01", cause="staging", evidence="Sai hướng", fix="Đổi góc")
+        self.finding = dict(frame="s001-b01", cause="staging", severity="error", impact=9,
+                            evidence="Sai hướng", fix="Đổi góc")
         self.wav = self.fx.data / "audio.wav"
         with wave.open(str(self.wav), "wb") as fp:
             fp.setparams((1, 2, media.RATE, 0, "NONE", "not compressed"))

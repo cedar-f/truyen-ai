@@ -501,6 +501,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 run.edit_image_prompt(text(body.get("id", ""), 100, "Mã công việc"),
                                       text(body.get("prompt", ""), 24000, "Prompt"),
                                       expected_revision=text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"))
+        elif route == "/api/director-lock":
+            with studio.jobs.while_idle(story, include_images=True):
+                run.set_director_lock(text(body.get("id", ""), 100, "Mã khung"),
+                                      text(body.get("revision", ""), 64, "Phiên bản khung"), body.get("locked"))
         elif route == "/api/image-approve":
             studio.approve_image(run, text(body.get("id", ""), 100, "Mã công việc"),
                                  text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"))

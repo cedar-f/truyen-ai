@@ -31,6 +31,13 @@ class PassageUI(unittest.TestCase):
                 page.goto(server.url, wait_until="domcontentloaded")
                 page.locator('[data-action="scope"][data-value="3"]').first.click()
                 page.locator('[data-action="flow3-tab"][data-value="storyboard"]').click()
+                for label, locked in (("Khóa khung", True), ("Mở khóa khung", False)):
+                    with page.expect_response(lambda r: r.url.endswith("/api/director-lock")) as saved:
+                        page.get_by_role("button", name=label, exact=True).first.click()
+                    self.assertTrue(saved.value.ok, saved.value.text())
+                    job = fixture.run.job(fixture.run.plan(), "s001-b01")
+                    self.assertEqual(locked, job.get("director_lock") == job["file"])
+                page.get_by_role("button", name="Khóa khung", exact=True).first.wait_for()
                 page.locator('.combat-summary [data-action="combat-settings"]').click()
                 form = page.locator('[data-form="combat-settings"]')
                 form.locator('[name="spectacle"]').select_option("epic")
