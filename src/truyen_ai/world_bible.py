@@ -312,9 +312,11 @@ def remember_art(run, plan):
                 states[(a["character_id"],s["timeline"])] = dict(
                     name=a["name"], period=s["timeline"], place=s["location"], form=a.get("form"),
                     props=a["props"], outfit=a["outfit"], source=s["scene_id"])
+    from . import environment
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),
-                    style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values())))
+                    style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values()),
+                    **environment.snapshot(plan, approved)))
     from . import character_design
     character_design.supplement(run,plan)
 

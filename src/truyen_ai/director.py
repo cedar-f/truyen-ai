@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import world_bible, character_design
+from . import world_bible, character_design, environment
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -141,6 +141,10 @@ def direct(run, agent, profiles):
         design = character_design.analyze(run, agent, world, profiles=profiles)
         for row in world["scenes"]:
             row["design"] = character_design.at(design, world, row["id"], row["residents"])
+    units, styles = environment.plan(run, agent, scenes, world, units)
+    for unit in units:
+        setting = next(s for s in world["scenes"] if s["id"] == unit["parent"])
+        unit["performance"] = {form: styles[form] for form in setting["residents"] if form in styles}
     scene_map = {s["scene_id"]: s for s in scenes}
     by_scene = {s["id"]: s for s in world["scenes"]}
     forms = {f["id"]: f for f in world["forms"]}
@@ -284,6 +288,8 @@ def expand(scenes, direction):
                            offscreen=outside, duration=unit["seconds"], camera=frame["camera"],
                            change=frame["change"], negative="\n".join(filter(None, avoid)),
                            layout=setting["layout"], axis=setting["axis"], transition=setting["transition"]))
+        if unit.get("environment"):
+            result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
         if setting.get("design"):
             visible = {a["form"] for a in cast}
             result[-1]["world_cues"] = [forms[d["form"]]["identity"] + " · " + d["signature"]
@@ -297,6 +303,9 @@ def configure_groups(groups, scenes):
     for group in groups.values():
         opening = by_id[group["shots"][0]]
         group.update(layout=opening["layout"], staging=opening["axis"])
+        if opening.get("environment"):
+            group.update(environment=opening["environment"], layout=environment.describe(opening["environment"]))
+            continue
         timeline = group["timeline"]
         if first_timeline.setdefault(group["location"], timeline) != timeline:
             group["variant"] = timeline

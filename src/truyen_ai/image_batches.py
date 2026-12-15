@@ -21,6 +21,8 @@ def image_dependencies(plan, items):
     before = {tag: set() for tag in tags}
     for group in plan.get("scene_groups", {}).values():
         members = group["shots"]
+        if group.get("previous") in tags and members and members[0] in tags:
+            before[members[0]].add(group["previous"])
         for previous, tag in zip(members, members[1:]):
             if previous in tags and tag in tags:
                 before[tag].add(previous)

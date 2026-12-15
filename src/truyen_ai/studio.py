@@ -7,7 +7,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import design_library, image_review, scene_art, script_quality
+from . import design_library, environment, image_review, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_batches import ImageBatches
@@ -1792,12 +1792,15 @@ class Studio:
         if plan.get("direction") and "shot" in kinds:
             # Include every possible successor in the dependency graph. Only re-audit the first
             # unchanged neighbor after a replacement; propagate if that neighbor itself needs repair.
-            for group in plan["scene_groups"].values():
-                dirty = False
+            positions = {s["scene_id"]: i for i, s in enumerate(plan["scenes"])}
+            dirty_tags = set(pending)
+            for group in sorted(plan["scene_groups"].values(), key=lambda g: positions[g["shots"][0]]):
+                dirty = group.get("previous") in dirty_tags
                 for tag in group["shots"]:
                     if tag in pending:
                         dirty = True
                     elif dirty:
+                        dirty_tags.add(tag)
                         followups.append(run.job(plan, tag))
         rows = {row["action"]: row for row in flow["nodes"]}
         choices, guidance = {}, {}
@@ -1933,10 +1936,9 @@ class Studio:
         if status in IMAGE_WAIT_STATES:
             return f"{tag} đang {status.lower()}. Xem storyboard hoặc duyệt đầu vào rồi chạy tiếp."
         if item.get("group"):
-            shots = plan["scene_groups"][item["group"]]["shots"]
-            index = shots.index(tag)
-            if index and run.job_status(plan, run.job(plan, shots[index - 1])) != "Đã duyệt":
-                return f"{tag} đang chờ duyệt khung {shots[index - 1]}."
+            previous = environment.predecessor(plan["scene_groups"][item["group"]], tag)
+            if previous and run.job_status(plan, run.job(plan, previous)) != "Đã duyệt":
+                return f"{tag} đang chờ duyệt khung {previous}."
         if status in {"Chờ ảnh", "Cần tạo lại"}:
             if item["kind"] == "shot" and run.reuse_recall(tag):
                 job.cache_hit()

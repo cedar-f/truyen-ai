@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import design_library, director, scene_art, style_reference, visual_locks, world_bible
+from . import design_library, director, environment, scene_art, style_reference, visual_locks, world_bible
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -767,6 +767,8 @@ class ChapterRun:
                 tag = "canh-" + split_at
                 opening = next(scene for scene in plan["scenes"] if scene["scene_id"] == split_at)
                 group = {**group, "id": tag, "shots": remaining, "staging": scene_art.opening_staging(opening)}
+                if group.get("environment"):
+                    group["previous"] = plan["scenes"][plan["scenes"].index(opening)-1]["scene_id"]
                 groups[tag] = group
                 for item in plan["jobs"]:
                     if item["id"] in remaining:
@@ -856,9 +858,9 @@ class ChapterRun:
             inputs.append(plan["style_hash"])
         scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), {})
         if scene.get("source_scene_id"):
-            members = group["shots"]
-            index = members.index(job["id"])
-            earlier = members[index - 1] if index else None
+            earlier = environment.predecessor(group, job["id"])
+            if scene.get("environment"):
+                inputs.append(scene["environment"])
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         if scene.get("world_cues"):
             inputs.append(scene["world_cues"])
@@ -885,11 +887,9 @@ class ChapterRun:
         old = self.job(before, tag)
         if not old["approved"] or old.get("needs_regeneration") or not old["file"]:
             return
-        members = before["scene_groups"][old["group"]]["shots"]
-        index = members.index(tag)
-        if not index:
+        previous_tag = environment.predecessor(before["scene_groups"][old["group"]], tag)
+        if not previous_tag:
             return
-        previous_tag = members[index - 1]
         with self.store.image_lock(self.story_id):
             plan = self.plan()
             item = self.job(plan, tag)
@@ -927,10 +927,8 @@ class ChapterRun:
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
         if not job.get("group"):
             return None
-        members = plan["scene_groups"][job["group"]]["shots"]
-        index = members.index(job["id"])
-        if index:
-            earlier = self.job(plan, members[index - 1])
+        if previous := environment.predecessor(plan["scene_groups"][job["group"]], job["id"]):
+            earlier = self.job(plan, previous)
             if self.job_status(plan, earlier) in {"Chờ duyệt", "Đã duyệt"}:
                 if earlier["approved"]:
                     return earlier
@@ -985,7 +983,7 @@ class ChapterRun:
                         changed += 1
                 elif kind == "background":
                     saved = backgrounds.get(item["id"])
-                    if (saved and saved["style"] == self.plan_style(plan)
+                    if (saved and saved["style"] == self.plan_style(plan) and saved.get("chapter", 0) <= self.number
                             and not chapter_prompt(self.path, "image-background") and self.store.asset(saved["file"]).is_file()):
                         item.update(**{key: saved[key] for key in ("file", "prompt", "origin", "version")}, approved=True)
                         if "landmarks" in saved:
@@ -1012,10 +1010,8 @@ class ChapterRun:
         if job.get("variant_of") and job["file"] and job.get("base_file") != models[0]:
             return "Cần tạo lại"
         if plan.get("direction") and job.get("group"):
-            members = plan["scene_groups"][job["group"]]["shots"]
-            index = members.index(job["id"])
-            if index:
-                earlier = self.job(plan, members[index - 1])
+            if previous := environment.predecessor(plan["scene_groups"][job["group"]], job["id"]):
+                earlier = self.job(plan, previous)
                 if (not earlier["approved"] or not earlier["file"] or not self.store.asset(earlier["file"]).is_file()
                         or earlier.get("needs_regeneration") or earlier.get("image_basis") != self.shot_basis(plan, earlier)):
                     return "Chờ khung trước"
@@ -1150,7 +1146,12 @@ class ChapterRun:
                 if props:
                     details.append("Phụ kiện xuất hiện trong chương, chỉ lấy thiết kế từng vật\n" + "\n".join(props[:8]))
         elif job["kind"] == "background":
-            details.append(render_prompt("visual-background-request"))
+            if job.get("environment"):
+                details.append("Một tranh nền trống ngang 16:9 có chiều sâu. Không chữ, không người. "
+                               "Mẫu trước chỉ cho chất liệu và mốc bền vững. Đổi ánh sáng, vùng quan sát và "
+                               "dấu vết theo trạng thái mới, không phục hồi những phần đã biến đổi.")
+            else:
+                details.append(render_prompt("visual-background-request"))
             if job.get("landmarks"):
                 details.append("Mặt bằng đã lưu\n" + "\n".join(f"{row['label']} · {row['position']}" for row in job["landmarks"]))
             if base := self.background_base(plan, job):
@@ -1525,7 +1526,9 @@ class ChapterRun:
             if repair or job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
                 if job["file"] and job.get("group") and plan.get("direction"):
                     chain = plan["scene_groups"][job["group"]]["shots"]
-                    for tag in chain[chain.index(job_id)+1:chain.index(job_id)+2]:
+                    following = chain[chain.index(job_id)+1:chain.index(job_id)+2]
+                    following += [g["shots"][0] for g in plan["scene_groups"].values() if g.get("previous") == job_id]
+                    for tag in following:
                         neighbor = self.job(plan,tag)
                         if neighbor.get("approved") and neighbor.get("image_basis")==self.shot_basis(plan,neighbor):
                             write_json(self.path/"studio"/"cuts"/(digest(tag)+".json"),
