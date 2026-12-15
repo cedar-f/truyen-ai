@@ -214,3 +214,25 @@ class DirectorTest(unittest.TestCase):
         studio._resize_image.assert_called_once()
         studio._repair_image.assert_not_called()
         run.approve_image.assert_called_once()
+
+    def test_final_bridge_uses_corrected_frames_and_rejects_edits_outside_cut(self):
+        from truyen_ai.director import reconcile
+        from types import SimpleNamespace
+        scene = dict(scene_id="s", shot="stand", location="garden", timeline="day")
+        units = [dict(beat=str(i), parent="s") for i in range(3)]
+        world = dict(forms=[], scenes=[dict(id="s", residents=[])])
+        rows = [dict(id=u["beat"], visible=[], offscreen=[], action="sit", change="turn", camera="wide")
+                for u in units]
+        checked = [(rows[:2], {}), (rows[2:], {})]
+        def request(*args, check):
+            result = dict(assessment="stand", corrections=[dict(rows[index], action="stand")])
+            check(result)
+            return result
+        agent = SimpleNamespace(request=request)
+        index = 1
+        frames, checks = reconcile(agent, checked, units, world, {"s": scene})
+        self.assertEqual(frames[1]["action"], "stand")
+        self.assertEqual(checks[0]["corrected"], ["1"])
+        index = 0
+        with self.assertRaises(StoryError):
+            reconcile(agent, checked, units, world, {"s": scene})

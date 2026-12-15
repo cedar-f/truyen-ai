@@ -1359,8 +1359,12 @@ class ChapterRun:
                 scene["equipment_boards"] = list(dict.fromkeys(equipment))
             if shot != scene["shot"]:
                 scene.update(shot=shot, shot_override=shot)
-                if plan.get("direction") and item["file"]:
-                    item.update(approved=False, needs_regeneration=True)
+                if plan.get("direction"):
+                    scene.update(change=shot, camera=shot.splitlines()[0])
+                    for person in scene["cast"]:
+                        person.pop("blocking", None)
+                    if item["file"]:
+                        item.update(approved=False, needs_regeneration=True)
                 item.update(prompt=shot, custom_prompt=True)
                 path = image_prompt_file(self.path, plan["script_hash"], job_id)
                 if path.is_file():

@@ -197,8 +197,49 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
         checked = list(pool.map(audit, range(len(batches))))
     frames = [f for chunk, _ in checked for f in chunk]
     validate_frames(frames, units, world)
+    checks = [check for _, check in checked]
+    # Parallel reviewers saw the original neighbors. Compare their *final* results before drawing.
+    if len(checked) > 1:
+        frames, bridges = reconcile(agent, checked, units, world, scene_map)
+        checks.extend(bridges)
     return dict(version=6, script_hash=approved["script_hash"], world=world, units=units, frames=frames,
-                checks=[check for _, check in checked])
+                checks=checks)
+
+
+def reconcile(agent, checked, units, world, scene_map):
+    frames = [frame for chunk, _ in checked for frame in chunk]
+    index = {unit["beat"]: i for i, unit in enumerate(units)}
+    cuts = [index[chunk[0]["id"]] for chunk, _ in checked[1:]]
+    bridges = []
+    for start in range(0, len(cuts), 4):
+        edges = cuts[start:start+4]
+        allowed = {i for edge in edges for i in (edge - 1, edge)}
+        involved = sorted({i for edge in edges for i in range(max(0, edge-2), min(len(frames), edge+2))})
+        parents = list(dict.fromkeys(units[i]["parent"] for i in involved))
+        data = dict(cuts=[[units[i-1]["beat"], units[i]["beat"]] for i in edges],
+                    scenes=[{k: scene_map[s][k] for k in ("scene_id", "shot", "location", "timeline")} for s in parents],
+                    states=[s for s in world["scenes"] if s["id"] in parents],
+                    beats=[units[i] for i in involved], frames=[frames[i] for i in involved])
+        prompt = """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
+kịch bản gốc, vị trí, tư thế đứng/ngồi/quỳ, người ngoài khung, vật cầm, góc và ánh sáng. Nếu hai phía tự
+đổi tư thế trái nhau, giữ tư thế đã xác lập. Không tự dựng thêm chuyển động để giải thích chỉ dẫn
+tự sinh. Khi chuyển thời gian, tôn trọng thời kỳ mới. Chỉ sửa mâu thuẫn thật ở ID trong cuts, xuất
+đủ các trường cho khung sửa, giữ mã form, đúng người và diễn biến nguyên văn. Không sửa khung ngữ cảnh.
+Nếu không có mâu thuẫn trả corrections rỗng. Tóm tắt bằng tiếng Việt.\n""" + compact(data)
+        def validate_bridge(result):
+            seen = set()
+            for row in result["corrections"]:
+                pos = index.get(row["id"])
+                if pos not in allowed or pos in seen:
+                    raise StoryError("Kiểm tra chuyển cảnh sửa nhầm khung.")
+                seen.add(pos)
+                validate_frames([row], [units[pos]], world)
+        first = units[edges[0]]["beat"]
+        result = agent.request("board-bridge", first, CHECK, prompt, "Đối chiếu điểm nối sau sửa", check=validate_bridge)
+        for frame in result["corrections"]:
+            frames[index[frame["id"]]] = frame
+        bridges.append(dict(first=first, assessment=result["assessment"], corrected=[x["id"] for x in result["corrections"]]))
+    return frames, bridges
 
 def expand(scenes, direction):
     by_scene = {s["scene_id"]: s for s in scenes}
