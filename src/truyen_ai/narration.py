@@ -43,5 +43,25 @@ def voice_text(run, line, profile=None):
 
 
 def caption_blocks(text):
-    lines = wrap(" ".join(text.split()), width=46, break_on_hyphens=False)
-    return ["\n".join(lines[index:index + 2]) for index in range(0, len(lines), 2)]
+    words = text.split()
+    # Minimize stranded words and prefer clause boundaries, keeping at most two lines.
+    best = {len(words): (0, [])}
+    for start in reversed(range(len(words))):
+        candidates = []
+        for end in range(start + 1, len(words) + 1):
+            chunk = " ".join(words[start:end])
+            lines = wrap(chunk, width=46, break_on_hyphens=False)
+            if len(lines) > 2 and end > start + 1:
+                break
+            score = (68 - len(chunk)) ** 2 + 360
+            if end < len(words) and not chunk.endswith((".", "?", "!", "…", ",", ":", ";")):
+                score += 750
+            if len(lines) == 2:
+                choices = [(" ".join(words[start:k]), " ".join(words[k:end])) for k in range(start+1, end)]
+                balanced = [(a, b) for a, b in choices if max(len(a), len(b)) <= 46]
+                if balanced:
+                    lines = min(balanced, key=lambda pair: abs(len(pair[0]) - len(pair[1])))
+            cost, rest = best[end]
+            candidates.append((score + cost, ["\n".join(lines), *rest]))
+        best[start] = min(candidates)
+    return best[0][1]

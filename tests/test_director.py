@@ -75,3 +75,35 @@ class DirectorTest(unittest.TestCase):
                         [("Đi cầu", 0, 1)], [("qua cầu Đi", 0, 1)]]:
             with self.assertRaises(StoryError):
                 check(invalid)
+
+    def test_cut_audio_and_captions(self):
+        from truyen_ai.media import slice_voice
+        from truyen_ai.narration import caption_blocks
+        samples = bytes(range(202))
+        self.assertEqual(b"".join(slice_voice(samples, dict(start=i/7, end=(i+1)/7))
+                                  for i in range(7)), samples)
+        for count in range(10, 60):
+            words = "một ngày đẹp trời, tôi bước qua cây cầu. ".split() * 7
+            blocks = caption_blocks(" ".join(words[:count]))
+            self.assertEqual(" ".join(blocks).split(), words[:count])
+            self.assertTrue(all(len(block.split()) > 1 and len(block.splitlines()) <= 2 for block in blocks))
+
+    def test_decoded_mp4_matches_ordered_frames(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from PIL import Image
+        from truyen_ai.media import check_exported_frames, ffmpeg, FFmpegExitError
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for i, color in enumerate(("red", "green")):
+                Image.new("RGB", (192, 108), color).save(root / f"{i}.png")
+            ffmpeg("-framerate", "1", "-i", root / "%d.png", "-r", "24", "-pix_fmt", "yuv420p",
+                   "-c:v", "libx264", root / "movie.mp4")
+            run = SimpleNamespace(store=SimpleNamespace(asset=lambda file: root / file))
+            timeline = [dict(id=i, file=i+".png", middle=int(i)*24+12) for i in ("0", "1")]
+            candidate = dict(layout="plain", video="movie.mp4", timeline=timeline)
+            check_exported_frames(run, candidate, None)
+            timeline[0]["file"] = "1.png"
+            with self.assertRaises(FFmpegExitError):
+                check_exported_frames(run, candidate, None)

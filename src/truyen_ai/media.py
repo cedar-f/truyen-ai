@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 import imageio_ffmpeg
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 from . import comic
 from .contracts import EMOTIONS, NARRATIVE_MODES
@@ -92,6 +92,42 @@ def video_review_result(run, candidate):
     return result if result.get("key") == video_review_key(run, candidate) else {}
 
 
+def full_frame(source, size):
+    """Fit the complete artwork; extend mismatched edges without cropping the subject."""
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    inside = ImageOps.contain(image, size, Image.Resampling.LANCZOS)
+    if inside.size == size:
+        return inside
+    backdrop = ImageOps.fit(image, size).filter(ImageFilter.GaussianBlur(max(size) / 35))
+    backdrop.paste(inside, ((size[0] - inside.width) // 2, (size[1] - inside.height) // 2))
+    return backdrop
+
+
+def check_exported_frames(run, candidate, cancel):
+    timeline = candidate.get("timeline")
+    if not timeline or candidate.get("layout") != "plain":
+        return
+    with tempfile.TemporaryDirectory(prefix="studio-check-") as folder:
+        points = "+".join(f"eq(n\\,{s['middle']})" for s in timeline)
+        ffmpeg("-i", run.store.asset(candidate["video"]), "-vf", f"select={points},scale=192:108",
+               "-fps_mode", "passthrough", Path(folder) / "%05d.png", cancel=cancel)
+        for index, shot in enumerate(timeline, 1):
+            snapshot = Path(folder) / f"{index:05d}.png"
+            if not snapshot.is_file():
+                raise FFmpegExitError("Thiếu khung trong video · " + shot["id"])
+            expected = full_frame(run.store.asset(shot["file"]), (192, 108))
+            with Image.open(snapshot) as actual:
+                difference = ImageChops.difference(actual.convert("RGB"), expected)
+            if max(ImageStat.Stat(difference).mean) > 22:
+                raise FFmpegExitError("Hình trong MP4 lệch với ảnh được duyệt · " + shot["id"])
+
+
+def slice_voice(samples, line):
+    count = len(samples) // 2
+    return samples[round(line.get("start", 0) * count) * 2:round(line.get("end", 1) * count) * 2]
+
+
 def verify_video(run, candidate, job):
     key = video_review_key(run, candidate)
     previous = video_review_result(run, candidate)
@@ -109,6 +145,7 @@ def verify_video(run, candidate, job):
         try:
             ffmpeg("-xerror", "-i", run.store.asset(candidate["video"]), "-map", "0:v:0", "-map", "0:a:0",
                    "-map", "0:s:0", "-c:s", "copy", "-f", "null", "-", cancel=job.cancel)
+            check_exported_frames(run, candidate, job.cancel)
         except FFmpegExitError as exc:
             error = f"Bản dựng chưa qua kiểm tra kỹ thuật. Chạy lại bước Dựng video. {exc}"
     job.checkpoint()
@@ -383,6 +420,13 @@ def render(
     width, height = VIDEO_SIZES[resolution]
     with run.store.lock(run.story_id):
         plan = run.plan()
+        directed = bool(plan.get("direction"))
+        if directed:
+            from .sequence_review import report, verify_coverage
+            verify_coverage(run, plan)
+            review = report(run, plan)
+            if not review or review["issues"]:
+                raise StoryError("Cần kiểm định và xử lý lỗi liên kết hình trước khi dựng.")
         pending = run.pending_images(plan)
         if pending:
             raise StoryError("Cần duyệt ảnh cho " + ", ".join(pending) + ".")
@@ -405,11 +449,13 @@ def render(
         target = renders / output_id
         video, subtitles = target / "chuong.mp4", target / "chuong.srt"
 
-        if force or not (video.is_file() and subtitles.is_file()):
+        manifest_path = target / "timeline.json"
+        if force or not (video.is_file() and subtitles.is_file()) or directed and not manifest_path.is_file():
             with tempfile.TemporaryDirectory(dir=renders, prefix="render-") as temporary:
                 base = Path(temporary)
                 clips, captions = [], []
                 position = 0
+                timeline = []
                 per_frame = RATE // FPS
                 frame = base / "frame.png"
                 pages = {}
@@ -431,24 +477,32 @@ def render(
                         start = position
                         turns = []
                         for line in scene["lines"]:
-                            samples = pcm(sounds[line["id"]])
+                            samples = slice_voice(pcm(sounds[line["id"]]), line)
                             end = position + len(samples) // 2
                             turns.append((position - start, end - start, line))
                             label = " ".join(line["text"].split())
                             if line.get("kind") == "binh":
                                 label = "Lời bình · " + label
                             blocks = caption_blocks(label)
-                            for block_index, block in enumerate(blocks):
-                                start_caption = position + (end - position) * block_index // len(blocks)
-                                end_caption = position + (end - position) * (block_index + 1) // len(blocks)
+                            gap = round(RATE * line.get("pause_ms", 200) / 1000) if line.get("end", 1) == 1 else 0
+                            total = sum(map(len, blocks))
+                            available = end - position + min(gap, RATE // 3)
+                            offset = 0
+                            for block in blocks:
+                                start_caption = position + available * offset // total
+                                offset += len(block)
+                                end_caption = position + available * offset // total
                                 captions.append(f"{len(captions)+1}\n{timestamp(start_caption)} --> {timestamp(end_caption)}\n{block}")
                             whole.writeframes(samples)
-                            gap = round(RATE * line.get("pause_ms", 200) / 1000)
                             whole.writeframes(b"\0" * (gap * 2))
                             position = end + gap
-                        length = position - start + SCENE_GAP
-                        frames = (length + per_frame - 1) // per_frame
-                        tail = start + frames * per_frame - position
+                        boundary = (not directed or index == len(plan["scenes"]) or
+                                    plan["scenes"][index]["source_scene_id"] != scene["source_scene_id"])
+                        first = timeline[-1]["end"] if timeline else 0
+                        limit = (position + SCENE_GAP + per_frame - 1) // per_frame if boundary else round(position / per_frame)
+                        frames = max(1, limit - first)
+                        timeline.append(dict(id=shot["id"], file=shot["file"], middle=first + frames // 2, end=first + frames))
+                        tail = (first + frames) * per_frame - position if boundary else 0
                         whole.writeframes(b"\0" * (tail * 2))
                         position += tail
                         clip = f"scene-{index:03d}.mp4"
@@ -464,7 +518,13 @@ def render(
                             scaling = f"fps={FPS},setsar=1"
                         else:
                             source = run.store.asset(shot["file"])
-                            if mode in visible_modes:
+                            if directed:
+                                image = full_frame(source, (width, height))
+                                if mode in visible_modes:
+                                    draw_scene_label(image, mode)
+                                image.save(frame)
+                                source = frame
+                            elif mode in visible_modes:
                                 source = labeled_frame(source, mode, frame, (width, height))
                             visual = ("-loop", "1", "-framerate", str(FPS), "-i", source)
                             scaling = (
@@ -486,12 +546,16 @@ def render(
                 target.mkdir(parents=True, exist_ok=True)
                 os.replace(base / "chuong.mp4", video)
                 os.replace(base / "chuong.srt", subtitles)
+                if directed:
+                    write_json(manifest_path, timeline)
 
         result = {
             "video": run.store.relative(video), "subtitles": run.store.relative(subtitles),
             "plan_hash": plan_hash, "audio_hash": audio_hash, "script_hash": plan["script_hash"],
             "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(plan), "layout": layout,
         }
+        if directed:
+            result["timeline"] = read_json(manifest_path)
         if publish:
             write_json(run.path / "published.json", result)
         return result
