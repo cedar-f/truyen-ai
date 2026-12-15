@@ -66,6 +66,10 @@ class Migration(unittest.TestCase):
         self.assertIn(sequence_review.FOCUS,reviews[0])
         self.assertEqual(self.fixture.provider.draws,before)
         self.fixture.assert_preview()
+        target["frame_composition"]="plain"
+        self.assertIn("giày dép",image_review.narrative_checks(self.run,p,target))
+        target["custom_prompt"]=True
+        self.assertNotIn("giày dép",image_review.narrative_checks(self.run,p,target))
 
     def test_inherited_defect_edit_is_bounded_and_never_edits_a_sheet(self):
         from truyen_ai.image_review import derivative_region

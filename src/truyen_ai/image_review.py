@@ -51,7 +51,12 @@ def narrative_checks(run, plan, item):
         from .studio_flow import load_flow
         flow = load_flow(run.store.story_dir(run.story_id),"2")
         layout = next((n["settings"].get("comicLayout","plain") for n in flow["nodes"] if n["action"]=="render"),"plain")
-    if layout == "plain":
+    if layout == "plain" and plan.get("sequence_policy") == "world_bible" and not item.get("custom_prompt"):
+        frame = ("Khung ngang giữ nguyên khi dựng. Cỡ hình do Director gợi ý. Nếu cử chỉ và tư thế "
+                 "rõ, mép áo hoặc một phần nhỏ của giày dép khuất ở biên ảnh chỉ ghi trong notes, "
+                 "kể cả khi gợi ý là toàn thân. Vẫn chặn sai giải phẫu, thừa chi, mất chi tiết quan trọng "
+                 "của hành động hoặc trái yêu cầu rõ ràng từ lời kể hay tác giả.\n")
+    elif layout == "plain":
         frame = ("Bản dựng giữ toàn bộ ảnh ngang, không cắt ghép trang. Cử chỉ rõ, trọn vẹn nằm sát "
                  "mép chỉ là góp ý bố cục, nếu bị cắt, sai hình thể hoặc làm mất nghĩa vẫn chặn.\n")
     if item.get("directorHistory") and not item.get("custom_prompt"):
@@ -153,7 +158,8 @@ def review_input(run, plan, item):
             from .sequence_review import FOCUS
             inputs.append(FOCUS)
         repair = item.get("image_repair", {})
-        if item["kind"] == "shot" and (repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
+        if item["kind"] == "shot" and (plan.get("sequence_policy") == "world_bible"
+                                       or repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
                                        or (item.get("directorHistory") and item.get("image_repair"))):
             inputs.append(narrative_checks(run, plan, item))
     if item["kind"] == "reference":
