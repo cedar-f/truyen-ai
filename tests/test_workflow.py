@@ -61,6 +61,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(0 < len(value) <= 132 for value in chunks))
         self.assertEqual("".join(text.split()), "".join("".join(chunks).split()))
 
+    def test_series_terms_apply_before_preview_and_save_without_changing_the_source(self):
+        from truyen_ai.visual_prompts import save_language_profile
+        folder = self.store.story_dir("ben-song")
+        save_language_profile(folder, {"script_terms_vi": {"bên bờ": "bên bến cũ", "bờ": "bến"}})
+        self.run1.read_source()
+        previews = []
+        script = self.run1.write_script(on_section=lambda part, total: previews.append(part["scenes"][0]["lines"][0]["text"]))
+        self.assertEqual(previews, ["Tôi chờ bên bến cũ."])
+        scene = script["sections"][0]["scenes"][0]
+        scene.update(title="BÊN   BỜ", shot="Nhìn về bờ.", timeline="bờ")
+        scene["lines"][0].update(text="Bên bờ!", tts_text_vi="Bên bờ.")
+        save_language_profile(folder, {"pronunciation_vi": {}})
+        self.assertTrue(self.run1.save_script(script))
+        saved = self.run1.script()["sections"][0]["scenes"][0]
+        self.assertEqual(saved["title"], "bên bến cũ")
+        self.assertEqual(saved["shot"], "Nhìn về bến.")
+        self.assertEqual(saved["timeline"], "bờ")
+        self.assertEqual(saved["lines"][0]["text"], "bên bến cũ!")
+        self.assertEqual(saved["lines"][0]["tts_text_vi"], "bên bến cũ.")
+        self.assertFalse(self.run1.save_script(script))
+        self.assertEqual(self.run1.source().strip(), "Mây chờ bên bờ.")
+
+    def test_series_terms_boundaries_and_isolation(self):
+        from truyen_ai.visual_prompts import ScriptTerms, save_language_profile
+        import unicodedata
+        name = "Hỏa Nhãn Kim Tinh"
+        folder = self.store.story_dir("ben-song")
+        save_language_profile(folder, {"script_terms_vi": {"mắt lửa": name, "đôi mắt lửa": name}})
+        self.store.add_chapter("ben-song", 2, "Hẹn", "Đôi mắt lửa.")
+        terms = self.chapter("ben-song", 2).script_terms()
+        self.assertEqual(terms(unicodedata.normalize("NFD", "Đôi MẮT lửa, mắt\nlửa.")), f"{name}, {name}.")
+        self.assertEqual(terms("mắt lửaX, xMắt lửa"), "mắt lửaX, xMắt lửa")
+        self.assertEqual(ScriptTerms({})("Đôi mắt lửa"), "Đôi mắt lửa")
+        with self.assertRaises(StoryError):
+            save_language_profile(folder, {"script_terms_vi": {"đèn": "đèn đỏ"}})
+        self.assertEqual(self.run1.script_terms()("mắt lửa"), name)
+
     def test_changed_script_requires_fresh_review(self):
         self.run1.draft()
         path = self.run1.path / "script.json"

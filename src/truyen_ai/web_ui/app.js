@@ -1607,6 +1607,7 @@ function updateMaskPreview(form) {
 }
 
 const languageFields={
+  script_terms_vi:"Cách gọi cần thay | tên chuẩn khi viết hoặc lưu kịch bản",
   glossary_vi_en:"Thuật ngữ Việt | cách gọi tiếng Anh",
   address_matrix_vi:"Người nói → người nghe | cách xưng hô",
   pronunciation_vi:"Từ trong phụ đề | cách đọc cho TTS",

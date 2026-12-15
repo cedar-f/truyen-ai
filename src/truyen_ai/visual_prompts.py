@@ -1,5 +1,6 @@
 """Series language, pronunciation and drawing preferences."""
 import re
+import unicodedata
 
 from .store import StoryError, read_json, write_json
 
@@ -66,6 +67,46 @@ def language_profile(folder):
     return read_json(path) if path.is_file() else {}
 
 
+class ScriptTerms:
+    """Story-specific spelling for authored prose. Leave source quotes and identifiers intact."""
+
+    def __init__(self, profile):
+        self.names = {}
+        for alias, name in profile.get("script_terms_vi", {}).items():
+            key = self._key(alias)
+            name = unicodedata.normalize("NFC", name.strip())
+            if not key or not name or self.names.setdefault(key, name) != name:
+                raise StoryError("Mỗi cách gọi trong kịch bản chỉ được có một tên chuẩn.")
+        # Prefer complete phrases over shorter aliases inside them. Treat punctuation literally.
+        choices = [r"\s+".join(map(re.escape, key.split())) for key in sorted(self.names, key=len, reverse=True)]
+        self.pattern = re.compile(r"(?<!\w)(?:" + "|".join(choices) + r")(?!\w)", re.I) if choices else None
+        if any(self(name) != name for name in self.names.values()):
+            raise StoryError("Tên chuẩn không được chứa cách gọi cần thay khác.")
+
+    @staticmethod
+    def _key(text):
+        return " ".join(unicodedata.normalize("NFC", text).lower().split())
+
+    def __call__(self, text):
+        if not self.pattern:
+            return text
+        return self.pattern.sub(lambda m: self.names.get(self._key(m[0]), m[0]), unicodedata.normalize("NFC", text))
+
+    def apply(self, scenes):
+        if not self.pattern:
+            return
+        for scene in scenes:
+            for key in ("title", "shot", "location"):
+                scene[key] = self(scene[key])
+            for actor in scene["cast"]:
+                for key in ("outfit", "props"):
+                    actor[key] = self(actor[key])
+            for line in scene["lines"]:
+                for key in ("text", "tts_text_vi"):
+                    if key in line:
+                        line[key] = self(line[key])
+
+
 def save_language_profile(folder, value):
     if not isinstance(value, dict):
         raise StoryError("Hồ sơ ngôn ngữ cần là một đối tượng.")
@@ -80,14 +121,18 @@ def save_language_profile(folder, value):
             or not term.strip() or len(term) > 100 or VI_MARKS.search(term) for term in bans)):
         raise StoryError("Negative prompt và danh sách từ cấm cần dùng tiếng Anh.")
     result.update(canonical_negative_en=negative.strip(), banned_terms_in_positive=list(dict.fromkeys(bans)))
-    for field in ("glossary_vi_en", "address_matrix_vi", "pronunciation_vi"):
+    for field in ("glossary_vi_en", "address_matrix_vi", "pronunciation_vi", "script_terms_vi"):
+        if field == "script_terms_vi" and field not in value:
+            result[field] = language_profile(folder).get(field, {})
+            continue
         rows = value.get(field, {})
         if not isinstance(rows, dict) or len(rows) > 120 or any(
-            not isinstance(entry, str) or not name.strip() or len(name) > 160 or len(entry) > 500
+            not isinstance(entry, str) or not isinstance(name, str) or not name.strip() or len(name) > 160 or len(entry) > 500
             or field == "glossary_vi_en" and VI_MARKS.search(entry)
             for name, entry in rows.items()
         ):
             raise StoryError("Từ điển cần tối đa 120 cặp hợp lệ. Cột thực thi của thuật ngữ dùng tiếng Anh.")
         result[field] = {name.strip(): entry.strip() for name, entry in rows.items() if entry.strip()}
+    ScriptTerms(result)
     write_json(series_path(folder), result)
     return result

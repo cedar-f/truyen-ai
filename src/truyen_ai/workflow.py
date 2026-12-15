@@ -15,7 +15,7 @@ from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_imp
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
 from .script_history import preserve_previous_review, record_review
 from .store import Store, StoryError, character_key, digest, json_text, read_json, slug, write_bytes, write_json
-from .visual_prompts import filter_positive, language_profile, series_negative
+from .visual_prompts import ScriptTerms, filter_positive, language_profile, series_negative
 
 IMAGE_WAIT_STATES = {"Chờ khung trước", "Chờ mẫu", "Chờ bối cảnh", "Chờ chọn hồi tưởng", "Chờ vật mốc"}
 
@@ -221,6 +221,7 @@ class ChapterRun:
 
     def _write_sections(self, segments: list[str], facts_by_segment: list | None = None, *,
                         on_section=None, edits=None, checkpoint=None, handoff_sources=None) -> dict:
+        terms = self.script_terms()
         scene_limit = read_json(self.path / "segments.json")["scene_limit"]
         sections = []
         previous_scene = {}
@@ -256,6 +257,7 @@ class ChapterRun:
                 scenes = script["scenes"]
             else:
                 scenes = manual["scenes"]
+            terms.apply(scenes)
             part = {"segment_id": tag, "scenes": scenes}
             sections.append(part)
             previous_scene = {
@@ -356,6 +358,9 @@ class ChapterRun:
         path = self.path / "versions" / "script-handoffs" / (revision + ".json")
         return read_json(path) if revision and path.is_file() else []
 
+    def script_terms(self):
+        return ScriptTerms(language_profile(self.store.story_dir(self.story_id)))
+
     def save_script(self, value: dict, *, locked: bool = False, expected_revision: str | None = None,
                     handoff_sources=None) -> bool:
         if not locked:
@@ -368,6 +373,9 @@ class ChapterRun:
         if expected_revision is not None and expected_revision != checksum:
             raise StoryError("Kịch bản đã thay đổi. Nạp lại bản hiện tại trước khi lưu.")
         self.validate_script(value)
+        terms = self.script_terms()
+        for section in value["sections"]:
+            terms.apply(section["scenes"])
         if handoff_sources is None:
             handoff_sources = self.script_handoff_sources(checksum)
         sources_path = self.path / "versions" / "script-handoffs" / (digest(json_text(value)) + ".json")

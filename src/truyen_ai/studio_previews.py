@@ -66,6 +66,9 @@ def edit_writing_preview(run, value, revision, script_revision):
     if not state or digest(json_text(state)) != revision:
         raise StoryError("Bản xem kịch bản đã đổi. Nạp lại trước khi lưu.")
     run.validate_script(value, partial=True)
+    terms = run.script_terms()
+    for section in value["sections"]:
+        terms.apply(section["scenes"])
     sections = value["sections"]
     prior = state["sections"]
     if len(sections) != len(prior):

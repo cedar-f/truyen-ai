@@ -137,7 +137,7 @@ def _allowed(field):
     return {field}
 
 
-def _changes(scene, issue, edits, old_values):
+def _changes(scene, issue, edits, old_values, terms):
     allowed = _allowed(issue["field"])
     changes, checked = {}, set()
     for edit in edits:
@@ -146,6 +146,8 @@ def _changes(scene, issue, edits, old_values):
             raise StoryError("Bản vá có ô trùng hoặc ngoài vị trí cần sửa.")
         target, key, schema = field_target(scene, field)
         before, after = edit["before"], edit["after"]
+        if key in {"title", "shot", "location", "outfit", "props", "text", "tts_text_vi"} and isinstance(after, str):
+            after = terms(after)
         if before != target.get(key):
             raise StoryError("Giá trị gốc của ô vừa thay đổi.")
         checked.add(field)
@@ -170,6 +172,7 @@ def apply_patches(run, part, issues, response, ledger):
     segment = part["segment_id"]
     allowed = {row["id"]: row for row in issues if row["field"] and not row.get("manual_reason")}
     candidate = deepcopy(part)
+    terms = run.script_terms()
     successes, rejected, seen, used = [], [], set(), set()
     for patch in response["patches"]:
         key = patch["issue_id"]
@@ -190,7 +193,7 @@ def apply_patches(run, part, issues, response, ledger):
             for field, (before, _) in entry["changes"].items():
                 old_values.setdefault(field, []).append(text_key(before))
         try:
-            changes = _changes(scene, issue, patch["edits"], old_values)
+            changes = _changes(scene, issue, patch["edits"], old_values, terms)
             if any((number, field) in used for field in changes):
                 raise StoryError("Một bản vá khác đã sửa ô này trong cùng vòng.")
             edited = deepcopy(scene)
