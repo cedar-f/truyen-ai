@@ -31,16 +31,21 @@ def page_groups(plan: dict) -> list[list[dict]]:
 
     def continuity(scene):
         location = slug(scene.get("location", ""))
+        motion = scene.get("motion", {})
+        presentation = motion.get("presentation", "page")
+        if presentation in ("full", "splash", "rapid"):
+            return scene["scene_id"],
         if not location or location.startswith(("khung-chu", "khong-ro", "chua-xac-dinh", "dia-diem-chua")):
             return scene["scene_id"],
         return (location, scene.get("timeline"), scene.get("narrative_mode") or "hien-tai",
-                jobs[scene["scene_id"]].get("group"))
+                jobs[scene["scene_id"]].get("group"), presentation)
 
     pages = []
     for _, consecutive in groupby(plan["scenes"], key=continuity):
         scenes = list(consecutive)
         while scenes:
-            count = 2 if len(scenes) == 4 else 3
+            pair = scenes[0].get("motion", {}).get("presentation") in {"diagonal", "split"}
+            count = 2 if pair or len(scenes) == 4 else 3
             pages.append(scenes[:count])
             scenes = scenes[count:]
     return pages
@@ -137,9 +142,47 @@ def page_boxes(scenes, size, margin, gutter, bottom):
             (middle + gutter // 2, split + gutter // 2, right, bottom)]
 
 
+def _paired_page(scenes, sources, active, size, diagonal):
+    """Two wide views. Separate them along the gutter so both subjects remain in view."""
+    width, height = size
+    page = Image.new("RGB", size, INK)
+    slope = round(height * .065) if diagonal else 0
+    line = max(2, height // 190)
+    middle = height // 2
+    for i, scene in enumerate(scenes):
+        tag = scene["scene_id"]
+        box = (0, 0, width, middle + slope) if i == 0 else (0, middle-slope, width, height)
+        with Image.open(sources[tag]) as source:
+            panel = ImageOps.exif_transpose(source).convert("RGB")
+            span = (width, box[3] - box[1])
+            # Fit the complete illustration inside the narrowest part. Extend the sides as ink washes.
+            from PIL import ImageFilter
+            base = ImageOps.fit(panel, span).filter(ImageFilter.GaussianBlur(height / 50))
+            base = Image.blend(base, Image.new("RGB", span, INK), .44)
+            scale = ImageOps.contain(panel, (width, max(1, middle-slope-line)), Image.Resampling.LANCZOS)
+            offset = round(width*(.42 if not i else .58)-scale.width/2)
+            base.paste(scale, (min(width-scale.width,max(0,offset)), 0 if not i else span[1]-scale.height))
+        if tag != active:
+            base = Image.blend(base, Image.new("RGB", span, INK), .52)
+        else:
+            active_box = box
+        mask = Image.new("L", span)
+        shape = ([(0,0),(width,0),(width,middle-slope),(0,middle+slope)] if i == 0 else
+                 [(0,slope*2),(width,0),(width,span[1]),(0,span[1])])
+        ImageDraw.Draw(mask).polygon(shape,fill=255)
+        page.paste(base, box[:2], mask)
+    draw = ImageDraw.Draw(page)
+    for color, weight in ((INK,line*3), (PAPER,line)):
+        draw.line([(0,middle+slope),(width,middle-slope)],fill=color,width=weight)
+    return page, active_box
+
+
 def _comic_base(scenes, sources, active, size, dialogue_height):
     width, height = size
     unit = height / 720
+    layout = scenes[0].get("motion", {}).get("presentation")
+    if len(scenes) == 2 and not dialogue_height and layout in ("diagonal", "split"):
+        return _paired_page(scenes, sources, active, size, layout == "diagonal")
     if len(scenes) == 1 and not dialogue_height:
         with Image.open(sources[active]) as art:
             image = ImageOps.pad(ImageOps.exif_transpose(art).convert("RGB"), size,

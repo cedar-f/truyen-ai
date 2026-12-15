@@ -64,12 +64,12 @@ def pace(units, density="normal"):
                 if 0 < i < count-3 and count >= 6:
                     phase = ("build", "rush", "peak", "echo")[i % 4]
             presentation = {"peak": "splash", "echo": "full", "build": "full", "rush": "rapid"}.get(phase, "page")
-            if phase == "rush" and i+1 < count-2:
-                presentation = "diagonal" if row["kind"] != "power" else "split"
-                if i+1 < count:
-                    rows[i+1]["pair"] = presentation
-            presentation = row.pop("pair", presentation)
             row.update(seconds=round(row["seconds"], 6), phase=phase, direction=PHASE[phase], presentation=presentation)
+        if active and count >= 4:
+            pair = "split" if rows[0]["kind"] in {"combat", "power"} else "diagonal"
+            for row in rows[:2]:
+                if row["phase"] in ("build", "rush"):
+                    row["presentation"] = pair
         output.extend(rows)
     return output
 

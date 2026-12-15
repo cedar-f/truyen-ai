@@ -406,16 +406,39 @@ def render_scene_labels(plan: dict, *, hide_thought_labels=False, hide_scene_lab
     return ("v3" if modes else "v2"), modes
 
 
-def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: str, layout: str = "comic") -> str:
+def render_output_id(plan_hash: str, audio_hash: str, labels: str, resolution: str, layout: str = "comic",
+                     effects="auto") -> str:
     width, height = VIDEO_SIZES[resolution]
+    if effects == "off":
+        labels += ":no-motion"
     if layout == "comic":
         labels = f"{labels}:{comic.COMIC_VERSION}"
     return digest(f"{labels}:{width}:{height}:{FPS}:{plan_hash}:{audio_hash}")[:16]
 
 
+def camera_effect(scene, width, height, frames, effects):
+    """Restrained camera motion on selected beats. Keep the frame count and voice clock unchanged."""
+    phase = scene.get("motion", {}).get("phase")
+    if effects == "off" or frames < 6 or phase not in {"rush", "peak", "echo"}:
+        return ""
+    border = max(4, round(width / 160))
+    if phase == "peak":
+        # A damped displacement and one gentle lift, not a flashing loop.
+        x = f"{border}*(1+0.9*exp(-n/3)*cos(n*2.2))"
+        y = f"{border}*(1+0.6*exp(-n/3)*sin(n*2.2))"
+        light = ",eq=brightness='0.065*exp(-n/2)':eval=frame"
+    else:
+        sign = 1 if phase == "rush" else -1
+        x = f"{border}+{sign*border}*(1-n/{frames})"
+        y, light = str(border), ""
+    return (f",scale={width+2*border}:{height+2*border}:flags=lanczos,"
+            f"crop={width}:{height}:'{x}':'{y}':exact=1,setsar=1" + light)
+
+
 def render(
     run: ChapterRun, log=print, *, hide_thought_labels: bool = False, hide_scene_labels: bool = False,
     publish: bool = True, resolution: str = "720p", layout: str = "comic", cancel=None, progress=None, force=False,
+    effects: str = "auto",
 ) -> dict:
     width, height = VIDEO_SIZES[resolution]
     with run.store.lock(run.story_id):
@@ -441,7 +464,7 @@ def render(
         labels, visible_modes = render_scene_labels(
             plan, hide_thought_labels=hide_thought_labels, hide_scene_labels=hide_scene_labels,
         )
-        output_id = render_output_id(plan_hash, audio_hash, labels, resolution, layout)
+        output_id = render_output_id(plan_hash, audio_hash, labels, resolution, layout, effects)
         if f"{run.number}:{output_id}" in hidden_videos(run.store, run.story_id):
             raise StoryError("Bản video này đang ở Thùng rác. Khôi phục để dùng lại.")
         renders = run.path / "renders"
@@ -531,6 +554,7 @@ def render(
                                 f"scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101820,setsar=1"
                             )
+                        scaling += camera_effect(scene, width, height, frames, effects)
                         ffmpeg(*visual,
                                "-frames:v", str(frames), "-vf", scaling, "-an", "-pix_fmt", "yuv420p",
                                "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", clip, cwd=base, cancel=cancel)

@@ -1373,6 +1373,7 @@ class Studio:
             check = video_review_result(run, state.draft) if state.draft_ok else {}
             output = render(run, log=job.log, hide_scene_labels=conf.get("sceneLabels") != "show", publish=False,
                             resolution=conf.get("resolution", "720p"), layout=conf.get("comicLayout", "comic"),
+                            effects=conf.get("motionEffects", "auto"),
                             cancel=job.cancel, progress=job.progress, force=bool(check.get("error")))
             with self.store.lock(run.story_id):
                 write_json(state.folder / "candidate.json", output)
@@ -1816,6 +1817,7 @@ class Studio:
                     candidate = render(run, log=job.log, hide_scene_labels=settings.get("sceneLabels") != "show",
                                        resolution=settings.get("resolution", "720p"),
                                        layout=settings.get("comicLayout", "comic"), publish=False,
+                                       effects=settings.get("motionEffects", "auto"),
                                        cancel=job.cancel, progress=job.progress)
                     write_json(state.folder / "candidate.json", candidate)
                     verify_video(run, candidate, job)

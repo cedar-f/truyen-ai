@@ -130,7 +130,8 @@ class ChapterState:
             return False
         labels, _ = render_scene_labels(self.plan, hide_scene_labels=config.get("sceneLabels") != "show")
         output_id = render_output_id(current["plan_hash"], current["audio_hash"], labels,
-                                     config.get("resolution", "720p"), config.get("comicLayout", "comic"))
+                                     config.get("resolution", "720p"), config.get("comicLayout", "comic"),
+                                     config.get("motionEffects", "auto"))
         return Path(current["video"]).parent.name == output_id
 
     def image_jobs(self) -> list[dict]:

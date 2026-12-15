@@ -153,6 +153,14 @@ def connect(groups, scenes):
     for previous, scene in zip(scenes, scenes[1:]):
         group = openings.get(scene["scene_id"])
         if group and scene.get("continuous") and previous["scene_id"] in endings:
+            # A fresh establishing view after an explicit time cut uses its own
+            # approved set. Don't import the resting pose or lighting from a past day.
+            if (scene.get("motion", {}).get("phase") == "build"
+                    and previous.get("motion", {}).get("phase") == "pause"
+                    and scene["environment"]["light"] != previous["environment"]["light"]):
+                scene["continuous"] = False
+                group["time_cut"] = True
+                continue
             group["previous"] = previous["scene_id"]
 
 

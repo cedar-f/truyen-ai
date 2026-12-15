@@ -61,6 +61,7 @@ CHOICES = {
     "sceneLabels": {"hide", "show"},
     "resolution": {"720p", "1080p"},
     "comicLayout": {"comic", "plain"},
+    "motionEffects": {"auto", "off"},
 }
 
 
@@ -105,6 +106,8 @@ def step_inputs(node: dict) -> dict:
         inputs["resolution"] = "1080p"
     if action == "render" and node["settings"].get("comicLayout") == "plain":
         inputs["comicLayout"] = "plain"
+    if action == "render" and node["settings"].get("motionEffects") == "off":
+        inputs["motionEffects"] = "off"
     return inputs
 
 
