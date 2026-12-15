@@ -103,7 +103,7 @@ def resolve(program, units, scenes, world, memory):
             link = bool(last and last[:2] == key[:2] and (index > lo or block["continuity"]) and
                         (index > lo or not source["reset"]))
             result.append(dict(units[index], environment=env, kind=block["kind"], intent=block["intent"],
-                               continuous=link, section=block["until"]))
+                               continuous=link, section=block["until"], environment_reset=source["reset"] and index == lo))
             last = key
     if len(result) != len(units):
         raise StoryError("Kế hoạch bối cảnh chưa phủ nhịp cuối chương.")

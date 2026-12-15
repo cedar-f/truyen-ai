@@ -54,6 +54,7 @@ KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 CHOICES = {
     "provider": {"codex", "gemini"},
     "artMode": {"local", "codex", "director", "offline"},
+    "actionDensity": {"normal", "compact", "intense"},
     "researchMode": {"saved", "web"},
     "readWorkers": {"1", "2"},
     "voiceMode": {"local", "manual"},
@@ -98,6 +99,8 @@ def step_inputs(node: dict) -> dict:
         inputs["provider"] = "gemini"
     if action == "art" and node["settings"].get("researchMode"):
         inputs["researchMode"] = node["settings"]["researchMode"]
+    if action == "art" and node["settings"].get("actionDensity"):
+        inputs["actionDensity"] = node["settings"]["actionDensity"]
     if action == "render" and node["settings"].get("resolution") == "1080p":
         inputs["resolution"] = "1080p"
     if action == "render" and node["settings"].get("comicLayout") == "plain":

@@ -7,7 +7,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import design_library, environment, image_review, scene_art, script_quality
+from . import design_library, environment, image_review, range_direction, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_batches import ImageBatches
@@ -298,6 +298,7 @@ class Studio:
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
                 "duration", "source_scene_id", "change", "offscreen", "camera", "transition",
+                "motion", "environment", "performance",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
             "cast": [{**person, "id": aliases.get(key, key)}
@@ -364,6 +365,10 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "artRevision": run.image_plan_hash(snapshot.plan) if snapshot.plan else "",
+            "passage": (snapshot.plan or {}).get("passage"),
+            "passageReview": (sequence_review.report(run, snapshot.plan, range_direction.selection(snapshot.plan))
+                              if (snapshot.plan or {}).get("passage") else {}),
             "sequenceReview": sequence_review.report(run, snapshot.plan),
             "directionChecks": (snapshot.plan or {}).get("direction", {}).get("checks", []),
             "directorLimits": {"perImage": director_repair.MAX_CHANGES, "perRun": director_repair.MAX_PER_RUN},
@@ -1348,7 +1353,7 @@ class Studio:
                 profiles = design_library.profiles(run)
                 if prepare_web and getattr(self.provider, "supports_web_research", False):
                     profiles = self._research(run, job)
-                direction = director.direct(run, run.runner, profiles) if directed else None
+                direction = director.direct(run, run.runner, profiles, density=conf.get("actionDensity", "normal")) if directed else None
                 run.prepare(local_prompts=directed or not art_codex, instructions=guidance if directed or not art_codex else "",
                             direction=direction,
                             regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint,
@@ -1725,6 +1730,47 @@ class Studio:
             run.import_image(tag, output, "upscaled", expected_revision=revision)
         job.result_saved()
 
+    def direct_range(self, run, body):
+        """Run the selected art passage only. Never render, publish or repair unrelated frames."""
+        with self.jobs.while_idle(run.story_id, all_jobs=True):
+            self._require_image_router()
+            state = ChapterState(run)
+            before = self._require_image_plan(state)
+            if body.get("revision") != run.image_plan_hash(before):
+                raise StoryError("Storyboard đã thay đổi. Tải lại trước khi chọn đoạn.")
+            resume = body.get("resume") is True
+            first, last = body.get("first"), body.get("last")
+            if resume:
+                if not before.get("passage"):
+                    raise StoryError("Chưa có đoạn đang dựng.")
+            else:
+                range_direction.interval(run, before, first, last)
+            flow = self._flows(run.story_id)["2"]
+            settings = next(n["settings"] for n in flow["nodes"] if n["action"] == "art")
+            defaults = self.get_defaults(run.story_id)
+            step = next(node for node in state.nodes("2", flow, defaults) if node["action"] == IMAGE_GATES["shot"])
+
+            def perform(job):
+                job.update(passageOnly=True, automation=self.automation(run.story_id), stage="art")
+                if not resume:
+                    agent = self._bible_agent(run, job)
+                    agent.instructions = text(body.get("guidance", ""), 4000, "Yêu cầu dàn cảnh")
+                    direction = range_direction.plan_passage(run, before, first, last, agent,
+                                                            settings.get("actionDensity", "normal"))
+                    candidate = range_direction.replace(run, before, first, last, direction)
+                    job.checkpoint()
+                    range_direction.commit(run, before, candidate)
+                    job.result_saved()
+                hold = self._directed_images(run, ChapterState(run), step, defaults, flow, job, {}, "")
+                if hold:
+                    job.update(state="waiting")
+                    return hold
+                current = run.plan()
+                world_bible.remember_art(run, current)
+                return f"Đã kiểm định {len(range_direction.selection(current))} khung trong đoạn đã chọn."
+
+            return self._image_job(run, flow, step, perform, batch="passage")
+
     def start_image_auto_batch(self, run, revisions, repairs=None, suggestions=None, *, preview=False):
         """Run chapter art only, without launching script, voice or video jobs."""
         with self.jobs.while_idle(run.story_id, include_images=True):
@@ -1781,7 +1827,8 @@ class Studio:
     def _auto_image_gate(self, run, state, step, defaults, flow, job, requested, *, chapter=False, edits=None,
                          blocked=None):
         plan = self._require_image_plan(state)
-        pending = set(run.pending_images(plan))
+        scoped = job.data.get("passageOnly")
+        pending = range_direction.pending(run, plan) if scoped else set(run.pending_images(plan))
         if plan.get("direction") and job.data.get("autoAll"):
             chapter = True
         kinds = {kind for kind in IMAGE_GATES if chapter or step["action"] in (IMAGE_GATES[kind], IMAGE_CREATES[kind])}
@@ -1794,12 +1841,13 @@ class Studio:
             # unchanged neighbor after a replacement; propagate if that neighbor itself needs repair.
             positions = {s["scene_id"]: i for i, s in enumerate(plan["scenes"])}
             dirty_tags = set(pending)
+            selected = set(range_direction.selection(plan)) if scoped else None
             for group in sorted(plan["scene_groups"].values(), key=lambda g: positions[g["shots"][0]]):
                 dirty = group.get("previous") in dirty_tags
                 for tag in group["shots"]:
                     if tag in pending:
                         dirty = True
-                    elif dirty:
+                    elif dirty and (not scoped or tag in selected):
                         dirty_tags.add(tag)
                         followups.append(run.job(plan, tag))
         rows = {row["action"]: row for row in flow["nodes"]}
@@ -1837,22 +1885,25 @@ class Studio:
         return ""
 
     def _sequence_check(self, run, job):
+        selection = range_direction.selection(run.plan()) if job.data.get("passageOnly") else None
         return sequence_review.inspect(run, self.provider, self.provider.options(QA_MODEL, QA_EFFORT),
-                                       job, self.image_batches, self._ai_timeout(run, job))
+                                       job, self.image_batches, self._ai_timeout(run, job), selection=selection)
 
     def _directed_images(self, run, state, step, defaults, flow, job, requested, instruction):
         """Drain independent work before changing the plan. Never retry a transport error here."""
         plan = self._require_image_plan(state)
         if not plan.get("direction"):
             return "Cần storyboard v6. Mở Chuẩn bị tạo hình và chọn Director trước khi chạy tự động."
+        scoped = job.data.get("passageOnly")
+        pending = range_direction.pending if scoped else lambda run, plan: run.pending_images(plan)
         holds = {}
         while True:
             job.checkpoint(between_sections=True)
             blocked, findings = {}, {}
-            anchors = director_repair.alignments(run,plan)
+            anchors = {} if scoped else director_repair.alignments(run,plan)
             if anchors:
                 findings = {key:row["issues"] for key,row in anchors.items() if key not in holds}
-            elif run.pending_images(plan):
+            elif pending(run, plan):
                 job.update(stage="images", directorCurrent="")
                 message = self._auto_image_gate(run, state, step, defaults, flow, job, requested,
                                                 chapter=True, blocked=blocked)
@@ -1871,13 +1922,14 @@ class Studio:
                                      for i in quality["issues"]]
                 if message and not blocked:
                     return message
-            if not anchors and not run.pending_images(plan):
+            if not anchors and not pending(run, plan):
                 job.checkpoint(between_sections=True)
-                report = sequence_review.report(run, plan)
+                selection = range_direction.selection(plan) if scoped else None
+                report = sequence_review.report(run, plan, selection)
                 if not report:
                     job.update(stage="sequence", value=None, directorCurrent="")
                     self._sequence_check(run, job)
-                    report = sequence_review.report(run, plan)
+                    report = sequence_review.report(run, plan, selection)
                 if not report:
                     raise StoryError("Chưa có kiểm định chuỗi khớp với storyboard hiện tại.")
                 if not report["issues"]:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import design_library, director, environment, scene_art, style_reference, visual_locks, world_bible
+from . import action_direction, design_library, director, environment, scene_art, style_reference, visual_locks, world_bible
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -860,7 +860,7 @@ class ChapterRun:
         if scene.get("source_scene_id"):
             earlier = environment.predecessor(group, job["id"])
             if scene.get("environment"):
-                inputs.append(scene["environment"])
+                inputs.extend([scene["environment"], scene.get("motion"), scene.get("performance")])
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         if scene.get("world_cues"):
             inputs.append(scene["world_cues"])
@@ -1182,6 +1182,8 @@ class ChapterRun:
         if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
             details.append(extra)
         if job["kind"] == "shot":
+            if scene and not job.get("custom_prompt") and not scene.get("shot_override") and scene.get("motion"):
+                details.append("Nhịp thị giác · chỉ minh họa đúng khoảnh khắc của khung này\n" + action_direction.brief(scene))
             if anchor := job.get("continuity_anchor"):
                 references.insert(0, dict(name=anchor["id"], role="continuity", file=anchor["file"], version=0))
                 details.append("Ảnh 1 là mốc tư thế cùng cảnh. Ưu tiên tuyệt đối tương quan chân, tay, "

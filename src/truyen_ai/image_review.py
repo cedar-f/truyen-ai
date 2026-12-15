@@ -267,6 +267,13 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
                        json_text({"memory": memory, "lines": scene["lines"]}))
     if plan.get("direction"):
         prompt += "\n\n" + PERIOD_CHECKS
+    if item.get("environment"):
+        prompt += "\nMẫu nguồn chỉ khóa nhận diện. Ưu tiên trạng thái và điều kiện mới trong mô tả."
+    if item["kind"] == "shot" and plan.get("direction") and scene.get("motion"):
+        from . import action_direction, environment
+        prompt += "\n" + environment.describe(scene["environment"])
+        if scene["motion"]["kind"] in environment.ACTIVE:
+            prompt += "\n" + action_direction.CHECK + "Chỉ kiểm tra phần thấy được ở nhịp này, không ép một ảnh chứa cả chuỗi."
     if scored:
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     if priorities := narrative_checks(run, plan, item):

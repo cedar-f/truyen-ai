@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import world_bible, character_design, environment
+from . import action_direction, world_bible, character_design, environment
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -132,7 +132,7 @@ def validate_frames(frames, units, world):
             raise StoryError(f"{frame['id']} thiếu hành động, góc máy hoặc diễn biến.")
 
 
-def direct(run, agent, profiles):
+def direct(run, agent, profiles, *, density="normal"):
     approved = run.approved()
     scenes = run.scenes(approved)
     units = beats(run, scenes)
@@ -141,7 +141,12 @@ def direct(run, agent, profiles):
         design = character_design.analyze(run, agent, world, profiles=profiles)
         for row in world["scenes"]:
             row["design"] = character_design.at(design, world, row["id"], row["residents"])
+    return stage(run, agent, approved, scenes, world, units, density)
+
+
+def stage(run, agent, approved, scenes, world, units, density="normal"):
     units, styles = environment.plan(run, agent, scenes, world, units)
+    units = action_direction.pace(units, density)
     for unit in units:
         setting = next(s for s in world["scenes"] if s["id"] == unit["parent"])
         unit["performance"] = {form: styles[form] for form in setting["residents"] if form in styles}
@@ -161,7 +166,7 @@ def direct(run, agent, profiles):
         context = [{"direction": by_scene[k], "script": scene_map[k]} for k in ids]
         start = units.index(rows[0])
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
-        prompt = """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
+        prompt = action_direction.GUIDE + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
 ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
@@ -186,7 +191,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
         previous = proposals[index-1][-2:] if index else []
         following = proposals[index+1][:2] if index+1 < len(batches) else []
         frames = proposals[index]
-        prompt = """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
+        prompt = action_direction.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
 trục nhìn và tỷ lệ nhân vật, tuổi/hình thể/quân phục đúng thời điểm, đạo cụ đúng chủ, tư thế tự nhiên.
 Kiểm tra avoid không loại bỏ trọng tâm lời kể, không gán tay trống do thiếu thông tin. Đối chiếu World Bible.
 Mỗi beat phải có một frame cùng id. Mọi residents của cảnh phải có đúng một trạng thái visible (form)
@@ -221,7 +226,7 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     if len(checked) > 1:
         frames, bridges = reconcile(agent, checked, units, world, scene_map)
         checks.extend(bridges)
-    return dict(version=7, script_hash=approved["script_hash"], world=world, units=units, frames=frames,
+    return dict(version=7, edition="7.1", density=density, script_hash=approved["script_hash"], world=world, units=units, frames=frames,
                 checks=checks)
 
 
@@ -239,7 +244,7 @@ def reconcile(agent, checked, units, world, scene_map):
                     scenes=[{k: scene_map[s][k] for k in ("scene_id", "shot", "location", "timeline")} for s in parents],
                     states=[s for s in world["scenes"] if s["id"] in parents],
                     beats=[units[i] for i in involved], frames=[frames[i] for i in involved])
-        prompt = """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
+        prompt = action_direction.CHECK + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
 kịch bản gốc, vị trí, tư thế đứng/ngồi/quỳ, người ngoài khung, vật cầm, góc và ánh sáng. Nếu hai phía tự
 đổi tư thế trái nhau, giữ tư thế đã xác lập. Không tự dựng thêm chuyển động để giải thích chỉ dẫn
 tự sinh. Khi chuyển thời gian, tôn trọng thời kỳ mới. Chỉ sửa mâu thuẫn thật ở ID trong cuts, xuất
@@ -279,17 +284,23 @@ def expand(scenes, direction):
         outside = [forms[k]["identity"] for k in frame["offscreen"]]
         if outside:
             avoid.append("Ngoài khung, không vẽ: " + ", ".join(outside) + ". Không cho thấy vị trí trống của họ.")
+        active = unit.get("kind") in environment.ACTIVE
+        if active:
+            avoid.append(action_direction.NEGATIVE)
+        axis = setting["axis"] if not active else "Nối hướng chuyển động và mốc địa hình, đổi góc theo nhịp."
         shot = "\n".join([frame["camera"], frame["action"], "Diễn biến · " + frame["change"],
-                          "Trục không gian · " + setting["axis"],
+                          "Trục không gian · " + axis,
                           *(f"{a['name']} · {a['body']} · {a['blocking']}" for a in cast)])
         index = unit["beat"].split("-b")[-1]
         result.append(dict(source, scene_id=unit["beat"], source_scene_id=unit["parent"],
                            title=source["title"] + " · " + index, cast=cast, lines=[unit], shot=shot,
                            offscreen=outside, duration=unit["seconds"], camera=frame["camera"],
                            change=frame["change"], negative="\n".join(filter(None, avoid)),
-                           layout=setting["layout"], axis=setting["axis"], transition=setting["transition"]))
+                           layout=setting["layout"], axis=axis, transition=setting["transition"]))
         if unit.get("environment"):
             result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
+            result[-1]["motion"] = action_direction.cue(unit)
+            result[-1]["environment_reset"] = unit.get("environment_reset", False)
         if setting.get("design"):
             visible = {a["form"] for a in cast}
             result[-1]["world_cues"] = [forms[d["form"]]["identity"] + " · " + d["signature"]
@@ -305,6 +316,7 @@ def configure_groups(groups, scenes):
         group.update(layout=opening["layout"], staging=opening["axis"])
         if opening.get("environment"):
             group.update(environment=opening["environment"], layout=environment.describe(opening["environment"]))
+            group["environment_reset"] = opening.get("environment_reset", False)
             continue
         timeline = group["timeline"]
         if first_timeline.setdefault(group["location"], timeline) != timeline:
@@ -315,6 +327,8 @@ def variants(run, plan, direction, previous):
     """Keep canonical cast IDs for continuity and prop boards. Bind the matching period sheet separately."""
     forms = {f["id"]: f for f in direction["world"]["forms"]}
     plan["direction"] = {field: direction[field] for field in ("version", "world", "checks")}
+    if direction.get("edition"):
+        plan["direction"].update(edition=direction["edition"], density=direction["density"])
     plan["prompt_source"] = "director"
     refs = plan["references"]
     jobs = {j["id"]: j for j in plan["jobs"]}

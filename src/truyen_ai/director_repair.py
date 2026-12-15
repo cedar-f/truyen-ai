@@ -195,6 +195,8 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         index = plan["scenes"].index(scene)
         setting, samples, forms = _cast(plan, scene, findings)
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
+        if scene.get("motion"):
+            brief.update(environment=scene["environment"], motion=scene["motion"], performance=scene["performance"])
         brief["world_bible"] = world_bible.for_scenes(run, run.scenes(run.approved()),
                                                     [scene["source_scene_id"]], director.compact(source))
         brief["design"] = character_design.at(character_design.saved(run,plan), plan["direction"]["world"],
@@ -310,6 +312,14 @@ def _split(run, plan, scene, item, cut):
     plan["jobs"].insert(plan["jobs"].index(item)+1, following)
     members = plan["scene_groups"][item["group"]]["shots"]
     members.insert(members.index(item["id"])+1, tag)
+    for group in plan["scene_groups"].values():
+        if group.get("previous") == item["id"]:
+            group["previous"] = tag
+    if scene.get("motion"):
+        from .action_direction import PHASE
+        phase = "echo" if scene["motion"]["phase"] == "peak" else "pause"
+        other["motion"].update(phase=phase, direction=PHASE[phase], presentation="full")
+        other["lines"][0].update(phase=phase, direction=PHASE[phase], presentation="full")
     return other, following
 
 
@@ -408,6 +418,9 @@ def insert_coverage(run, plan, tag, findings, reply):
     if any(j["id"] == key for j in plan["jobs"]):
         raise StoryError("Đã có khung bổ sung ở vị trí này.")
     extra = deepcopy(scene)
+    for key in ("motion", "environment", "performance", "continuous", "kind", "intent"):
+        extra.pop(key, None)
+        extra["lines"][0].pop(key, None)
     for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues"):
         extra.pop(field, None)
     extra.update(scene_id=key, director_split=True, title=scene["title"]+" · tiếp")

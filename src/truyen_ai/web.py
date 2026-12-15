@@ -313,6 +313,8 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route == "/api/direct-range":
+            return studio.direct_range(self._run(body), body)
         if route == "/api/world-bible":
             run = self._run(body)
             mode = body.get("action")
