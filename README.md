@@ -9,7 +9,7 @@ Chạy PowerShell trong thư mục dự án. Lần cài mới dùng `setup.ps1` 
 ```powershell
 .\scripts\setup.ps1
 .\scripts\run.ps1 doctor
-.\scripts\run.ps1 web --open
+.\scripts\run.ps1 web --port 8776 --open
 ```
 
 Mở [Studio trên máy này](http://127.0.0.1:8776/) nếu trình duyệt chưa mở. Giữ cửa sổ PowerShell trong khi xử lý chương. Khi đã có môi trường Python, có thể chạy thẳng lệnh cuối.
@@ -27,6 +27,12 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Chạy Flow 3 trong v6
+
+1. Bấm **Chuẩn bị tạo hình**. Khi 9Router đang bật, Studio đọc toàn chương để lập danh sách vai, thời kỳ, vị trí và trạng thái đạo cụ. Từng đoạn lời đọc được chia theo thời lượng WAV nếu đã có, hoặc theo số từ khi chưa có tiếng. Ở mục **Storyboard**, xem lời của từng khung, diễn biến, vai ngoài khung và kết quả kiểm định. Chế độ **Ngoại tuyến** giữ một khung mỗi cảnh.
+2. Bấm **Chạy tất cả ảnh chương**. Studio dùng tối đa 5 lượt tạo và 5 lượt kiểm định đồng thời. Mẫu theo thời kỳ đợi mẫu gốc. Mỗi khung đợi đúng mẫu, nền và khung liền trước trong cùng cụm được duyệt. Các nhánh độc lập tiếp tục khi một ảnh cần xem lại. Nếu 9Router báo lỗi kết nối trong lúc tạo, kiểm tra lịch sử trước khi khởi động lại để tránh tính phí trùng.
+3. Nếu đã có đủ tiếng, có thể chọn **Dựng bản xem thử** trước khi bấm chạy. Studio rà toàn bộ lời đọc và từng chuỗi ảnh, bao gồm điểm cắt giữa các cảnh. Khi có lỗi, mở báo cáo liên kết ở Flow 3 để xem ảnh, bằng chứng và cách sửa. Dựng lại sau khi sửa. Với bố cục mỗi lần một khung, Studio kiểm tra hình ở giữa mỗi đoạn MP4 với tranh đã duyệt. Chỉ bản xem thử được tạo từ nút chạy ảnh, bước duyệt cuối vẫn để người dùng quyết định.
 
 Ở **Flow 3 → Tài sản**, chốt mẫu nhân vật, gắn ảnh phụ kiện vào hồ sơ và thêm ảnh phong cách nếu có. Mở **Storyboard** để đối chiếu từng khung và sửa lựa chọn phụ kiện. Khi vẽ, Studio tự gửi các mẫu liên quan theo thứ tự và ghi rõ từng vai trò trong prompt. Khi sửa, ảnh hiện tại đi trước các mẫu.
 

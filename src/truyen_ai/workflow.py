@@ -724,7 +724,7 @@ class ChapterRun:
                         approval = old["approved"] and same_style and old["prompt"] == job["prompt"]
                         if approval or same_script:
                             job.update(file=old["file"], origin=old["origin"], approved=approval)
-                            job.update({key: old[key] for key in ("image_basis", "size", "needs_regeneration", "image_repair", "prompt_format")
+                            job.update({key: old[key] for key in ("image_basis", "base_file", "size", "needs_regeneration", "image_repair", "prompt_format")
                                         if key in old})
                     if same_script and old and old.get("layout_file"):
                         job["layout_file"] = old["layout_file"]
@@ -903,8 +903,10 @@ class ChapterRun:
         return [self.store.asset(ref["file"]) for ref in self.image_request(plan, job)["references"] if ref["file"]]
 
     def missing_references(self, plan: dict) -> list[str]:
+        stale = {j["character_id"] for j in plan["jobs"] if j.get("variant_of")
+                 and j.get("base_file") != plan["references"][j["variant_of"]]["file"]}
         return [f"ref-{key}" for key, ref in plan["references"].items()
-                if not ref["file"] or not self.store.asset(ref["file"]).is_file()]
+                if key in stale or not ref["file"] or not self.store.asset(ref["file"]).is_file()]
 
     def inherit_ready_visuals(self) -> int:
         path = self.path / "image-jobs.json"
@@ -949,6 +951,10 @@ class ChapterRun:
         models = [plan["references"][key]["file"] for key in job["references"]]
         if any(not file or not self.store.asset(file).is_file() for file in models):
             return "Chờ mẫu"
+        if job.get("group") and plan.get("direction"):
+            if any(j.get("variant_of") and j["character_id"] in job["references"]
+                   and j.get("base_file") != plan["references"][j["variant_of"]]["file"] for j in plan["jobs"]):
+                return "Chờ mẫu"
         if job.get("variant_of") and job["file"] and job.get("base_file") != models[0]:
             return "Cần tạo lại"
         if plan.get("direction") and job.get("group"):
@@ -1537,7 +1543,9 @@ class ChapterRun:
         result = {
             **continuity,
             "states": plan["states"],
-            "characters": [ref["name"] for ref in plan["references"].values()],
+            "characters": [ref["name"] for ref in plan["references"].values()
+                           if not any(j.get("variant_of") and j["character_id"] == ref["character_id"]
+                                      for j in plan.get("jobs", []))],
             "references": list(plan["references"].values()),
         }
         if "scene_groups" in plan:

@@ -6,9 +6,8 @@ import json
 import math
 import wave
 
-from . import design_library
 from .contracts import TEXT, array, obj
-from .store import StoryError, digest
+from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
 WORLD = obj(forms=array(FORM), scenes=array(obj(id=TEXT, layout=TEXT, axis=TEXT, transition=TEXT,
@@ -104,7 +103,9 @@ Không chép lại thoại, mỗi trường gọn tối đa 1-2 câu. Dữ liệ
         for s in result["scenes"]:
             if set(s["residents"]) - set(ids) or not s["layout"].strip():
                 raise StoryError(f"{s['id']} thiếu mặt bằng hoặc dùng vai chưa đăng ký.")
-    return agent.request("world", "chapter", WORLD, prompt, "Thời kỳ, nhân vật và không gian", check=validate_world)
+    result = agent.request("world", "chapter", WORLD, prompt, "Thời kỳ, nhân vật và không gian", check=validate_world)
+    # Match write_json's field ordering even on the first uncached pass.
+    return json.loads(json_text(result))
 
 def validate_frames(frames, units, world):
     ids = [u["beat"] for u in units]
@@ -116,7 +117,8 @@ def validate_frames(frames, units, world):
         visible = [a["form"] for a in frame["visible"]]
         accounted = set(visible + frame["offscreen"])
         missing = by_scene[u["parent"]] - accounted
-        if missing or accounted - forms or len(visible) != len(set(visible)) or set(visible) & set(frame["offscreen"]):
+        if (missing or accounted - forms or len(visible) != len(set(visible))
+                or len(set(frame["offscreen"])) != len(frame["offscreen"]) or set(visible) & set(frame["offscreen"])):
             raise StoryError(f"{frame['id']} sai danh sách vai hoặc thiếu {sorted(missing)}. Kiểm tra trạng thái.")
         if not all(frame[k].strip() for k in ("action", "camera", "change")):
             raise StoryError(f"{frame['id']} thiếu hành động, góc máy hoặc diễn biến.")
@@ -157,7 +159,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
 """ + compact(dict(forms=list(forms.values()), neighbors=nearby, scenes=context, beats=rows, guidance=agent.instructions))
         tag = rows[0]["beat"]
         proposed = agent.request("board", tag, BOARD, prompt, "Phân cảnh theo lời đọc")
-        return proposed["frames"]
+        return json.loads(json_text(proposed["frames"]))
 
     def audit(index):
         rows = batches[index]

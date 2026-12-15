@@ -61,6 +61,14 @@ class DirectorTest(unittest.TestCase):
         request = run.image_request(plan, run.job(plan, frame["id"]))
         self.assertIn("cổ vặn", request["prompt"])
         self.assertEqual(request["references"][0]["character_id"], role["character_id"])
+        from PIL import Image
+        Image.new("RGB", (140, 90), "#111154").save(fixture.image1)
+        run.import_image(base, fixture.image1, "fixture")
+        run.approve_image(base)
+        updated = run.plan()
+        self.assertIn(role["id"], run.missing_references(updated))
+        self.assertEqual(run.job_status(updated, run.job(updated, role["id"])), "Cần tạo lại")
+        self.assertEqual(run.job_status(updated, run.job(updated, frame["id"])), "Chờ mẫu")
 
     def test_coverage_rejects_skipped_repeated_and_reordered_speech(self):
         from types import SimpleNamespace

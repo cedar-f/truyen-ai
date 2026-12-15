@@ -890,7 +890,7 @@ function chapterImagePlan() {
   const {images,chapterReferences=[],sceneGroups=[]}=app.data;
   const approvedCast=new Set(chapterReferences.map(ref=>ref.character_id));
   const pending=images.filter(item=>item.status!=="Đã duyệt" && !item.extraReference &&
-    !(item.kind==="reference" && approvedCast.has(item.character_id)));
+    !(item.kind==="reference" && item.status!=="Cần tạo lại" && approvedCast.has(item.character_id)));
   const edits=pending.filter(item=>canRepairImage(item) && imageRepairText(app.ui,item)!==item.quality.prompt);
   const dirty=images.find(hasImagePromptDraft);
   const blank=edits.find(item=>!imageRepairText(app.ui,item).trim());
