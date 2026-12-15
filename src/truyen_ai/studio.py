@@ -7,7 +7,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import design_library, environment, image_review, range_direction, scene_art, script_quality
+from . import combat, design_library, environment, image_review, range_direction, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_batches import ImageBatches
@@ -298,7 +298,7 @@ class Studio:
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
                 "duration", "source_scene_id", "change", "offscreen", "camera", "transition",
-                "motion", "environment", "performance",
+                "motion", "environment", "performance", "combat",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
             "cast": [{**person, "id": aliases.get(key, key)}
@@ -365,6 +365,9 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "combatSettings": combat.settings(run, snapshot.script_hash) if snapshot.script_ok else None,
+            "combatLevels": combat.LEVELS,
+            "combatScenes": [s["scene_id"] for s in run.scenes(snapshot.approval)] if narrative else [],
             "artRevision": run.image_plan_hash(snapshot.plan) if snapshot.plan else "",
             "passage": (snapshot.plan or {}).get("passage"),
             "passageReview": (sequence_review.report(run, snapshot.plan, range_direction.selection(snapshot.plan))

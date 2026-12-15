@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.1
+# Truyện AI Studio v7.2
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -39,6 +39,16 @@ Với chương đã làm, chọn **Flow 3 → Storyboard → Dàn lại một đ
 Điểm 0–10 được tính cho từng nhóm có hành động, có một khung chồng giữa hai nhóm để kiểm tra mối nối. Trọng số gồm nhận diện 20%, diễn biến 20%, lực 15%, vật lý 15%, đa dạng 10%, góc máy 10% và hiệu ứng 10%. Dưới 6,5 cần chỉ rõ bằng chứng và khung cần sửa. Mọi lỗi nội dung quan trọng vẫn được xử lý độc lập với điểm. Kiểm định đoạn không thay thế kiểm định cả chương trước khi dựng.
 
 Nhịp mặc định hướng tới khoảng 2,5–3,5 giây cho một tranh hành động. Khi chia nhỏ một nhịp, Studio giữ tối thiểu 2 giây ước tính cho mỗi phần và không chia câu quá ngắn. Khi dựng, Studio căn lại các điểm cắt theo giọng thật, tính cả khoảng nghỉ cuối câu. Nếu câu ngắn hơn dự kiến và không đủ 2 giây mỗi khung, các ảnh chia đều thời gian còn lại trong câu. Lời và phụ đề không bị kéo dài.
+
+### Combat Director 7.2
+
+Sau khi duyệt kịch bản, vào **Flow 3 → Storyboard → Thiết lập chương** hoặc **Chuẩn bị tạo hình → Combat Director**. Chọn mức sáng tạo, độ hoành tráng, cường độ hiệu ứng trong tranh và giới hạn cấp độ. Mặc định Studio tự nhận diện nơi diễn ra giao đấu hoặc thi triển năng lực. Có thể chỉ định thêm mã cảnh cần nhấn mạnh. Mỗi cấu hình đi với bản kịch bản đã duyệt của riêng chương đó. Lưu không gọi 9Router và không vẽ lại ảnh. Khi kịch bản thay đổi, Studio dùng lại giá trị mặc định.
+
+**Chạy tự động đến bản xem thử** lập kế hoạch ở bước phân cảnh qua 9Router. Với storyboard đã có, **Tiếp tục** giữ nguyên công việc đã làm. Muốn áp dụng thiết lập mới cho một phần của chương, chọn **Dàn lại một đoạn**. Bản sao của đoạn được lưu trong thư mục `versions/pre-7.2-…`. Chế độ ngoại tuyến không chạy Combat Director. Tắt biên đạo chỉ giữ bước phân cảnh theo nhịp và môi trường như v7.1.
+
+Trong **World Bible → Năng lực nhân vật**, hồ sơ ghi phong cách, màu sắc, trạng thái và giới hạn theo thời kỳ. Mỗi kỹ năng có nguồn đối chiếu. Gợi ý của AI và sách nền chỉ để tham khảo. Muốn xác nhận, vào **Thêm thiết lập tác giả**, chọn **Năng lực**, dùng tên nhân vật làm chủ thể và đặt mốc hiệu lực, hé lộ, kết thúc. Chế độ **Bám sát lời** chỉ cho dùng kỹ năng có dẫn chứng trong chính nhịp ấy. **Mở rộng hợp lý** và **Điện ảnh** cho phép thể hiện năng lực đã có căn cứ với bố cục và hiệu ứng đa dạng hơn trong giới hạn của truyện.
+
+Mỗi lần phân cảnh có thêm một lượt lập kế hoạch, có thể thêm một lượt sửa khi sai dữ liệu. Từng trận được kiểm định riêng theo thứ tự khung, bên cạnh kiểm định mạch truyện. Các lượt này dùng 9Router và tận dụng bộ nhớ đệm. Điểm nhân vật, diễn biến, bản sắc, sức mạnh, hiệu ứng mỗi mục chiếm 15%, đa dạng và môi trường mỗi mục 10%, nhịp và cao trào 5%. Tổng dưới 6,5/10 hoặc một trong bốn mục bản sắc, đa dạng, hiệu ứng, nhịp đạt từ 4 trở xuống cần chỉ ra khung yếu và bằng chứng để Director sửa. Kiểm định kỹ thuật và lỗi nội dung vẫn áp dụng.
 
 ### World Bible
 

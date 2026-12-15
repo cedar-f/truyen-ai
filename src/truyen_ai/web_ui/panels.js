@@ -607,8 +607,9 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.1 · Phân cảnh qua 9Router",settings.artMode||"director")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.2 · Phân cảnh qua 9Router",settings.artMode||"director")+
       option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">')+
+      (data.combatSettings&&!editing?'<div class="actions">'+button("Combat Director · Chương "+data.chapter.number,"combat-settings","small")+'</div>':"")+
       field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Vừa phải · khoảng 2,5–3,5 giây mỗi ảnh",settings.actionDensity||"normal")+
       option("compact","Ít khung hơn",settings.actionDensity)+option("intense","Dày hơn ở cao trào",settings.actionDensity)+'</select>') : "")+
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+

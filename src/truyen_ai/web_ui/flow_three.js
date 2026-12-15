@@ -141,11 +141,64 @@ function storyboardList(rows, selected, filter) {
 }
 const shotTypes={dialogue:"Đối thoại",thought:"Nội tâm",explore:"Khám phá",chase:"Truy đuổi",combat:"Giao tranh",power:"Thần thông",climax:"Cao trào",aftermath:"Hậu quả"};
 const phases={build:"Lấy đà",rush:"Tăng tốc",peak:"Điểm nhấn",echo:"Dư chấn",pause:"Nhịp lắng"};
+const spectacle={auto:"Tự động",subtle:"Tiết chế",epic:"Hoành tráng",extreme:"Cực đại"};
+const creativity={faithful:"Bám sát lời",expanded:"Mở rộng hợp lý",cinematic:"Điện ảnh"};
+const layers={body:"Nhân vật",energy:"Năng lực",motion:"Chuyển động",impact:"Điểm nhấn",surroundings:"Môi trường",residue:"Dấu tích"};
+
+export function combatForm(data,key) {
+  const conf=data.combatSettings;
+  const select=(name,title,choices)=>field(title,'<select name="'+name+'">'+
+    Object.entries(choices).map(([v,label])=>option(v,label,conf[name])).join("")+'</select>');
+  const levels=Object.fromEntries(data.combatLevels.map((v,i)=>[i+1,(i+1)+" · "+v]));
+  return '<form class="stack" data-form="combat-settings" data-script="'+h(data.scriptRevision)+'" data-chapter-key="'+h(key)+'">'+
+    '<p class="muted">Thiết lập cho lần phân cảnh qua 9Router tiếp theo. Lưu sẽ giữ nguyên các ảnh và kịch bản đã duyệt.</p>'+
+    '<div class="field-row">'+select("mode","Biên đạo hành động",{auto:"Tự nhận diện",off:"Tắt · Giữ nhịp v7.1"})+
+    select("scale","Giới hạn cấp độ",{...levels,auto:"Tự động theo truyện"})+'</div>'+
+    '<div class="field-row">'+select("spectacle","Độ hoành tráng",spectacle)+select("creativity","Sáng tạo",creativity)+'</div>'+
+    select("effects","Hiệu ứng trong tranh",{auto:"Theo nhịp",subtle:"Tiết chế",high:"Cao"})+
+    field("Mã cảnh cần nhấn mạnh",'<input name="focus" value="'+h(conf.focus.join(", "))+'" placeholder="Để trống để tự nhận diện">')+
+    '<small class="muted">Từ '+h(data.combatScenes[0])+' đến '+h(data.combatScenes.at(-1))+'. Ngăn cách bằng dấu phẩy. Chỉ chọn cảnh có giao tranh hoặc thi triển năng lực.</small>'+
+    field("Chỉ dẫn của chương",'<textarea name="guidance" rows="5" maxlength="2400">'+h(conf.guidance)+'</textarea>')+
+    '<div class="actions"><button class="button primary">Lưu cho chương này</button></div></form>';
+}
+
+function combatOverview(data) {
+  const conf=data.combatSettings;
+  if(!conf || !data.narrativeHandoff) return "";
+  const groups=new Map();
+  for(const s of data.storyboard){
+    const c=s.combat;
+    if(!c) continue;
+    if(!groups.has(c.encounter)) groups.set(c.encounter,new Map());
+    const turns=groups.get(c.encounter);
+    if(!turns.has(c.beat)) turns.set(c.beat,{...c,shots:[]});
+    turns.get(c.beat).shots.push(s.scene_id);
+  }
+  const status=conf.mode==="off"?"Tắt":spectacle[conf.spectacle]+" · "+creativity[conf.creativity]+
+    (conf.focus.length?" · "+conf.focus.join(", "):"");
+  return '<section class="combat-summary"><div class="media-title"><div><b>Combat Director</b>'+
+    '<p class="muted">'+h(status)+'</p></div>'+button("Thiết lập chương","combat-settings","small")+'</div>'+
+    Array.from(groups.values(),turns=>{
+      const rows=Array.from(turns.values()),c=rows[0];
+      return '<details><summary>'+h(c.title)+' · '+h(data.combatLevels[c.level-1])+' · '+rows.flatMap(t=>t.shots).length+
+        ' khung</summary><p>'+h(c.goal)+'</p><ol>'+rows.map(t=>'<li><b>'+h(t.shots.join(" · "))+'</b> '+h(t.turn)+
+        '<p class="muted">'+h([t.advantage,...t.skills.map(s=>s.owner+" · "+s.name),t.vfx.residue].filter(Boolean).join(" · "))+'</p></li>').join("")+
+        '</ol><p><b>Kết quả</b> '+h(c.outcome)+'</p></details>';
+    }).join("")+'</section>';
+}
+
+function combatNotes(c) {
+  if(!c) return "";
+  return '<div class="combat-notes"><b>'+h(c.title)+' · Cấp '+h(c.level)+'</b><p>'+h(c.advantage)+'</p>'+
+    c.skills.map(s=>'<p><b>'+h(s.owner+" · "+s.name)+'</b> '+h(s.effect)+'<br><small>'+h(s.quote)+'</small></p>').join("")+
+    Object.entries(layers).filter(([k])=>c.vfx[k]).map(([k,label])=>'<p><b>'+label+'</b> '+h(c.vfx[k])+'</p>').join("")+'</div>';
+}
+
 function directionNotes(scene) {
   const e=scene.environment,m=scene.motion;
   if (!e || !m) return "";
   return '<details class="stage-notes"><summary>'+h([shotTypes[m.kind],phases[m.phase],e.area].filter(Boolean).join(" · "))+
-    '</summary><p>'+h(m.intent)+'</p><p>'+h(m.direction)+'</p><strong>Môi trường</strong><p>'+
+    '</summary><p>'+h(m.intent)+'</p><p>'+h(m.direction)+'</p>'+combatNotes(scene.combat)+'<strong>Môi trường</strong><p>'+
     h([e.landmarks,e.light,e.weather,e.state].filter(Boolean).join(" "))+'</p>'+
     scene.cast.map(a=>{const role=scene.performance?.[a.form];return role?'<p><b>'+h(a.name)+'</b> · '+
       h([role.movement,role.effects,role.limits].join(" "))+'</p>':"";}).join("")+'</details>';
@@ -174,10 +227,11 @@ function passageControls(data,selected) {
 function ratings(data) {
   const rows=data.sequenceReview?.ratings||data.passageReview?.ratings||[];
   if (!rows.length) return "";
-  const labels={identity:"Nhận diện",narrative:"Diễn biến",force:"Sức mạnh",physics:"Vật lý",variety:"Đa dạng",framing:"Góc máy",effects:"Hiệu ứng"};
+  const labels={identity:"Nhận diện",narrative:"Diễn biến",force:"Sức mạnh",physics:"Vật lý",variety:"Đa dạng",framing:"Góc máy",effects:"Hiệu ứng",
+    signature:"Bản sắc kỹ năng",pacing:"Nhịp và cao trào",environment:"Môi trường"};
   return '<details><summary>Đánh giá hành động · '+rows.length+' nhóm khung</summary>'+rows.map(row=>
-    '<p><b>'+h(row.first+" → "+row.last+" · "+row.total+"/10")+'</b><br>'+h(Object.entries(row.scores).map(([key,score])=>
-    labels[key]+" "+score).join(" · "))+'</p>').join("")+'</details>';
+    '<p><b>'+h([row.title,row.first+" → "+row.last,row.total+"/10"].filter(Boolean).join(" · "))+'</b><br>'+h(Object.entries(row.scores).map(([key,score])=>
+    labels[key]+" "+score).join(" · "))+(row.evidence?'<br><small>'+h([row.weakest,row.evidence,row.fix].filter(Boolean).join(" · "))+'</small>':"")+'</p>').join("")+'</details>';
 }
 function sceneDetails(row,data,frames,state) {
   if (!row) return "";
@@ -267,7 +321,7 @@ export function flowThree(data,state) {
         (frames?"Khung truyện":"Cảnh từ kịch bản đã duyệt")+'</h3>'+
         storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames,state)+'</div>';
   return '<section class="panel gallery-card stack">'+
-    ((frames||active==="storyboard")?passageControls(data,selected?.scene.scene_id)+ratings(data):"")+
+    ((frames||active==="storyboard")?combatOverview(data)+passageControls(data,selected?.scene.scene_id)+ratings(data):"")+
     (data.sequenceReview?.frames?'<details '+(data.sequenceReview.issues.length?"open":"")+'><summary>Kiểm tra liên kết · '+
       data.sequenceReview.frames+' khung · '+data.sequenceReview.lines+' câu · '+data.sequenceReview.issues.length+' lỗi</summary>'+
       data.sequenceReview.issues.map(i=>'<p>'+openStep(i.frame,"gemini",i.frame)+' '+h(i.evidence)+' '+h(i.fix)+'</p>').join("")+'</details>':"")+

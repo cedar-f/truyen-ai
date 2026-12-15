@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
-from . import world_bible, world_source
+from . import combat, world_bible, world_source
 from .design_library import save_profile, upload_board
 from .visual_prompts import language_profile, save_language_profile
 from .studio import Studio
@@ -315,6 +315,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         story = text(body.get("story", ""), 60, "Mã bộ")
         if route == "/api/direct-range":
             return studio.direct_range(self._run(body), body)
+        if route == "/api/combat-settings":
+            with studio.jobs.while_idle(story, all_jobs=True):
+                return combat.configure(self._run(body), body.get("scriptRevision"), body.get("options"))
         if route == "/api/world-bible":
             run = self._run(body)
             mode = body.get("action")

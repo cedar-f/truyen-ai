@@ -6,7 +6,7 @@ import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairI
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
-import {directorLog, flowThree, productionBar, visualTabs} from "/flow_three.js";
+import {combatForm, directorLog, flowThree, productionBar, visualTabs} from "/flow_three.js";
 import {bibleView} from "/world_bible.js";
 
 const $ = selector => document.querySelector(selector);
@@ -1747,6 +1747,9 @@ async function click(actionName, choice) {
       break;
     }
     case "flow3-preview": await startPreview(choice); break;
+    case "combat-settings":
+      showDialog("Combat Director · Chương "+app.chapter,combatForm(app.data,chapterKey()));
+      break;
     case "direct-range": {
       if (app.ui.startingImages||live(app.flowJob)||live(app.imageJob)) break;
       const body={revision:app.data.artRevision,resume:choice==="resume"};
@@ -2351,6 +2354,18 @@ async function submit(form, submitter) {
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
     case "wb-search": await openBible(0,values.q,values.kind);break;
+    case "combat-settings": {
+      const key=chapterKey();
+      if(form.dataset.chapterKey!==key) throw Error("Chương đã đổi. Mở lại thiết lập.");
+      values.focus=values.focus.trim().split(/[\s,]+/).filter(Boolean);
+      await action("combat-settings",{scriptRevision:form.dataset.script,options:values});
+      if(key===chapterKey()){
+        modal.close();
+        await loadView();
+        notice("Đã lưu cho lần phân cảnh tiếp theo của chương này.");
+      }
+      break;
+    }
     case "wb-book": {
       if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
       const file=form.elements.file.files[0];

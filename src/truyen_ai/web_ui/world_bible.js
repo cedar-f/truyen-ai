@@ -1,6 +1,7 @@
 import {h, button, option, field, callout} from "/panels.js";
 
 const names={character:"Nhân vật",relationship:"Quan hệ",event:"Sự kiện",location:"Địa điểm",rule:"Quy luật",
+  ability:"Năng lực",script:"Lời đã duyệt",
   secret:"Bí mật",state:"Trạng thái",item:"Vật phẩm",design:"Tạo hình",original:"Sáng tác mới",
   adaptation:"Chuyển thể",retelling:"Phóng tác",prequel:"Tiền truyện",sequel:"Hậu truyện",parallel:"Vũ trụ song song",
   source:"Văn bản nguồn",approved:"Kịch bản đã duyệt",author:"Tác giả",explicit:"Đã nêu",reported:"Theo lời kể",
@@ -54,6 +55,16 @@ function wardrobe(data) {
     }).join("")+'</details>';
 }
 
+function abilities(data) {
+  const rows=Object.values(data.abilities||{});
+  return '<details class="wb-wardrobe"><summary>Năng lực nhân vật · '+rows.length+' hình thái</summary>'+
+    '<p class="muted">Hồ sơ theo thời kỳ được lập khi phân cảnh. Để dùng một gợi ý, tác giả cần khóa dữ kiện thuộc nhóm Năng lực với đúng tên nhân vật.</p>'+
+    rows.map(r=>'<article class="wb-row"><h3>'+h(r.name)+' · Cấp tối đa '+h(r.ceiling)+'</h3><small>'+h(r.period)+'</small>'+
+      '<p>'+h([r.style,r.palette,r.signature].join(" · "))+'</p><p>'+h([r.state,r.limits].join(" · "))+'</p>'+
+      r.skills.map(s=>'<p><b>'+h(s.name)+'</b> · '+name(s.status)+' · '+h(s.effect)+
+        '<br><small>'+h([s.chapter?"Ch. "+s.chapter:"",s.origin,s.quote].filter(Boolean).join(" · "))+'</small></p>').join("")+'</article>').join("")+'</details>';
+}
+
 export function bibleView(data,chapter,term,kind) {
   const s=data.settings, m=data.migration, d=data.design, book=data.books;
   const list=data.facts.length?facts(data.facts):callout("Chưa có dữ kiện phù hợp tại mốc này.","info");
@@ -62,7 +73,7 @@ export function bibleView(data,chapter,term,kind) {
     button("Sau","wb-page","small",String(data.page+1),data.count<=(data.page+1)*40)+'</div>';
   return '<div id="world-bible" class="stack"><div class="wb-summary"><strong>'+data.docs+' chương đã đọc</strong><span>'+
     data.approved+' kịch bản đã duyệt</span><span>'+data.count+' dữ kiện phù hợp đến chương '+chapter+'</span></div>'+
-    wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
+    abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
     '<form class="stack" data-form="wb-config"><div class="field-row">'+field("Loại truyện",select("mode",data.modes,s.mode))+
     field("Tác phẩm nền",'<input name="base" maxlength="300" value="'+h(s.base)+'">')+'</div><div class="field-row">'+
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+
