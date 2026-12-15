@@ -1,4 +1,4 @@
-# Truyện AI Studio v7
+# Truyện AI Studio v7.1
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,16 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Hành động và môi trường trong v7.1
+
+Khi lập storyboard mới bằng Director qua 9Router, Studio phân loại từng đoạn lời kể, chọn khu vực, ánh sáng và trạng thái của địa danh. Dấu tích lâu dài ở cùng khu vực và thời kỳ được lưu từ những tranh đã duyệt. Hiệu ứng thoáng qua chỉ mô tả trong từng khung. World Bible hiển thị trạng thái môi trường và phong cách chuyển động của các vai theo thời kỳ.
+
+Trong **Flow 3 → Chuẩn bị tạo hình**, chọn mật độ nhịp hành động. Số khung còn phụ thuộc số từ, thời lượng và ý nghĩa lời kể. Tăng mật độ có thể tăng số lượt tạo và kiểm định qua 9Router. Bố cục trang truyện dùng ô chéo, ô đôi và khung tràn trang. Ở chế độ một ảnh toàn màn hình, Studio vẫn giữ chuyển cảnh nhanh và hiệu ứng máy ngắn. Có thể tắt hiệu ứng trong cấu hình bước dựng video.
+
+Với chương đã làm, chọn **Flow 3 → Storyboard → Dàn lại một đoạn**, chọn khung đầu và điểm kết thúc cụm, nhập chỉ dẫn nếu cần. Nút **Dàn lại và tạo ảnh đoạn này** dùng 9Router, sao lưu kế hoạch vào thư mục `versions/pre-7.1-…` trong chương rồi thay tranh trong đoạn đã chọn, gồm cả tranh đã duyệt. Ảnh gốc vẫn còn trong thư mục tài sản. Các khung có chỉ dẫn thủ công được bảo vệ. **Tiếp tục đoạn đã chọn** chạy những việc còn thiếu và kiểm định lại chuỗi. Thao tác này dừng ở phần ảnh. Muốn dựng đến bản xem thử, dùng nút chạy tự động của chương.
+
+Điểm 0–10 được tính cho từng nhóm có hành động, có một khung chồng giữa hai nhóm để kiểm tra mối nối. Trọng số gồm nhận diện 20%, diễn biến 20%, lực 15%, vật lý 15%, đa dạng 10%, góc máy 10% và hiệu ứng 10%. Dưới 6,5 cần chỉ rõ bằng chứng và khung cần sửa. Mọi lỗi nội dung quan trọng vẫn được xử lý độc lập với điểm. Kiểm định đoạn không thay thế kiểm định cả chương trước khi dựng.
 
 ### World Bible
 

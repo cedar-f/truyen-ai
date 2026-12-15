@@ -38,6 +38,16 @@ Nêu bằng chứng tại vùng cụ thể. Lỗi vốn có ở mẫu gốc cầ
 sai bố cục toàn khung dùng FULL_REGEN. Không ép ảnh có thêm người, đạo cụ khi chỉ được nhắc qua lời kể."""
 
 
+PERFORMANCE_CHECKS = """Ưu tiên đọc được diễn biến khi xem cả chuỗi. Với khung hành động, chỉ báo
+lỗi diễn xuất hoặc dàn cảnh nếu đổi nghĩa, mất chủ thể, sai trục làm khó hiểu, đứng yên qua nhiều
+nhịp, sai điểm va chạm cốt lõi ở cao trào, hoặc biến dạng rõ ràng. Đối chiếu giai đoạn hiện tại
+với nhịp trước, không ép một ảnh tĩnh thể hiện từng thời điểm. Góc máy, tay trái hay phải, độ gập
+khuỷu gối, ngón chân vừa rời hay còn chạm đất, mức bụi và ánh sáng chỉ là gợi ý nếu không đổi nghĩa.
+Nếu chuyển động, hướng và lực vẫn rõ, các khác biệt ấy chỉ ghi trong notes. Không bắt chỉnh ảnh
+theo hình dung riêng. Vẫn chặn mâu thuẫn lời kể, biến dạng, sai vai, trang phục, đạo cụ, mất diễn
+biến quan trọng và yêu cầu cụ thể do tác giả đã chốt. Không suy từ cử chỉ bị che thành sai giải phẫu."""
+
+
 def narrative_checks(run, plan, item):
     """Separate authorial requirements from incidental pose choices invented by the director."""
     if not plan.get("direction") or item["kind"] != "shot":
@@ -45,6 +55,8 @@ def narrative_checks(run, plan, item):
     scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
     source = next((s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"]), {})
     original = {k: source.get(k) for k in ("title", "shot", "cast")}
+    if scene.get("motion") and not item.get("custom_prompt"):
+        original.pop("shot")
     frame = ""
     layout = item.get("frame_composition")
     if not layout and item["id"] in plan.get("world_migration",{}).get("changed",[]):
@@ -157,6 +169,9 @@ def review_input(run, plan, item):
         if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
             from .sequence_review import FOCUS
             inputs.append(FOCUS)
+        if item["kind"] == "shot" and any(
+                s.get("motion") and s["scene_id"] == item["id"] for s in plan["scenes"]):
+            inputs.append(PERFORMANCE_CHECKS)
         repair = item.get("image_repair", {})
         if item["kind"] == "shot" and (plan.get("sequence_policy") == "world_bible"
                                        or repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
@@ -281,6 +296,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
         from .sequence_review import FOCUS
         prompt += "\n\n" + FOCUS + " Ghi sai khác nhỏ vào notes."
+    if item["kind"] == "shot" and plan.get("direction") and scene.get("motion"):
+        prompt += "\n\n" + PERFORMANCE_CHECKS
     guard = item.get("image_repair", {}).get("guard")
     if guard:
         baseline = run.store.asset(guard["item"]["file"])

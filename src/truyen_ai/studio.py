@@ -1752,7 +1752,7 @@ class Studio:
             step = next(node for node in state.nodes("2", flow, defaults) if node["action"] == IMAGE_GATES["shot"])
 
             def perform(job):
-                job.update(passageOnly=True, automation=self.automation(run.story_id), stage="art")
+                job.update(passageOnly=True, canPausePassage=True, automation=self.automation(run.story_id), stage="art")
                 if not resume:
                     agent = self._bible_agent(run, job)
                     agent.instructions = text(body.get("guidance", ""), 4000, "Yêu cầu dàn cảnh")
@@ -2024,7 +2024,7 @@ class Studio:
                 return f"Tham chiếu của {tag} vừa đổi. Kiểm định lại trước khi duyệt."
             _, hold = image_review.finish_repair(run, item, quality, job)
             if hold:
-                if job.data.get("previewOnly") and item.get("image_repair", {}).get("guard"):
+                if (job.data.get("previewOnly") or job.data.get("passageOnly")) and item.get("image_repair", {}).get("guard"):
                     restored = run.plan()
                     prior = image_review.summary(run, restored, run.job(restored, tag), target, impact_limit=limit)
                     if prior and not prior["checked"]:
@@ -2051,7 +2051,7 @@ class Studio:
                 job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
                 return ""
             if quality["repairScope"] == "FIX_BASE_ASSET":
-                if (job.data.get("previewOnly") and (box := image_review.derivative_region(item,quality))
+                if ((job.data.get("previewOnly") or job.data.get("passageOnly")) and (box := image_review.derivative_region(item,quality))
                         and not image_prompt_file(run.path,plan["script_hash"],tag).exists()):
                     job.log(f"Director · Giữ mẫu đã duyệt, sửa chi tiết cục bộ trên khung {tag}")
                     request, _ = self._image_inputs(run, plan, item, revision)

@@ -184,7 +184,8 @@ class StudioJobs:
                 return deepcopy(job.data)
             if mode == "cancel":
                 self._cancel_tree(job)
-            elif mode == "pause" and (job.data.get("stepAction") == "write" or job.data.get("previewOnly")):
+            elif mode == "pause" and (job.data.get("stepAction") == "write" or job.data.get("previewOnly")
+                                     or job.data.get("passageOnly")):
                 if not job.cancel.is_set():
                     job.update(stopRequested=mode)
             else:
@@ -247,7 +248,7 @@ class StudioJob:
     def checkpoint(self, *, between_sections=False) -> None:
         check_cancelled(self.cancel)
         if between_sections and self.data["stopRequested"] == "pause":
-            if self.data.get("previewOnly"):
+            if self.data.get("previewOnly") or self.data.get("passageOnly"):
                 raise WorkStopped("paused", "Đã tạm dừng Flow 3. Tiếp tục từ kết quả đã lưu.")
             raise WorkStopped("paused")
 
@@ -508,7 +509,7 @@ class StudioAgent:
 
     def request(self, role, unit, schema, prompt, label, *, check=None):
         self.job.checkpoint()
-        if self.job.data.get("previewOnly"):
+        if self.job.data.get("previewOnly") or self.job.data.get("passageOnly"):
             self.job.checkpoint(between_sections=True)
         content = [getattr(self.provider, "name", "codex"), schema, prompt]
 

@@ -84,6 +84,11 @@ export function bibleView(data,chapter,term,kind) {
     d.forms.map(f=>'<article class="wb-row"><b>'+h(data.catalog?.[f.form]?.name||f.form)+' · '+h(f.form)+' · '+name(f.confidence)+'</b><p>'+h(f.signature)+'</p><p>'+
     h(f.accessory)+'</p><small>'+h(f.effects)+' · Tránh '+h(f.avoid)+'</small></article>').join("")+
     d.changes.map(c=>'<p><strong>'+h(c.scene)+' · '+h(c.item)+'</strong> · '+name(c.status)+' · '+h(c.owner)+'<br>'+h(c.evidence)+'</p>').join("")+'</details>':"")+
+    (data.visuals?.environments?.length?'<details><summary>Môi trường và chuyển động đã duyệt</summary>'+
+      data.visuals.environments.map(e=>'<article class="wb-row"><b>'+h([e.location,e.area,e.timeline].filter(Boolean).join(" · "))+
+        '</b><p>'+h([e.landmarks,e.light,e.weather,e.state].filter(Boolean).join(" "))+'</p><small>'+h(e.source)+'</small></article>').join("")+
+      data.visuals.performances.map(p=>'<article class="wb-row"><b>'+h(p.name+" · "+p.timeline)+'</b><p>'+h([p.movement,p.effects,p.limits].filter(Boolean).join(" "))+
+        '</p></article>').join("")+'</details>':"")+
     (m.version?'<details><summary>Đối chiếu v7 · '+m.checked+' ảnh · '+m.changed.length+' khung được sửa</summary>'+
     m.issues.map(i=>'<article class="wb-row"><b>'+h(i.frame)+'</b><p>'+h(i.evidence)+'</p><p>'+h(m.protected[i.frame]||i.fix)+'</p></article>').join("")+'</details>':"")+
     (book.chapters?'<details><summary>EPUB · '+book.chapters+' mục đã lập chỉ mục</summary><p>'+h(book.name)+'</p>'+

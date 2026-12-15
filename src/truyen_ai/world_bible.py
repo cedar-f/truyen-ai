@@ -409,7 +409,12 @@ def dashboard(run, q="", kind="", page=0):
         design = character_design.saved(run,plan)
         notes = character_design.art_notes(run,None,world,plan.get("character_designs", {}))
         catalog = character_design.inventory(plan,design,notes)
+    visuals = {}
+    if world:
+        from . import environment
+        visuals = environment.snapshot(plan, {j["id"] for j in plan["jobs"] if j.get("approved")})
     return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
+                visuals=visuals,
                 count=count, facts=rows, page=page, migration=migration, design=design, catalog=catalog,
                 kinds=KINDS, modes=MODES)
 

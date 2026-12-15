@@ -1,0 +1,47 @@
+"""Run the range controls in a disposable Studio. No external requests."""
+from importlib.util import find_spec
+from threading import Thread
+import unittest
+
+import test_director_preview as preview
+from truyen_ai.web import StudioHTTP
+
+
+@unittest.skipUnless(find_spec("playwright"), "Requires local browser")
+class PassageUI(unittest.TestCase):
+    def test_scene_options_and_range_preview(self):
+        from playwright.sync_api import sync_playwright
+        fixture = preview.DirectorPreviewTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.wait()
+        server = StudioHTTP(fixture.studio, 0)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge", headless=True)
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(10000)
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                for path in ("account", "gemini/account"):
+                    page.route("**/api/" + path, lambda route: route.fulfill(json={"state":"signed-out"}))
+                page.goto(server.url, wait_until="domcontentloaded")
+                page.locator('[data-action="scope"][data-value="3"]').first.click()
+                page.locator('[data-action="flow3-tab"][data-value="storyboard"]').click()
+                page.locator(".stage-notes summary").first.click()
+                self.assertIn("Môi trường", page.locator(".stage-notes").first.inner_text())
+                page.locator('[data-preview-part="direct-range"] summary').first.click()
+                self.assertEqual(page.locator("#passage-first").input_value(), "s001-b01")
+                self.assertEqual(page.locator("#passage-last").input_value(), "s001-b01")
+                with page.expect_response(lambda r: r.url.endswith("/api/direct-range")) as reply:
+                    page.locator('[data-action="direct-range"][data-value="new"]').click()
+                self.assertTrue(reply.value.ok,reply.value.text())
+                job = fixture.fx.wait_job(reply.value.json())
+                self.assertEqual(job["state"],"done",job["message"])
+                self.assertFalse(errors)
+            finally:
+                browser.close()
+

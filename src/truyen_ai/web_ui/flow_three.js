@@ -6,8 +6,16 @@ const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ 
   "Director đang sửa":"running","Cần bạn xử lý":"waiting"};
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",output:"Bản dựng",work:"Các bước sản xuất"};
 
-export function productionBar(data, job, busy, tab) {
+export function productionBar(data, job, busy, tab, passage) {
   if (!data?.narrativeHandoff || !data.directorLimits) return "";
+  if (live(passage) && passage.imageBatch==="passage") {
+    const p=passage.value;
+    const text={art:"Phân cảnh và môi trường",sequence:"Kiểm tra mạch hình",director:"Điều chỉnh khung"}[passage.stage]||"Tạo và duyệt ảnh";
+    return '<div class="director-top"><div><strong>Đoạn đã chọn · '+h(text)+'</strong><p class="muted">'+
+      h(p?.total?"Đã duyệt "+p.completed+"/"+p.total+" · Đang tạo "+p.generating.length+" · Kiểm định "+p.reviewing.length:
+      passage.logs?.at(-1)||"Đang chuẩn bị")+'</p></div>'+(passage.canPausePassage?button("Tạm dừng","pause-job","",passage.id,!!passage.stopRequested):"")+
+      '</div>'+(p?.total?'<progress aria-label="Tiến độ đoạn" value="'+p.completed+'" max="'+p.total+'"></progress>':"");
+  }
   const auto=job?.previewOnly && job.scriptRevision===data.scriptRevision ? job:null;
   const active=live(auto), progress=active?auto.value:null;
   const checked=action=>data.steps["2"].find(row=>row.action===action)?.status==="done";
@@ -131,6 +139,46 @@ function storyboardList(rows, selected, filter) {
         (photo?.directorHistory?.length?" · Director đã sửa":"")+'</small></span></button></li>';
     }).join("")+'</ul>':empty("Không có khung","Đổi bộ lọc để xem các khung khác."));
 }
+const shotTypes={dialogue:"Đối thoại",thought:"Nội tâm",explore:"Khám phá",chase:"Truy đuổi",combat:"Giao tranh",power:"Thần thông",climax:"Cao trào",aftermath:"Hậu quả"};
+const phases={build:"Lấy đà",rush:"Tăng tốc",peak:"Điểm nhấn",echo:"Dư chấn",pause:"Nhịp lắng"};
+function directionNotes(scene) {
+  const e=scene.environment,m=scene.motion;
+  if (!e || !m) return "";
+  return '<details class="stage-notes"><summary>'+h([shotTypes[m.kind],phases[m.phase],e.area].filter(Boolean).join(" · "))+
+    '</summary><p>'+h(m.intent)+'</p><p>'+h(m.direction)+'</p><strong>Môi trường</strong><p>'+
+    h([e.landmarks,e.light,e.weather,e.state].filter(Boolean).join(" "))+'</p>'+
+    scene.cast.map(a=>{const role=scene.performance?.[a.form];return role?'<p><b>'+h(a.name)+'</b> · '+
+      h([role.movement,role.effects,role.limits].join(" "))+'</p>':"";}).join("")+'</details>';
+}
+function passageControls(data,selected) {
+  const scenes=data.storyboard;
+  if (!data.artRevision || !scenes?.[0]?.source_scene_id) return "";
+  const starts=scenes.map(s=>option(s.scene_id,s.scene_id+" · "+s.title,selected)).join("");
+  const ends=new Set(data.sceneGroups.map(g=>g.shots.at(-1)));
+  for (const g of data.sceneGroups) ends.delete(g.previous);
+  const endScenes=scenes.filter(s=>ends.has(s.scene_id));
+  const stop=endScenes.find(s=>scenes.indexOf(s)>=scenes.findIndex(x=>x.scene_id===selected))?.scene_id;
+  const previous=data.passage;
+  const report=data.passageReview;
+  const message=data.imageJob?.imageBatch==="passage"&&data.imageJob?.message;
+  return '<details data-preview-part="direct-range"><summary>Dàn lại một đoạn · Hành động và môi trường</summary>'+
+    (previous?'<div class="actions"><b>'+h(previous.first+" → "+previous.last)+'</b>'+
+      (report?.frames && !report.issues.length?'<span>Đã duyệt '+report.frames+' khung</span>':button("Tiếp tục đoạn đã chọn","direct-range","small","resume"))+'</div>':"")+
+    (message?'<p>'+h(message)+'</p>':"")+
+    '<div class="field-row">'+field("Khung đầu",'<select id="passage-first">'+starts+'</select>')+
+    field("Đến hết cụm",'<select id="passage-last">'+endScenes.map(s=>option(s.scene_id,s.scene_id+" · "+s.title,stop)).join("")+'</select>')+'</div>'+
+    field("Chỉ dẫn cho đoạn này",'<textarea id="passage-guidance" rows="2" maxlength="4000"></textarea>')+
+    '<p class="muted">Studio sao lưu storyboard rồi thay các khung trong đoạn, kể cả ảnh đã duyệt. Giữ lời đọc và ảnh ngoài đoạn. Dùng lượt 9Router để tạo và kiểm định.</p>'+
+    button("Dàn lại và tạo ảnh đoạn này","direct-range","primary","new")+'</details>';
+}
+function ratings(data) {
+  const rows=data.sequenceReview?.ratings||data.passageReview?.ratings||[];
+  if (!rows.length) return "";
+  const labels={identity:"Nhận diện",narrative:"Diễn biến",force:"Sức mạnh",physics:"Vật lý",variety:"Đa dạng",framing:"Góc máy",effects:"Hiệu ứng"};
+  return '<details><summary>Đánh giá hành động · '+rows.length+' nhóm khung</summary>'+rows.map(row=>
+    '<p><b>'+h(row.first+" → "+row.last+" · "+row.total+"/10")+'</b><br>'+h(Object.entries(row.scores).map(([key,score])=>
+    labels[key]+" "+score).join(" · "))+'</p>').join("")+'</details>';
+}
 function sceneDetails(row,data,frames,state) {
   if (!row) return "";
   const {scene,photo,status}=row;
@@ -145,7 +193,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    '<p class="prose">'+h(scene.shot)+'</p>'+
+    directionNotes(scene)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{
@@ -219,6 +267,7 @@ export function flowThree(data,state) {
         (frames?"Khung truyện":"Cảnh từ kịch bản đã duyệt")+'</h3>'+
         storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames,state)+'</div>';
   return '<section class="panel gallery-card stack">'+
+    ((frames||active==="storyboard")?passageControls(data,selected?.scene.scene_id)+ratings(data):"")+
     (data.sequenceReview?.frames?'<details '+(data.sequenceReview.issues.length?"open":"")+'><summary>Kiểm tra liên kết · '+
       data.sequenceReview.frames+' khung · '+data.sequenceReview.lines+' câu · '+data.sequenceReview.issues.length+' lỗi</summary>'+
       data.sequenceReview.issues.map(i=>'<p>'+openStep(i.frame,"gemini",i.frame)+' '+h(i.evidence)+' '+h(i.fix)+'</p>').join("")+'</details>':"")+

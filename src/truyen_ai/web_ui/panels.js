@@ -607,8 +607,10 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7 · Phân cảnh qua 9Router",settings.artMode||"director")+
-      option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">') : "")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.1 · Phân cảnh qua 9Router",settings.artMode||"director")+
+      option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">')+
+      field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Tự động theo diễn biến",settings.actionDensity||"normal")+
+      option("compact","Ít khung hơn",settings.actionDensity)+option("intense","Dày hơn ở cao trào",settings.actionDensity)+'</select>') : "")+
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
       option("codex","ChatGPT",settings.provider||"codex")+
       option("gemini","Gemini · Antigravity",settings.provider)+'</select>'):"")+
@@ -632,6 +634,8 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
       option("manual","Chờ nhập tệp (Vbee hoặc nguồn khác)",settings.voiceMode)+'</select>') : "")+
     (node.action==="render" ? field("Bố cục video",'<select name="comicLayout">'+option("comic","Trang truyện ghép khung",settings.comicLayout||"comic")+
       option("plain","Một khung mỗi cảnh",settings.comicLayout)+'</select>')+
+      field("Chuyển động máy và ánh sáng",'<select name="motionEffects">'+option("auto","Theo nhịp hành động",settings.motionEffects||"auto")+
+      option("off","Tắt hiệu ứng khi dựng",settings.motionEffects)+'</select>')+
       field("Nhãn thời điểm",'<select name="sceneLabels">'+option("hide","Ẩn nhãn trên hình",settings.sceneLabels||"hide")+
       option("show","Hiện nhãn trên hình",settings.sceneLabels)+'</select>')+
       field("Khổ video",'<select name="resolution">'+option("720p","HD · 1280 × 720",settings.resolution||"720p")+

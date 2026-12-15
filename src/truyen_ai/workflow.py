@@ -245,6 +245,11 @@ class ChapterRun:
                 relevant_names.extend(person["name"] for person in previous_scene.get("cast", []))
                 script = self.runner.run("write", tag, {
                     **base, "facts": facts, "previous_scene": previous_scene,
+                    "visual_direction": ("Trong shot, phân biệt hội thoại, nội tâm, khám phá, truy đuổi, "
+                                         "giao tranh, cao trào và hậu quả. Khi có hành động, ghi chuyển biến "
+                                         "nhìn thấy được, khu vực, thời điểm và dấu tích còn lại. Giữ tên "
+                                         "địa danh nhất quán. Tránh khóa một góc máy cho cả chuỗi. "
+                                         "Không đưa chỉ dẫn mỹ thuật vào lời đọc hay thêm tình tiết."),
                     "scene_limit": scene_limit, "existing_names": list(dict.fromkeys(relevant_names)),
                 }, check=check)
                 check(script)

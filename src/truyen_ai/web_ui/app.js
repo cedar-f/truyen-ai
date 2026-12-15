@@ -760,7 +760,7 @@ function render() {
 function imageBatchProgress(job) {
   const progress=job.value;
   if (!progress?.total) return live(job)?'<p class="label">Đang xếp lượt xử lý ảnh…</p>':"";
-  const title={create:"Tạo ảnh",audit:"Kiểm định ảnh",repair:"Sửa và kiểm định ảnh",auto:"Tất cả ảnh chương"}[progress.operation]||"Xử lý ảnh";
+  const title=job.passageOnly?"Đoạn đã chọn":({create:"Tạo ảnh",audit:"Kiểm định ảnh",repair:"Sửa và kiểm định ảnh",auto:"Tất cả ảnh chương"}[progress.operation]||"Xử lý ảnh");
   const count='<p class="label">'+h(title+" · Hoàn tất "+progress.completed+"/"+progress.total)+'</p>';
   if (!live(job)) return count;
   const stages=[["Đang tạo",progress.generating],["Đang kiểm định",progress.reviewing]];
@@ -1029,7 +1029,7 @@ function refreshActivity() {
   const director=$("#director-progress");
   if (director) {
     const busy=[app.flowJob,app.imageJob,app.repairJob,app.researchJob,app.voiceJob].some(live)||app.ui.startingPreview;
-    const markup=productionBar(app.data,app.flowJob,busy,currentFlow3().tab);
+    const markup=productionBar(app.data,app.flowJob,busy,currentFlow3().tab,app.imageJob);
     if (director.lastMarkup!==markup) {
       director.innerHTML=markup;
       director.lastMarkup=markup;
@@ -1461,7 +1461,7 @@ function applyNode(form, node) {
     const audit=modelValue("audit");
     Object.assign(choices,{auditModel:audit.model,auditEffort:audit.effort});
   }
-  for (const key of ["artMode","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout","provider",
+  for (const key of ["artMode","actionDensity","motionEffects","researchMode","readWorkers","voiceMode","sceneLabels","resolution","comicLayout","provider",
     "geminiModel"]) {
     if (data.has(key)) choices[key]=data.get(key);
   }
@@ -1747,6 +1747,21 @@ async function click(actionName, choice) {
       break;
     }
     case "flow3-preview": await startPreview(choice); break;
+    case "direct-range": {
+      if (app.ui.startingImages||live(app.flowJob)||live(app.imageJob)) break;
+      const body={revision:app.data.artRevision,resume:choice==="resume"};
+      if (!body.resume) {
+        if (app.data.images.some(hasImagePromptDraft)) throw Error("Lưu prompt đã chỉnh trước khi dàn lại đoạn.");
+        body.first=$("#passage-first").value;
+        body.last=$("#passage-last").value;
+        body.guidance=$("#passage-guidance").value.trim();
+      }
+      const ui=app.ui;
+      ui.startingImages=true;
+      try { applyJob(await action("direct-range",body)); }
+      finally { ui.startingImages=false; refreshActivity(); }
+      break;
+    }
     case "director-log": showDialog("Nhật ký Director",directorLog(app.data)); break;
     case "director-compare":
       currentFlow3().before=choice;
