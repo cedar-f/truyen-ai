@@ -224,6 +224,7 @@ class Migration(unittest.TestCase):
             with self.assertRaises(StoryError):
                 repair.insert_coverage(self.run,deepcopy(plan),tag,issue,dict(answer,split_after=1))
             new=repair.insert_coverage(self.run,plan,tag,issue,answer)
+            self.assertEqual(new, tag+"-insert")
             self.assertEqual(repair.sequence_review.verify_coverage(self.run,plan)["frames"],3)
         self.assertEqual(before,[(j["file"],j["prompt"]) for j in (item,target)])
         self.assertFalse(repair.insert_anchor(self.run,plan,target,issue))

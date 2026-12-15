@@ -26,8 +26,10 @@ Chọn mode:
 - restage cho một khung. Trả đúng 1 frames có id bằng target, camera, action, change, avoid cụ thể,
   Mô tả trực tiếp nội dung cuối cùng của ảnh mới cho họa sĩ vẽ lại từ đầu. Không viết lệnh sửa mặt nạ,
   tọa độ pixel hay yêu cầu giữ ảnh cũ trong frames. Không áp hình học cứng cho chi tiết trang trí.
-visible gồm form, blocking, props (ghi "Không" nếu không cầm vật), offscreen liệt kê mã form còn lại
-của cảnh. Chỉ dùng forms đã cấp. Nếu sai thời kỳ, có thể thay mã form bằng mẫu đã duyệt đúng thời kỳ
+visible gồm form, blocking, props (ghi "Không" nếu không cầm vật), chỉ dùng mẫu trong forms.
+offscreen liệt kê mã form còn lại của cảnh, gồm cả các mã trong offscreen_only. Các vai trong
+offscreen_only đã ở ngoài khung và không có mẫu vẽ, tuyệt đối không đưa vào visible.
+Nếu sai thời kỳ, có thể thay mã form bằng mẫu đã duyệt đúng thời kỳ
 của chính nhân vật đó. Không liệt kê thêm mã cũ vào offscreen khi đã thay.
 Đổi góc máy thay vì bẻ cổ, quay cả thân nếu cần. Thiết lập vai đang bước vào, giữ người còn trong cảnh,
 không để vị trí trống lộ ra khi cắt cận. Nêu rõ điểm tì, tỷ lệ, vật đang ở tay ai, mốc nền và trục nhìn.
@@ -147,7 +149,13 @@ def _cast(plan, scene, findings):
         allowed.update(f["id"] for f in world["forms"] if f["identity"] in identities and f["id"] in approved)
     samples = {p["form"]: p for s in plan["scenes"] for p in s["cast"] if p.get("form") in allowed}
     samples.update({key: row for key,row in world.get("baseline_forms", {}).items() if key in allowed})
-    return setting, samples, [f for f in world["forms"] if f["id"] in samples]
+    # The storyboard stores offscreen names, while Director must use form IDs.
+    # A resident who is never drawn has no sample to send or attach as a reference.
+    outside = set(scene.get("offscreen", []))
+    offscreen_only = {f["id"]: f["identity"] for f in world["forms"]
+                      if f["id"] in setting["residents"] and f["id"] not in samples
+                      and f["identity"] in outside}
+    return setting, samples, [f for f in world["forms"] if f["id"] in samples], offscreen_only
 
 
 def insert_anchor(run, plan, item, findings):
@@ -193,7 +201,7 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
     if item["kind"] == "shot":
         scene = _scene(plan, tag)
         index = plan["scenes"].index(scene)
-        setting, samples, forms = _cast(plan, scene, findings)
+        setting, samples, forms, offscreen_only = _cast(plan, scene, findings)
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
         if scene.get("motion"):
             brief.update(environment=scene["environment"], motion=scene["motion"], performance=scene["performance"])
@@ -205,13 +213,14 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
             brief["coverage_policy"] = ("Nếu chỉ dẫn cũ mâu thuẫn với lời kể, ưu tiên lời kể. "
                  "Cho phép dùng bóng dáng quần chúng vô danh ở xa trong hồi ức, không thêm vai có tên. "
                  "Nếu nhịp thay đổi so với ảnh liền sau, mô tả rõ khác biệt khi chuyển cảnh.")
-        brief.update(script=source, setting=setting, forms=forms, narration=scene["lines"][0]["text"],
+        brief.update(script=source, setting=setting, forms=forms, offscreen_only=offscreen_only,
+                     narration=scene["lines"][0]["text"],
                      allow_split=can_split(scene), neighbors=[])
-        if scene.get("offscreen") and item.get("directorHistory") and any(
+        if set(scene.get("offscreen", [])) - set(offscreen_only.values()) and item.get("directorHistory") and any(
                 f["cause"]=="staging" for f in findings):
             brief["blocking"] = ("Nếu đã thử cắt mép ảnh mà vẫn lộ khoảng trống của người đang ở đó, "
                 "hãy mở khung cho thấy người đó đúng vị trí và tạo hình, có thể ở hậu cảnh. "
-                "Chỉ áp dụng cho vai thuộc residents đã thực sự có mặt. Giữ đúng chỉ dẫn thủ công.")
+                "Chỉ áp dụng cho vai thuộc residents đã thực sự có mặt và có mẫu trong forms. Giữ đúng chỉ dẫn thủ công.")
         if not scene["cast"] and not setting["residents"]:
             brief["establishing"] = ("Cảnh không có vai chính. Diễn tả ý lời kể qua không gian, ánh sáng "
                 "và nếu có, quần chúng vô danh theo phối cảnh tự nhiên. Giữ mốc nền và trục máy. "
@@ -334,7 +343,7 @@ def _restage(run, plan, item, reply, findings):
     split = reply["mode"] == "split"
     if len(frames) != (2 if split else 1) or any(f["id"] != item["id"] for f in frames):
         raise StoryError("Director đề xuất sai khung cần sửa.")
-    setting, samples, _ = _cast(plan, scene, findings)
+    setting, samples, _, offscreen_only = _cast(plan, scene, findings)
     world = plan["direction"]["world"]
     identities = {f["id"]: f["identity"] for f in world["forms"]}
     pairs = [(scene, item)]
@@ -353,6 +362,11 @@ def _restage(run, plan, item, reply, findings):
             if len(matches) != 1 or matches[0] in form_ids or matches[0] in frame["offscreen"]:
                 raise StoryError("Không thể đổi mẫu khi chưa rõ nhân vật hoặc phân thân.")
             residents[residents.index(matches[0])] = key
+        # Keep established offscreen-only roles on each cut if the model omitted
+        # them. Never infer that a missing on-screen actor has left the shot.
+        retained = [key for key in residents if key in offscreen_only and key not in incoming]
+        if retained:
+            frame = dict(frame, offscreen=frame["offscreen"] + retained)
         original = {a["form"] for a in row["cast"]}
         if "equipment_boards" in row and set(form_ids) != original:
             raise StoryError("Thay đổi vai ảnh hưởng bộ phụ kiện đã chọn.")
@@ -423,9 +437,9 @@ def insert_coverage(run, plan, tag, findings, reply):
     if any(j["id"] == key for j in plan["jobs"]):
         raise StoryError("Đã có khung bổ sung ở vị trí này.")
     extra = deepcopy(scene)
-    for key in ("motion", "environment", "performance", "continuous", "kind", "intent"):
-        extra.pop(key, None)
-        extra["lines"][0].pop(key, None)
+    for field in ("motion", "environment", "performance", "continuous", "kind", "intent"):
+        extra.pop(field, None)
+        extra["lines"][0].pop(field, None)
     for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues"):
         extra.pop(field, None)
     extra.update(scene_id=key, director_split=True, title=scene["title"]+" · tiếp")

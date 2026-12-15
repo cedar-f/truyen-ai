@@ -84,6 +84,22 @@ class Provider(test_studio.SampleCodex):
         return {"text": json.dumps(result)}
 
 
+class OffscreenProvider(Provider):
+    """A listener is in the script but has never been drawn or given a sample."""
+    def turn(self, prompt, options, *, schema=None, emit, **kwargs):
+        reply = super().turn(prompt, options, schema=schema, emit=emit, **kwargs)
+        if schema not in (director.WORLD, director.BOARD):
+            return reply
+        data = json.loads(reply["text"])
+        if schema == director.WORLD:
+            data["forms"].append(dict(id="listener", identity="Người bên kia", period="Nay",
+                                      body="Không lộ", wardrobe="Không lộ", forbidden="Không vẽ"))
+            data["scenes"][0]["residents"].append("listener")
+        else:
+            data["frames"][0]["offscreen"].append("listener")
+        return {"text": json.dumps(data)}
+
+
 class DirectorPreviewTests(unittest.TestCase):
     def setUp(self):
         self.fx = test_studio.StudioTests()
@@ -163,6 +179,52 @@ class DirectorPreviewTests(unittest.TestCase):
         self.assert_preview()
         self.assertEqual(len(self.provider.calls), 1)
         self.assertEqual(len(self.provider.draws), 6)
+
+    def test_resume_keeps_unsampled_listener_out_of_frame_after_director_omission(self):
+        self.provider = self.studio.provider = OffscreenProvider()
+        self.provider.bad = 8
+        self.provider.decisions = [dict(decision(), mode="hold", frames=[]), decision()]
+        job = self.wait("waiting")
+        plan = self.run.plan()
+        refs = self.run.job(plan, "s001-b01")["references"]
+        self.assertEqual(len(refs), 1)
+        self.studio = Studio(self.fx.store, self.fx.config, provider=self.provider)
+        self.fx.studio = self.studio
+        self.addCleanup(self.studio.jobs.shutdown)
+        self.wait(resumeJob=job["id"])
+        self.assert_preview()
+        plan = self.run.plan()
+        self.assertEqual(plan["scenes"][0]["offscreen"], ["Người bên kia"])
+        self.assertEqual(self.run.job(plan, "s001-b01")["references"], refs)
+        self.assertIn("Ngoài khung, không vẽ: Người bên kia", self.run.job(plan, "s001-b01")["negative"])
+        brief = json.loads(self.provider.calls[-1][1].removeprefix(director_repair.GUIDE))
+        self.assertEqual(brief["offscreen_only"], {"listener": "Người bên kia"})
+        self.assertEqual([f["id"] for f in brief["forms"]], ["A"])
+        self.assertEqual(self.provider.checks[-2:], ["image", "chain"])
+
+    def test_listener_is_not_a_visible_sample_or_a_substitute_for_missing_cast(self):
+        self.provider = self.studio.provider = OffscreenProvider()
+        self.wait()
+        plan = self.run.plan()
+        tag = "s001-b01"
+        for form in ("listener", None):
+            reply = decision()
+            if form:
+                reply["frames"][0]["visible"].append(dict(form=form, blocking="đứng", props="Không"))
+            else:
+                reply["frames"][0]["visible"] = []
+            with self.assertRaises(StoryError):
+                director_repair.apply(self.run, self.run.image_plan_hash(plan), tag, [self.finding], reply)
+            self.assertEqual(self.run.plan(), plan)
+
+    def test_split_preserves_missing_and_explicit_offscreen_roles_once(self):
+        self.provider = self.studio.provider = OffscreenProvider()
+        self.provider.sequence = [[dict(self.finding, cause="coverage")]]
+        self.provider.decisions = [dict(decision(), mode="split", split_after=4,
+                                        frames=[shot(), dict(shot("Cận"), offscreen=["listener"])])]
+        self.wait()
+        self.assert_preview()
+        self.assertEqual([s["offscreen"] for s in self.run.plan()["scenes"]], [["Người bên kia"]]*2)
 
     def test_hold_and_resume_preapproved_sequence_after_restart(self):
         self.provider.sequence = [[self.finding]]
