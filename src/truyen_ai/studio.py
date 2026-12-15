@@ -1670,6 +1670,8 @@ class Studio:
         self._require_image_router()
         if request.get("emptyDescription"):
             raise StoryError("Mô tả ảnh trống sau khi lọc từ cần tránh. Hãy chỉnh prompt hoặc danh sách từ cần tránh.")
+        for notice in request.get("compiler", {}).get("warnings", []):
+            job.log(f"Prompt Compiler · {tag} · {notice}")
         job.log(f"Đang tạo ảnh bằng ChatGPT qua 9Router · {tag}")
         prompt = request["prompt"]
         if repair:

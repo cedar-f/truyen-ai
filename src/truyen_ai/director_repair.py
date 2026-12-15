@@ -335,6 +335,8 @@ def _split(run, plan, scene, item, cut):
             group["previous"] = tag
     if scene.get("motion"):
         from .action_direction import PHASE
+        other.update(continuous=True, environment_reset=False)
+        other["lines"][0].update(continuous=True, environment_reset=False)
         phase = "echo" if scene["motion"]["phase"] == "peak" else "pause"
         other["motion"].update(phase=phase, direction=PHASE[phase], presentation="full")
         other["lines"][0].update(phase=phase, direction=PHASE[phase], presentation="full")

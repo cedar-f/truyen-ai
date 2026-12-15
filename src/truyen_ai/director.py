@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import action_direction, combat, world_bible, character_design, environment
+from . import action_direction, combat, world_bible, character_design, environment, prompt_compiler
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -18,6 +18,7 @@ FRAME = obj(id=TEXT, camera=TEXT, action=TEXT, visible=array(ACTOR), offscreen=a
             change=TEXT, avoid=TEXT)
 BOARD = obj(frames=array(FRAME))
 CHECK = obj(corrections=array(FRAME), assessment=TEXT)
+BOARD_REVIEW = obj(**CHECK["properties"], omit_hints=array(TEXT))
 
 
 def compact(value):
@@ -178,7 +179,7 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
         context = [{"direction": by_scene[k], "script": scene_map[k]} for k in ids]
         start = units.index(rows[0])
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
-        prompt = action_direction.GUIDE + combat.CHECK + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
+        prompt = action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
 ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
@@ -203,7 +204,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
         previous = proposals[index-1][-2:] if index else []
         following = proposals[index+1][:2] if index+1 < len(batches) else []
         frames = proposals[index]
-        prompt = action_direction.CHECK + combat.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
+        prompt = action_direction.CHECK + combat.CHECK + prompt_compiler.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
 trục nhìn và tỷ lệ nhân vật, tuổi/hình thể/quân phục đúng thời điểm, đạo cụ đúng chủ, tư thế tự nhiên.
 Kiểm tra avoid không loại bỏ trọng tâm lời kể, không gán tay trống do thiếu thông tin. Đối chiếu World Bible.
 Mỗi beat phải có một frame cùng id. Mọi residents của cảnh phải có đúng một trạng thái visible (form)
@@ -212,20 +213,23 @@ chủ đang ngồi. Không ghép nhiều thời điểm trong một ảnh. Sửa
 lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả corrections chỉ gồm frame cần thay hoàn chỉnh
 (tiếng Việt), không thay lời kể. Nếu đạt trả mảng rỗng. assessment tóm tắt kết quả bằng tiếng Việt.
 """ + compact(dict(world=[by_scene[k] for k in ids], forms=list(forms.values()), beats=rows, before=previous,
-                   frames=frames, after=following, memory=world_bible.for_scenes(run, scenes, ids, compact(rows))))
+                   frames=frames, in_frame=prompt_compiler.board_guidance(rows, frames, forms),
+                   after=following, memory=world_bible.for_scenes(run, scenes, ids, compact(rows))))
         def corrected(result):
             updated = {f["id"]: f for f in frames + result["corrections"]}
             valid = [updated[r["beat"]] for r in rows if r["beat"] in updated]
             validate_frames(valid, rows, world)
             return valid
         try:
-            review = agent.request("board-check", tag, CHECK, prompt, "Kiểm định mạch hình", check=corrected)
+            review = agent.request("board-check", tag, BOARD_REVIEW, prompt, "Kiểm định mạch hình", check=corrected)
         except StoryError as error:
             if "trạng thái" not in str(error) and "nhịp hình" not in str(error):
                 raise
-            review = agent.request("board-fix", tag, CHECK, prompt + "\nSửa lỗi kiểm tra: " + str(error),
+            review = agent.request("board-fix", tag, BOARD_REVIEW, prompt + "\nSửa lỗi kiểm tra: " + str(error),
                                    "Đối chiếu lại danh sách vai", check=corrected)
+        suppressed = set(review["omit_hints"])
         return corrected(review), dict(first=tag, assessment=review["assessment"],
+                                       omit_hints=[u["beat"] for u in rows if u["beat"] in suppressed],
                                        corrected=[f["id"] for f in review["corrections"]])
 
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -238,7 +242,7 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     if len(checked) > 1:
         frames, bridges = reconcile(agent, checked, units, world, scene_map)
         checks.extend(bridges)
-    return dict(version=7, edition="7.2", density=density, script_hash=approved["script_hash"], world=world,
+    return dict(version=7, edition="7.3", density=density, script_hash=approved["script_hash"], world=world,
                 units=units, frames=frames, checks=checks, abilities=profiles, combat_options=options)
 
 
@@ -284,6 +288,7 @@ def expand(scenes, direction):
     sets = {row["id"]: row for row in world["scenes"]}
     result = []
     validate_frames(direction["frames"], direction["units"], world)
+    suppressed = {tag for check in direction.get("checks", []) for tag in check.get("omit_hints", [])}
     for unit, frame in zip(direction["units"], direction["frames"]):
         source = by_scene[unit["parent"]]
         setting = sets[unit["parent"]]
@@ -309,6 +314,8 @@ def expand(scenes, direction):
                            offscreen=outside, duration=unit["seconds"], camera=frame["camera"],
                            change=frame["change"], negative="\n".join(filter(None, avoid)),
                            layout=setting["layout"], axis=axis, transition=setting["transition"]))
+        if unit["beat"] in suppressed:
+            result[-1]["omit_hints"] = True
         if unit.get("environment"):
             result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
             result[-1]["motion"] = action_direction.cue(unit)

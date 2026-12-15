@@ -64,6 +64,8 @@ class Provider(test_studio.SampleCodex):
                                        continuity=False, intent="ngồi đợi")])
         elif schema == director.BOARD:
             result = {"frames": [shot()]}
+        elif schema == director.BOARD_REVIEW:
+            result = dict(corrections=[], assessment="Đạt", omit_hints=[])
         elif schema == director.CHECK:
             result = dict(corrections=[], assessment="Đạt")
         elif schema == sequence_review.REVIEW:

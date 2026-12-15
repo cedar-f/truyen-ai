@@ -151,6 +151,11 @@ class CombatProvider(draft.Provider):
             self.env_prompt = prompt
         if schema == director.BOARD:
             self.board_prompt = prompt
+        if schema == director.BOARD_REVIEW:
+            self.board_check = prompt
+            if getattr(self, "omit", False):
+                return {"text":json.dumps(dict(corrections=[], assessment="Bỏ hiệu ứng lệch nhịp",
+                                                omit_hints=["s001-b01", "outside"]))}
         if schema == image_review.SCORED_REVIEW_SCHEMA:
             self.last_qa = prompt
         if schema == sequence_review.ACTION_REVIEW:
@@ -173,11 +178,13 @@ class CombatFlow(unittest.TestCase):
         fx.wait()
         view=fx.assert_preview()
         plan=fx.run.plan()
-        self.assertEqual(plan["direction"]["edition"],"7.2")
+        self.assertEqual(plan["direction"]["edition"],"7.3")
         self.assertEqual(plan["direction"]["abilities"]["A"]["name"],"Mây")
         self.assertEqual(plan["scenes"][0]["motion"]["kind"],"power")
         self.assertIn("Vệt nước",provider.env_prompt)
         self.assertIn("Vệt nước",provider.board_prompt)
+        self.assertIn('"in_frame"',provider.board_check)
+        self.assertIn("Mặt nước lõm",provider.board_check)
         self.assertIn("Sương bạc",provider.draws[-1])
         self.assertIn("Mặt nước lõm",provider.draws[-1])
         self.assertIn("Mây đổi hướng",provider.draws[-1])
@@ -191,6 +198,23 @@ class CombatFlow(unittest.TestCase):
         self.assertEqual(view["sequenceReview"]["ratings"][0]["total"],8)
         self.assertIn("Bờ sông",provider.fight_prompt)
         self.assertIn("Đối chiếu chủ thể",provider.last_qa)
+
+    def test_veto_applies_to_drawing_and_reviewer_but_keeps_world_record(self):
+        fx = draft.DirectorPreviewTests()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        provider = fx.provider = fx.studio.provider = CombatProvider()
+        provider.omit = True
+        fx.wait()
+        fx.assert_preview()
+        plan = fx.run.plan()
+        self.assertEqual(plan["direction"]["checks"][0]["omit_hints"], ["s001-b01"])
+        self.assertEqual(plan["scenes"][0]["combat"]["vfx"]["impact"], "Mặt nước lõm")
+        self.assertIn("Mặt nước lõm", provider.board_check)
+        self.assertNotIn("Mặt nước lõm", provider.draws[-1])
+        self.assertIn(plan["scenes"][0]["shot"], provider.draws[-1])
+        item = fx.run.job(plan, "s001-b01")
+        self.assertEqual(fx.run.image_request(plan, item, for_review=True)["prompt"], provider.draws[-1])
 
     def test_low_variety_cannot_be_hidden_by_high_total(self):
         rows=[dict(id="cu1",motion=dict(kind="power"),combat=dict(title="Mưa",encounter="cu1"))]
