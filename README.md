@@ -38,6 +38,8 @@ Với chương đã làm, chọn **Flow 3 → Storyboard → Dàn lại một đ
 
 Điểm 0–10 được tính cho từng nhóm có hành động, có một khung chồng giữa hai nhóm để kiểm tra mối nối. Trọng số gồm nhận diện 20%, diễn biến 20%, lực 15%, vật lý 15%, đa dạng 10%, góc máy 10% và hiệu ứng 10%. Dưới 6,5 cần chỉ rõ bằng chứng và khung cần sửa. Mọi lỗi nội dung quan trọng vẫn được xử lý độc lập với điểm. Kiểm định đoạn không thay thế kiểm định cả chương trước khi dựng.
 
+Nhịp mặc định hướng tới khoảng 2,5–3,5 giây cho một tranh hành động. Khi chia nhỏ một nhịp, Studio giữ tối thiểu 2 giây ước tính cho mỗi phần và không chia câu quá ngắn. Khi dựng, Studio căn lại các điểm cắt theo giọng thật, tính cả khoảng nghỉ cuối câu. Nếu câu ngắn hơn dự kiến và không đủ 2 giây mỗi khung, các ảnh chia đều thời gian còn lại trong câu. Lời và phụ đề không bị kéo dài.
+
 ### World Bible
 
 Mở **World Bible** cạnh ba tab Flow. Chọn loại truyện, tác phẩm nền, mức kế thừa và chế độ đọc. Có thể gắn EPUB, tra cứu theo tên hoặc từ khóa, xem câu dẫn và khóa thiết lập của tác giả theo mốc có hiệu lực và chương hé lộ. Xem [cách lưu và dùng bộ nhớ](docs/world-bible.md).

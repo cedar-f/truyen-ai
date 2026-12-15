@@ -5,7 +5,7 @@ from copy import deepcopy
 import json
 import re
 
-from . import director, sequence_review, world_bible, character_design
+from . import action_direction, director, environment, sequence_review, world_bible, character_design
 from .contracts import NUMBER, TEXT, array, obj, validate
 from .prompt_library import image_prompt_file
 from .store import StoryError, digest, json_text, read_json, slug, write_json
@@ -282,6 +282,8 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
 
 
 def can_split(scene):
+    if scene.get("motion", {}).get("kind") in environment.ACTIVE and scene["duration"] < 2*action_direction.MIN_HOLD:
+        return False
     return (len(scene["lines"]) == 1 and not scene.get("director_split")
             and len(scene["lines"][0]["text"].split()) >= 6 and scene["duration"] >= 2)
 
@@ -295,6 +297,9 @@ def _split(run, plan, scene, item, cut):
     if any(j["id"] == tag for j in plan["jobs"]):
         raise StoryError("Khung bổ sung đã tồn tại.")
     ratio = cut / len(words)
+    if (scene.get("motion", {}).get("kind") in environment.ACTIVE and
+            min(cut, len(words)-cut) * unit["seconds"] < len(words)*action_direction.MIN_HOLD):
+        raise StoryError("Giữ thời gian xem tối thiểu cho mỗi khung hành động.")
     middle = unit["start"] + (unit["end"] - unit["start"]) * ratio
     seconds = unit["seconds"]
     other = deepcopy(scene)

@@ -5,7 +5,8 @@ import math
 from .environment import ACTIVE
 
 # Indicative shot length. Short utterances and limited word boundaries take precedence.
-PACE = dict(dialogue=6.8, thought=7.6, explore=4.3, chase=2.0, combat=1.85, power=2.8, climax=1.2, aftermath=4.3)
+PACE = dict(dialogue=6.8, thought=7.6, explore=4.3, chase=2.9, combat=2.8, power=3.4, climax=2.6, aftermath=4.3)
+MIN_HOLD = 2.0
 PHASE = {
     "build": "Thiết lập khoảng cách và hướng chuyển động, góc rộng có tiền cảnh, sức căng trước biến cố.",
     "rush": "Bứt tốc. Đường chéo, góc thấp hoặc cao, phối cảnh mạnh, quần áo và hạt bụi trễ theo quán tính.",
@@ -38,6 +39,11 @@ def _split(unit, density):
     if kind in ACTIVE:
         pace *= {"compact": 1.32, "intense": .82}.get(density, 1)
     count = max(1, min(len(words)//3, math.floor(duration / pace + .5), 8))
+    if kind in ACTIVE:
+        # Budget for the shortest whole-word partition, not just the average.
+        # Never shorten a naturally brief line by splitting it again.
+        while count > 1 and duration * (len(words)//count) / len(words) < MIN_HOLD:
+            count -= 1
     if kind not in ACTIVE and duration <= pace * 1.3:
         count = 1
     cuts = [round(len(words) * n/count) for n in range(count+1)]
@@ -60,7 +66,7 @@ def pace(units, density="normal"):
             phase = "pause"
             if active:
                 phase = ("peak" if count == 1 or i == max(1, count-2) else
-                         "echo" if i == count-1 else "build" if i == 0 and count >= 4 else "rush")
+                         "echo" if i == count-1 else "build" if i == 0 else "rush")
                 if 0 < i < count-3 and count >= 6:
                     phase = ("build", "rush", "peak", "echo")[i % 4]
             presentation = {"peak": "splash", "echo": "full", "build": "full", "rush": "rapid"}.get(phase, "page")
@@ -88,8 +94,10 @@ def brief(scene):
         lines.append("Chỉ vẽ thời điểm đang mô tả. Vệt chuyển động, phản lực, vật liệu, không khí phải "
                      "ăn theo trọng tâm ảnh. Không sao chép dáng và góc máy từ ảnh trước.")
         if motion["phase"] == "peak":
-            lines.append("Tạo điểm nhấn thị giác đọc rõ cả khi thu nhỏ. Tương phản sáng tối tại tâm chuyển động, "
-                         "nét hội tụ và phản sáng trên vật liệu. Trong cảnh kỳ ảo cho thấy lực lan rộng qua "
-                         "không khí, hạt bụi và cảnh quan, phân biệt rõ với nguồn sáng có sẵn. Tránh che nhân vật.")
+            lines.append("Khung cao trào tràn trang. Hiệu ứng mực phải đọc được ở cỡ thumbnail. Tại tâm chuyển động "
+                         "cho nét sáng vỡ hình răng cưa tương phản đen trắng, vệt tốc độ vuốt nhọn và ánh phản "
+                         "trên vật liệu. Với cảnh kỳ ảo có va chạm, tạo sóng áp lực mạnh uốn cong lớp không khí, "
+                         "hất bụi và mảnh vụn tỏa thành cung lớn có hướng, rõ hơn cả ánh nền. Tất cả là thủ pháp "
+                         "đồ họa, không thêm năng lực. Để nét mặt, tư thế và tâm điểm rõ ràng.")
     return "\n".join(lines)
 

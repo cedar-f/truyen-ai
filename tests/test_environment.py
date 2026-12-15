@@ -49,3 +49,17 @@ class Environments(unittest.TestCase):
         with self.assertRaises(StoryError):
             self.resolve()
 
+    def test_fresh_establishing_view_and_cross_chapter_memory(self):
+        historical = {**self.source, **self.day, "state":"đường ngập"}
+        result, _ = environment.resolve(dict(sets=self.sets, blocks=self.blocks, styles=[]), self.units,
+                                        [self.source], self.world, dict(environments=[historical]))
+        self.assertEqual(result[0]["environment"]["state"], "đường ngập")
+        scenes = [dict(self.source, **row, shot="", cast=[], layout="", axis="", motion={"phase": phase})
+                  for row, phase in zip(result, ("pause", "build", "peak"))]
+        for row in scenes:
+            row["scene_id"] = row["beat"]
+        groups = scene_art.scene_groups(scenes)
+        self.assertTrue(groups["canh-b1"]["time_cut"])
+        self.assertNotIn("previous",groups["canh-b1"])
+        self.assertEqual(groups["canh-b2"]["previous"], "b1")
+

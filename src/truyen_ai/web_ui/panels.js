@@ -609,7 +609,7 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
     (executionFirst?"":description)+
     (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.1 · Phân cảnh qua 9Router",settings.artMode||"director")+
       option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">')+
-      field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Tự động theo diễn biến",settings.actionDensity||"normal")+
+      field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Vừa phải · khoảng 2,5–3,5 giây mỗi ảnh",settings.actionDensity||"normal")+
       option("compact","Ít khung hơn",settings.actionDensity)+option("intense","Dày hơn ở cao trào",settings.actionDensity)+'</select>') : "")+
     (read ? field("Nhà cung cấp đọc hiểu",'<select name="provider">'+
       option("codex","ChatGPT",settings.provider||"codex")+

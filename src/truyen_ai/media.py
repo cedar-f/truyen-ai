@@ -13,7 +13,7 @@ from pathlib import Path
 import imageio_ffmpeg
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
-from . import comic
+from . import action_direction, comic, environment
 from .contracts import EMOTIONS, NARRATIVE_MODES
 from .narration import caption_blocks, voice_text
 from .store import StoryError, digest, json_text, read_json, write_json
@@ -435,6 +435,30 @@ def camera_effect(scene, width, height, frames, effects):
             f"crop={width}:{height}:'{x}':'{y}':exact=1,setsar=1" + light)
 
 
+def action_lines(scenes):
+    """Group cuts of a single spoken line without borrowing time from the next line."""
+    groups = {}
+    for scene in scenes:
+        if len(scene["lines"]) != 1:
+            continue
+        line = scene["lines"][0]
+        groups.setdefault(line["id"], []).append(scene)
+    return {row["scene_id"]: (index, len(rows)) for rows in groups.values()
+            if len(rows) > 1 and any(s.get("motion", {}).get("kind") in environment.ACTIVE for s in rows)
+            for index, row in enumerate(rows)}
+
+
+def action_cut(first, proposed, start, samples, line, index, count):
+    """Protect reading time when the final voice is faster than the early estimate."""
+    tick = RATE // FPS
+    origin = start - round(samples * line["start"])
+    end = origin + samples + round(RATE * line.get("pause_ms", 200) / 1000)
+    available = round(end / tick) - first
+    remaining = count - index
+    floor = max(1, min(round(action_direction.MIN_HOLD * FPS), available // remaining))
+    return max(first + floor, min(proposed, first + available - (remaining-1)*floor))
+
+
 def render(
     run: ChapterRun, log=print, *, hide_thought_labels: bool = False, hide_scene_labels: bool = False,
     publish: bool = True, resolution: str = "720p", layout: str = "comic", cancel=None, progress=None, force=False,
@@ -483,6 +507,7 @@ def render(
                 frame = base / "frame.png"
                 pages = {}
                 sources = {}
+                timed = action_lines(plan["scenes"]) if directed else {}
                 if layout == "comic":
                     for page in comic.page_groups(plan):
                         for scene in page:
@@ -500,7 +525,8 @@ def render(
                         start = position
                         turns = []
                         for line in scene["lines"]:
-                            samples = slice_voice(pcm(sounds[line["id"]]), line)
+                            audio_data = pcm(sounds[line["id"]])
+                            samples = slice_voice(audio_data, line)
                             end = position + len(samples) // 2
                             turns.append((position - start, end - start, line))
                             label = " ".join(line["text"].split())
@@ -523,6 +549,8 @@ def render(
                                     plan["scenes"][index]["source_scene_id"] != scene["source_scene_id"])
                         first = timeline[-1]["end"] if timeline else 0
                         limit = (position + SCENE_GAP + per_frame - 1) // per_frame if boundary else round(position / per_frame)
+                        if shot["id"] in timed and line.get("end", 1) < 1 and not boundary:
+                            limit = action_cut(first, limit, start, len(audio_data)//2, line, *timed[shot["id"]])
                         frames = max(1, limit - first)
                         timeline.append(dict(id=shot["id"], file=shot["file"], middle=first + frames // 2, end=first + frames))
                         tail = (first + frames) * per_frame - position if boundary else 0

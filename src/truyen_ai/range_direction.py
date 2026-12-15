@@ -1,7 +1,8 @@
 """Re-direct a contiguous passage without preparing the whole chapter again."""
 from copy import deepcopy
+from itertools import groupby
 
-from . import director, environment, scene_art, sequence_review
+from . import action_direction, director, environment, scene_art, sequence_review
 from .prompt_library import image_prompt_file
 from .store import StoryError, write_json
 
@@ -130,6 +131,78 @@ def replace(run, before, first, last, direction):
     plan["direction"]["checks"].extend(direction["checks"])
     plan["direction"]["edition"] = "7.1"
     sequence_review.verify_coverage(run, plan)
+    return plan
+
+
+def condense(run, before, density="normal"):
+    """Thin a prepared passage at original speech boundaries, retaining its key drawings."""
+    plan = deepcopy(before)
+    ids = set(selection(plan))
+    selected = [row for row in plan["scenes"] if row["scene_id"] in ids]
+    if not selected:
+        raise StoryError("Chưa có đoạn để giảm mật độ.")
+    interval(run, plan, selected[0]["scene_id"], selected[-1]["scene_id"])
+    removed = set()
+    for _, block in groupby(selected, key=lambda row: (row["lines"][0].get("section"),
+                                                       row["lines"][0]["id"], row["lines"][0].get("full_text"))):
+        rows = list(block)
+        if len(rows) < 2 or rows[0]["kind"] not in environment.ACTIVE:
+            continue
+        parts = [row["lines"][0] for row in rows]
+        text = " ".join(u["text"] for u in parts)
+        if text.split() != parts[0]["full_text"].split() or any(row.get("director_split") for row in rows):
+            raise StoryError("Nhịp đã tách thủ công hoặc có nhiều lời giống nhau. Cần phân cảnh lại.")
+        base = dict(parts[0], text=text, seconds=sum(u["seconds"] for u in parts), end=parts[-1]["end"])
+        timing = action_direction.pace([base], density)
+        count = len(timing)
+        if count >= len(rows):
+            continue
+        peak = next((i for i in reversed(range(len(rows))) if rows[i]["motion"]["phase"]=="peak"), len(rows)-1)
+        wanted = [peak] if count == 1 else [0, peak]
+        if count >= 3:
+            wanted.append(len(rows)-1)
+        for i in range(len(rows)):
+            if len(wanted) >= count:
+                break
+            if i not in wanted:
+                wanted.append(i)
+        keep = sorted(set(wanted))
+        if len(keep) != count:
+            raise StoryError("Không tìm được đủ khung khác nhau cho đoạn đã chọn.")
+        for i,row in enumerate(rows):
+            if i not in keep:
+                removed.add(row["scene_id"])
+                continue
+            target = timing[keep.index(i)]
+            unit = row["lines"][0]
+            unit.update({k: target[k] for k in ("text","start","end","seconds")})
+            row["duration"] = unit["seconds"]
+            job = run.job(plan,row["scene_id"])
+            job["duration"] = row["duration"]
+            if not job.get("file") and i > 0 and i-1 not in keep:
+                # Old bridge notes may refer to an omitted intermediate panel.
+                row["change"] = row["motion"]["direction"]
+                row["shot"] = row["shot"].split("Diễn biến · ")[0] + "Diễn biến · " + row["change"] + (
+                    "\nTrục không gian · " + row["shot"].split("Trục không gian · ")[-1])
+                job["prompt"] = row["shot"]
+            if row["motion"]["presentation"] in ("diagonal","split"):
+                row["motion"]["presentation"] = unit["presentation"] = "full"
+    if not removed:
+        return plan
+    plan["jobs"] = [j for j in plan["jobs"] if j["id"] not in removed]
+    plan["scenes"] = [s for s in plan["scenes"] if s["scene_id"] not in removed]
+    revision = run.image_plan_hash(before)
+    for group in plan["scene_groups"].values():
+        if group.get("passage") == plan["passage"]["revision"]:
+            group["passage"] = revision
+            group["shots"] = [t for t in group["shots"] if t not in removed]
+            if not group["shots"]:
+                raise StoryError("Không được bỏ cả một mốc môi trường.")
+            if group.get("previous") in removed:
+                index = next(i for i,s in enumerate(plan["scenes"]) if s["scene_id"] == group["shots"][0])
+                group["previous"] = plan["scenes"][index-1]["scene_id"]
+    plan["passage"].update(density=density, original=plan["passage"]["revision"], revision=revision)
+    sequence_review.verify_coverage(run,plan)
     return plan
 
 

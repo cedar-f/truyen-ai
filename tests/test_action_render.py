@@ -7,6 +7,15 @@ from truyen_ai import comic, media
 
 
 class ActionRender(unittest.TestCase):
+    def test_real_voice_limits_fast_cuts_without_moving_the_end_of_the_line(self):
+        first = 0
+        length = int(media.RATE * 3.6)
+        line = dict(start=0, pause_ms=400)
+        self.assertEqual(media.action_cut(first, 35, 0, length, line, 0, 2), 48)
+        self.assertEqual(media.action_cut(first, 67, 0, length, line, 0, 2), 48)
+        # If even the full line plus its pause is short, share the available time.
+        self.assertEqual(media.action_cut(0, 15, 0, 2*media.RATE, dict(start=0, pause_ms=0), 0, 2), 24)
+
     def test_pair_and_splash(self):
         with TemporaryDirectory() as directory:
             for layout in ("diagonal", "split"):

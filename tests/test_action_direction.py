@@ -26,8 +26,19 @@ class Pacing(unittest.TestCase):
                 self.assertAlmostEqual(sum(p["seconds"] for p in parts), base["seconds"], places=4)
                 if kind in environment.ACTIVE:
                     self.assertIn("peak", [p["phase"] for p in parts])
-                    self.assertGreater(len(parts), 1)
+                    if speed == "normal":
+                        self.assertGreater(len(parts), 1)
         self.assertEqual(len(action_direction.pace([dict(base, kind="thought")])), 1)
+
+    def test_no_subsecond_flashes_even_when_voice_is_fast(self):
+        for count in range(3, 39):
+            for duration in (1.6, 2, 3, 3.9, 4, 4.57, 6, 7.14, 8.8):
+                for density in ("intense", "normal", "compact"):
+                    for kind in environment.ACTIVE:
+                        row = dict(unit(" ".join(["từ"]*count), duration), kind=kind)
+                        parts = action_direction.pace([row], density)
+                        self.assertTrue(all(p["seconds"] >= min(2, duration) for p in parts))
+                        self.assertAlmostEqual(sum(p["seconds"] for p in parts),duration,places=4)
 
     def test_visual_scores_require_visible_evidence(self):
         rows = [dict(id="x", motion=dict(kind="combat"))]
@@ -45,6 +56,36 @@ class Range(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.fx, self.run = fixture, fixture.run
+
+    def test_thinning_preserves_peak_and_original_speech(self):
+        self.fx.wait()
+        run = self.run
+        before = run.plan()
+        scene = before["scenes"][0]
+        original = scene["lines"][0]
+        text = original["text"]
+        parts = []
+        phases = ["build", "rush", "peak", "echo"]
+        for index, phase in enumerate(phases):
+            tag = "s001-b01" if not index else f"s001-b01-a0{index+1}"
+            parts.append(dict(original, beat=tag, text=" ".join(text.split()[index*2:index*2+2]), full_text=text,
+                              seconds=1.25, start=index/4, end=(index+1)/4, kind="combat", intent="Đổi vị trí",
+                              section="b", phase=phase, direction=action_direction.PHASE[phase],
+                              presentation="full", environment=scene["environment"], continuous=bool(index),
+                              performance={}))
+        spec = dict(edition="7.1", units=parts, frames=[draft.shot(tag=u["beat"]) for u in parts],
+                    density="intense", script_hash=before["script_hash"], checks=[], world=before["direction"]["world"])
+        plan = range_direction.replace(run, before, "s001-b01", "s001-b01", spec)
+        updated = range_direction.condense(run, plan)
+        self.assertEqual(range_direction.selection(updated), ["s001-b01","s001-b01-a03"])
+        self.assertEqual([s["duration"] for s in updated["scenes"]], [2.5,2.5])
+        self.assertEqual(sequence_review.verify_coverage(run,updated)["lines"],1)
+        self.assertEqual(len(plan["scenes"]),4)
+
+    def test_never_split_short_motion_again_during_qa(self):
+        from truyen_ai.director_repair import can_split
+        short = dict(lines=[dict(text="một hai ba bốn năm sáu")], duration=3.9, motion=dict(kind="combat"))
+        self.assertFalse(can_split(short))
 
     def test_restage_only_selected_then_render_using_real_ffmpeg(self):
         self.fx.wait()

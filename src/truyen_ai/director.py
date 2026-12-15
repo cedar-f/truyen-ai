@@ -153,13 +153,16 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
     scene_map = {s["scene_id"]: s for s in scenes}
     by_scene = {s["id"]: s for s in world["scenes"]}
     forms = {f["id"]: f for f in world["forms"]}
+    # Keep a burst in one board request when possible, even across narration lines.
+    from itertools import groupby
     batches = []
-    for scene in scenes:
-        rows = [u for u in units if u["parent"] == scene["scene_id"]]
-        if not batches or len(batches[-1]) + len(rows) > 12:
-            batches.append([])
-        batches[-1].extend(rows)
-    batches = [rows[i:i+12] for rows in batches for i in range(0, len(rows), 12)]
+    for _, burst in groupby(units, key=lambda u: (u["parent"], u["section"])):
+        block = list(burst)
+        for offset in range(0, len(block), 12):
+            rows = block[offset:offset+12]
+            if not batches or len(batches[-1]) + len(rows) > 12:
+                batches.append([])
+            batches[-1].extend(rows)
 
     def prepare(rows):
         ids = list(dict.fromkeys(u["parent"] for u in rows))
