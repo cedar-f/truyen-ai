@@ -52,7 +52,10 @@ def configure(run, value):
             or row["policy"] not in ("incremental", "hybrid", "full")
             or len(row["base"]) > 300 or len(row["notes"]) > 4000):
         raise StoryError("Kiểm tra nguồn, chế độ và giới hạn thiết lập World Bible.")
-    write_json(folder(run) / "settings.json", row)
+    if settings(run) != row:
+        write_json(folder(run) / "settings.json", row)
+        with database(run) as db:
+            db.execute("UPDATE documents SET stamp=''")
     return row
 
 
@@ -167,6 +170,7 @@ def build(run, agent):
         db.execute("BEGIN IMMEDIATE")
         if before != stamp(run) or settings(run) != config:
             raise StoryError("Nguồn vừa thay đổi, hãy cập nhật World Bible lại.")
+        hidden = [row[0] for row in db.execute("SELECT id FROM facts WHERE chapter=? AND hidden=1",(run.number,))]
         db.execute("DELETE FROM search WHERE rowid IN (SELECT rowid FROM facts WHERE chapter=? AND layer!='author')",
                    (run.number,))
         db.execute("DELETE FROM facts WHERE chapter=? AND layer!='author'", (run.number,))
@@ -178,6 +182,7 @@ def build(run, agent):
             evidence = row if isinstance(row, str) else " ".join(row["lines"])
             key = digest(json_text([run.number, layer, fact]))[:24]
             _save(db, key, run.number, fact, positions[src], evidence[:700], layer)
+        db.executemany("UPDATE facts SET hidden=1 WHERE id=?", [(key,) for key in hidden])
         db.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?)",
                    (run.number, revision, layer, run.chapter["title"], before))
     return True
@@ -210,6 +215,11 @@ def _terms(excerpt):
     return " OR ".join('"'+w+'"' for w in list(dict.fromkeys(names + words))[:48])
 
 
+def phrase(text):
+    words = re.findall(r"[^\W_]+",unicodedata.normalize("NFC",text),re.UNICODE)
+    return '"'+" ".join(words)+'"' if words else ""
+
+
 def retrieve(run, excerpt="", *, current=False, position=None, limit=25, designs=False, at=None):
     if not (folder(run) / "memory.sqlite3").exists():
         return []
@@ -223,6 +233,9 @@ def retrieve(run, excerpt="", *, current=False, position=None, limit=25, designs
         where += " AND f.status!='suggestion'"
     if not current:
         where += " AND f.layer!='source'"
+    else:
+        where += " AND (f.layer!='source' OR f.chapter=?)"
+        args.append(end)
     base = " FROM facts f LEFT JOIN documents d ON d.chapter=f.chapter "
     by_time = " ORDER BY f.chapter DESC, f.position DESC, f.rowid DESC LIMIT ?"
     with database(run) as db:
@@ -239,7 +252,8 @@ def retrieve(run, excerpt="", *, current=False, position=None, limit=25, designs
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        item = {k: row[k] for k in ("chapter","kind","subject","detail","period","source","status","layer")}
+        item = {k: row[k] for k in ("chapter","kind","subject","detail","period","source","status","layer",
+                                   "revealed_at","valid_until")}
         item["known_by"] = json.loads(row["known_by"])
         result.append(item)
         if len(result) >= limit:
@@ -249,9 +263,12 @@ def retrieve(run, excerpt="", *, current=False, position=None, limit=25, designs
 
 def context(run, text="", **options):
     from .world_source import search
+    if not folder(run).exists():
+        return {}
     config = settings(run)
     rows = retrieve(run, text, **options)
-    excerpts = search(run, text).get("matches", []) if config["inheritance"] != "none" else []
+    excerpts = search(run, text).get("matches", []) if (run.number > 1 and config["inheritance"] != "none"
+            and config["policy"] != "incremental" and config["mode"] != "original") else []
     if not rows and config == DEFAULT and not excerpts:
         return {}
     return {"policy": POLICY, "settings": config, "facts": rows,
@@ -324,6 +341,17 @@ def looks(run):
     return list(result.values())[:45]
 
 
+def previous_states(run):
+    """Use the latest approved visual by identity and era, including changes after script approval."""
+    result = {}
+    for data in history(run):
+        for state in data["states"]:
+            result.setdefault((state["name"],state["period"]),dict(state,chapter=data["chapter"]))
+        if len(result) >= 40:
+            break
+    return list(result.values())[:40]
+
+
 def inherit_look(run, key, job, refs, base):
     for data in history(run):
         row = data["looks"].get(key)
@@ -350,7 +378,7 @@ def dashboard(run, q="", kind="", page=0):
         if kind:
             cond += " AND kind=?"
             args.append(kind)
-        if query := _terms(q):
+        if query := phrase(q):
             cond += " AND f.rowid IN (SELECT rowid FROM search WHERE search MATCH ?)"
             args.append(query)
         count = db.execute("SELECT count(*)"+cond,args).fetchone()[0]
@@ -361,11 +389,17 @@ def dashboard(run, q="", kind="", page=0):
         docs = db.execute("SELECT count(*),sum(layer='approved') FROM documents").fetchone()
     migration = {}
     file = run.path / "image-jobs.json"
-    if file.exists():
-        migration = read_json(file).get("world_migration",{})
+    approved = run.path / "approved.json"
+    current = read_json(approved)["script_hash"] if approved.exists() else None
+    if file.exists() and current:
+        plan = read_json(file)
+        if plan["script_hash"]==current:
+            migration = plan.get("world_migration",{})
     art = run.path / "studio" / "art-bible.json"
     design = read_json(art) if art.exists() else {}
-    return dict(settings=settings(run), books=search(run,q,inclusive=True), docs=docs[0], approved=docs[1] or 0,
+    if design.get("script") != current:
+        design = {}
+    return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
                 count=count, facts=rows, page=page, migration=migration, design=design, kinds=KINDS, modes=MODES)
 
 

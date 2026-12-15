@@ -127,6 +127,12 @@ class Studio:
         if candidates:
             job.log(f"World Bible · Cập nhật {len(candidates)} chương")
             world_bible.build_many(candidates, lambda r:self._bible_agent(r,job))
+        for n in (numbers if full else [a.number for a in candidates]):
+            path = self.store.chapter_dir(run.story_id,n)
+            if (path/"image-jobs.json").is_file() and (path/"approved.json").is_file():
+                old = read_json(path/"image-jobs.json")
+                if old["script_hash"]==read_json(path/"approved.json")["script_hash"]:
+                    world_bible.remember_art(self.chapter(run.story_id,n),old)
         return len(numbers)
 
     def start_bible(self, run, *, migrate=False):
@@ -138,6 +144,7 @@ class Studio:
                 character_design.analyze(run,agent,plan["direction"]["world"],plan)
                 saved = world_migration.migrate(run, job, self.provider, agent.options,
                                                 self.image_batches, self._ai_timeout(run,job))
+                world_bible.remember_art(run,run.plan())
                 job.update(message=f"Đã đối chiếu {saved['checked']} khung. Cần tạo lại {len(saved['changed'])} khung.")
             else:
                 job.update(message=f"World Bible đã cập nhật {count} chương.")
@@ -721,6 +728,16 @@ class Studio:
                 job.result_saved()
             if self.router_config.enabled and (scope=="1" or phase=="production" or not target):
                 self._build_bible(run,job,approved_only=phase=="production")
+                if phase in ("production","images") and auto_all:
+                    old = ChapterState(run).plan
+                    if (old and old.get("direction") and old["direction"].get("version",6)<7
+                            and not old.get("world_migration")):
+                        job.update(stage="art")
+                        agent = self._bible_agent(run,job)
+                        character_design.analyze(run,agent,old["direction"]["world"],old)
+                        world_migration.migrate(run,job,self.provider,agent.options,self.image_batches,
+                                                self._ai_timeout(run,job))
+                        world_bible.remember_art(run,run.plan())
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)

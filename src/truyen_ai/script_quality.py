@@ -16,7 +16,7 @@ RULES = {
     "MISSING_BEAT_OR_EMOTION_TAG": 4,
     "STYLE_PREFERENCE": 3,
 }
-SOURCES = ["RAW_SOURCE", "READING_NOTES", "SERIES_PROFILE", "HANDOVER", "SCRIPT_LINE"]
+SOURCES = ["RAW_SOURCE", "READING_NOTES", "SERIES_PROFILE", "HANDOVER", "SCRIPT_LINE", "WORLD_BIBLE"]
 FINDINGS = array(obj(scene={"type": "integer", "minimum": 0}, field=TEXT,
                      rule_id={"type": "string", "enum": list(RULES)},
                      evidence_source={"type": "string", "enum": SOURCES}, evidence_quote=TEXT,
@@ -62,8 +62,10 @@ def _strings(value):
 
 def findings(rows, payload):
     """Match quoted evidence against the actual scoped input and attach stable issue IDs."""
+    canon = [row["detail"] for row in payload.get("world_bible",{}).get("facts",[])
+             if (row.get("layer"),row.get("status")) in {("author","locked"),("approved","explicit")}]
     evidence = dict(zip(SOURCES, (payload["source"], payload["reading_notes"], payload["address_matrix_vi"],
-                                  payload["continuity"], payload["scenes"]), strict=True))
+                                  payload["continuity"], payload["scenes"], canon), strict=True))
     result = {}
     for row in rows:
         scene, field, rule = row["scene"], row["field"].strip(), row["rule_id"]

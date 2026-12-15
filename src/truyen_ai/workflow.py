@@ -885,7 +885,7 @@ class ChapterRun:
             return
         members = before["scene_groups"][old["group"]]["shots"]
         index = members.index(tag)
-        if not index or old.get("image_basis") != self.shot_basis(before, old):
+        if not index:
             return
         previous_tag = members[index - 1]
         with self.store.image_lock(self.story_id):
@@ -894,17 +894,33 @@ class ChapterRun:
             previous = self.job(plan, previous_tag)
             if item != old or self.job_status(plan, previous) != "Đã duyệt":
                 return
-            if self.job(before, previous_tag)["file"] == previous["file"]:
-                return
             basis = self.shot_basis(plan, item)
-            # Prove only the previous input changed. Never silently rebase a new persona, set or brief.
+            if not item.get("image_basis") or item["image_basis"] == basis:
+                return
+            # A retry/restart can start between replacing the predecessor and checking this cut.
+            # Only rebind when swapping back a known file proves all other inputs stayed identical.
             file = previous["file"]
-            previous["file"] = self.job(before, previous_tag)["file"]
-            unchanged = item["image_basis"] == self.shot_basis(plan, item)
-            previous["file"] = file
-            if unchanged:
-                item.update(approved=False, image_basis=basis)
-                write_json(self.path / "image-jobs.json", plan)
+            choices = [self.job(before,previous_tag)["file"], previous.get("image_repair",{}).get("original"),
+                       *[entry.get("file") for entry in previous.get("directorHistory",[])]]
+            pending = self.path / "studio" / "cuts" / (digest(tag)+".json")
+            if pending.exists():
+                saved = read_json(pending)
+                if saved.get("basis")==item["image_basis"]:
+                    choices.append(saved["file"])
+            if (revision := plan.get("world_migration",{}).get("revision")) and re.fullmatch("[0-9a-f]{64}",revision):
+                snapshot = self.path / "versions" / ("pre-v7-"+revision[:16]) / "image-jobs.json"
+                if snapshot.is_file():
+                    choices.extend(j["file"] for j in read_json(snapshot)["jobs"] if j["id"]==previous_tag)
+            for candidate in dict.fromkeys(choices):
+                if not candidate or candidate==file:
+                    continue
+                previous["file"] = candidate
+                unchanged = item["image_basis"] == self.shot_basis(plan,item)
+                previous["file"] = file
+                if unchanged:
+                    item.update(approved=False, image_basis=basis)
+                    write_json(self.path / "image-jobs.json", plan)
+                    return
 
     def previous_shot(self, plan: dict, job: dict) -> dict | None:
         if not job.get("group"):
@@ -1138,7 +1154,19 @@ class ChapterRun:
             if base := self.background_base(plan, job):
                 references.append(self.background_ref(base, "base"))
         else:
-            details.append(render_prompt("visual-shot", panel=scene_art.PANEL_COMPOSITION))
+            composition = scene_art.PANEL_COMPOSITION
+            if job.get("frame_composition") or (not for_review and
+                    (plan.get("world_migration") or plan.get("direction",{}).get("version")==7)):
+                from .studio_flow import load_flow
+                if not hasattr(self,"_frame_layout"):
+                    flow = load_flow(self.store.story_dir(self.story_id),"2")
+                    self._frame_layout = next((n["settings"].get("comicLayout","plain") for n in flow["nodes"]
+                                               if n["action"]=="render"),"plain")
+                if job.get("frame_composition", self._frame_layout)=="plain":
+                    composition = ("Một khung toàn màn hình, giữ trọn ảnh khi dựng, không cắt ghép trang. "
+                                   "Đặt trọng tâm rõ, chừa khoảng thở quanh cử chỉ chính, không để mất chi tiết "
+                                   "quan trọng ở mép. Không kẻ ô, không vẽ chữ, nhãn hay bong bóng.")
+            details.append(render_prompt("visual-shot", panel=composition))
         if style and style not in authored:
             details.append("Phong cách hình ảnh của bộ\n" + style)
         language = language_profile(self.store.story_dir(self.story_id))
@@ -1487,6 +1515,13 @@ class ChapterRun:
             if not target.exists():
                 write_bytes(target, data)
             if repair or job["file"] != relative or self.job_status(plan, job) == "Cần tạo lại":
+                if job["file"] and job.get("group") and plan.get("direction"):
+                    chain = plan["scene_groups"][job["group"]]["shots"]
+                    for tag in chain[chain.index(job_id)+1:chain.index(job_id)+2]:
+                        neighbor = self.job(plan,tag)
+                        if neighbor.get("approved") and neighbor.get("image_basis")==self.shot_basis(plan,neighbor):
+                            write_json(self.path/"studio"/"cuts"/(digest(tag)+".json"),
+                                       dict(file=job["file"],basis=neighbor["image_basis"]))
                 self._keep_approved_sample(plan, job)
                 if repair and job["file"]:
                     attempts = job.get("image_repair", {}).get("auto_attempts", 0)
@@ -1508,6 +1543,8 @@ class ChapterRun:
                     job["base_file"] = plan["references"][job["variant_of"]]["file"]
                 if job["kind"] == "reference":
                     job["prompt_format"] = 2
+                if job["kind"] == "shot" and hasattr(self,"_frame_layout") and origin != "upscaled":
+                    job["frame_composition"] = self._frame_layout
                 if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):
                     job["chapter_guidance"] = guidance
                 else:

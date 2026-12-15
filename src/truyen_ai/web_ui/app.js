@@ -453,7 +453,7 @@ function scopeTabs(editing, progress="") {
   return '<div class="scope-bar"><div class="tabs" aria-label="Chọn flow">'+Object.entries(chapterScopes).map(([scope,title])=>
     '<button type="button" class="tab'+(scope===app.scope?" selected":"")+'" data-action="scope" data-value="'+scope+
     '" aria-pressed="'+(scope===app.scope)+'"'+(editing?" disabled":"")+'>Flow '+scope+' · '+title+'</button>').join("")+
-    '</div>'+(!editing?button("World Bible","world-bible","subtle"):"")+progress+'</div>';
+    '</div>'+(!editing&&app.chapter?button("World Bible","world-bible","subtle"):"")+progress+'</div>';
 }
 
 function presentFlow() {
@@ -1716,7 +1716,7 @@ async function openBible(page=0,q="",kind="") {
   const origin=chapterKey();
   const data=await request("/api/world-bible?"+query(context({q,kind,page})));
   if(origin!==chapterKey()) return;
-  showDialog("World Bible · "+app.data.story.title,bibleView(data,app.chapter,q,kind));
+  showDialog("World Bible · "+currentProject().title,bibleView(data,app.chapter,q,kind));
   $("#world-bible").dataset.key=origin;
 }
 
@@ -2336,6 +2336,13 @@ async function submit(form, submitter) {
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
     case "wb-search": await openBible(0,values.q,values.kind);break;
+    case "wb-book": {
+      if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
+      const file=form.elements.file.files[0];
+      if(!file||file.size>48*1024*1024) throw Error("Chọn tệp EPUB tối đa 48 MB.");
+      await request("/api/upload?"+query(context({kind:"world-source",name:file.name})),{body:file,raw:true});
+      await openBible();notice("Đã lập chỉ mục nguồn tham khảo trên máy.");break;
+    }
     case "wb-config":
     case "wb-add": {
       if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");

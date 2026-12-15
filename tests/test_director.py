@@ -185,6 +185,16 @@ class DirectorTest(unittest.TestCase):
         self.assertEqual(shot["file"], run.job(before, "s001-b02")["file"])
         self.assertEqual(run.job_status(current, shot), "Chờ duyệt")
         self.assertFalse(report(run, current))
+        # Restart after two replacements of the predecessor, with no in-memory original plan.
+        run.approve_image("s001-b02")
+        for color in ("orange","green"):
+            Image.new("RGB",(240,120),color).save(fixture.image1)
+            run.import_image("s001-b01",fixture.image1,"fixture")
+            run.approve_image("s001-b01")
+        run.recheck_neighbor(run.plan(),"s001-b02")
+        again=run.plan()
+        self.assertEqual(run.job_status(again,run.job(again,"s001-b02")),"Chờ duyệt")
+        self.assertEqual(run.job(again,"s001-b02")["file"],shot["file"])
 
     def test_director_full_redraw_keeps_references_and_excludes_faulty_composition(self):
         from unittest.mock import Mock, patch

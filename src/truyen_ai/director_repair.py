@@ -21,6 +21,8 @@ Không thay nội dung, thời điểm, vai, trạng thái vật, thiết kế �
 thủ công, hình thể và hướng chuyển động đã thiết lập. Không tự bịa tình tiết để nối cảnh.
 Chọn mode:
 - restage cho một khung. Trả đúng 1 frames có id bằng target, camera, action, change, avoid cụ thể,
+  Mô tả trực tiếp nội dung cuối cùng của ảnh mới cho họa sĩ vẽ lại từ đầu. Không viết lệnh sửa mặt nạ,
+  tọa độ pixel hay yêu cầu giữ ảnh cũ trong frames. Không áp hình học cứng cho chi tiết trang trí.
 visible gồm form, blocking, props (ghi "Không" nếu không cầm vật), offscreen liệt kê mã form còn lại
 của cảnh. Chỉ dùng forms đã cấp. Nếu sai thời kỳ, có thể thay mã form bằng mẫu đã duyệt đúng thời kỳ
 của chính nhân vật đó. Không liệt kê thêm mã cũ vào offscreen khi đã thay.
@@ -41,10 +43,27 @@ def _scene(plan, tag):
     return next((s for s in plan["scenes"] if s["scene_id"] == tag), None)
 
 
+def _budget(plan, item):
+    tag = item["id"]
+    # Replacing a legacy brief is a migration, not a failed attempt to repair its new image.
+    migration = plan.get("world_migration", {})
+    attempts = [entry for entry in item.get("directorHistory", [])
+                if not (tag in migration.get("changed", []) and entry.get("findings")
+                        and all(f in migration.get("issues", []) for f in entry["findings"]))]
+    # A repeated framing problem in an establishing shot can require a different composition.
+    extra = (item["kind"] == "shot" and len(attempts) >= MAX_CHANGES
+             and (scene := _scene(plan, tag)) is not None and not scene["cast"]
+             and not scene.get("landmarks") and not scene.get("offscreen")
+             and all(any(f.get("cause") in {"staging", "background", "coverage"}
+                         for f in e.get("findings", [])) for e in attempts[:MAX_CHANGES]))
+    return len(attempts), MAX_CHANGES + int(extra)
+
+
 def locked_reason(run, plan, item):
     tag = item["id"]
-    if len(item.get("directorHistory", [])) >= MAX_CHANGES:
-        return f"Đã hết {MAX_CHANGES} lượt đổi phương án. Xem lịch sử rồi chỉnh thủ công."
+    attempts, limit = _budget(plan, item)
+    if attempts >= limit:
+        return f"Đã hết {limit} lượt đổi phương án. Xem lịch sử rồi chỉnh thủ công."
     if item.get("custom_prompt") or image_prompt_file(run.path, plan["script_hash"], tag).exists():
         return "Prompt riêng đã được giữ nguyên. Xem lại chỉ dẫn của khung."
     if item["kind"] != "shot":
@@ -107,6 +126,17 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
                  "Nếu nhịp thay đổi so với ảnh liền sau, mô tả rõ khác biệt khi chuyển cảnh.")
         brief.update(script=source, setting=setting, forms=forms, narration=scene["lines"][0]["text"],
                      allow_split=can_split(scene), neighbors=[])
+        if not scene["cast"] and not setting["residents"]:
+            brief["establishing"] = ("Cảnh không có vai chính. Diễn tả ý lời kể qua không gian, ánh sáng "
+                "và nếu có, quần chúng vô danh theo phối cảnh tự nhiên. Giữ mốc nền và trục máy. "
+                "Không định tọa độ, phần trăm, phân số, kích thước hay hướng từng cá thể trong đám đông.")
+        if _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1):
+            brief.update(allow_split=False, reframe=(
+                "Lần cuối, đổi hẳn bố cục thay vì lặp bố cục đã thất bại. Chỉ restage hoặc hold. "
+                "Gỡ ràng buộc hình học do Director tự đặt trong lịch sử và đề nghị sửa cũ. "
+                "Giữ yêu cầu tác giả, trục, mốc địa hình và tương phản giữa hai nhịp. Chọn bố cục "
+                "dễ đọc, dễ vẽ. Nếu có quần chúng, dùng các cụm so le tự nhiên trải theo chiều sâu, "
+                "giữ khoảng hở thấy địa hình. Không ép thẳng hàng hay cùng một dáng."))
         for form in forms:
             ref = plan["references"][samples[form["id"]]["sample"]]
             attach("Mẫu " + form["id"] + " · " + ref["name"], ref["file"])
@@ -186,12 +216,13 @@ def _restage(run, plan, item, reply, findings):
         pairs.append(_split(run, plan, scene, item, reply["split_after"]))
     for (row, target), frame in zip(pairs, frames):
         form_ids = [actor["form"] for actor in frame["visible"]]
-        if set(form_ids) - samples.keys() or set(frame["offscreen"]) - set(setting["residents"]):
+        incoming = set(form_ids) | set(frame["offscreen"])
+        if set(form_ids) - samples.keys() or incoming - (set(setting["residents"]) | samples.keys()):
             raise StoryError("Director yêu cầu mẫu chưa có trong cảnh.")
         # A change of outfit may replace a single resident, never duplicate them or
         # change the scene-wide mapping used by other frames (including doubles).
         residents = list(setting["residents"])
-        for key in set(form_ids) - set(residents):
+        for key in incoming - set(residents):
             matches = [k for k in residents if identities[k] == identities[key]]
             if len(matches) != 1 or matches[0] in form_ids or matches[0] in frame["offscreen"]:
                 raise StoryError("Không thể đổi mẫu khi chưa rõ nhân vật hoặc phân thân.")
@@ -243,6 +274,8 @@ def revise(run, plan, tag, findings, reply):
         raise StoryError(reason)
     before = item["prompt"]
     mode = reply["mode"]
+    if _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1) and mode != "restage":
+        raise StoryError("Lượt đổi bố cục chỉ áp dụng cho một khung toàn cảnh.")
     added = ""
     if mode == "asset" and item["kind"] in ("reference", "background"):
         if reply["decision"].strip() in before:

@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .store import StoryError
-from . import world_bible
+from . import world_bible, world_source
 from .design_library import save_profile, upload_board
 from .visual_prompts import language_profile, save_language_profile
 from .studio import Studio
@@ -36,6 +36,7 @@ STATIC = {
 }
 IMAGE_TYPES = {".png", ".webp", ".jpg", ".jpeg"}
 UPLOAD_TYPES = {"image": IMAGE_TYPES, "style-reference": IMAGE_TYPES, "design-board": IMAGE_TYPES, "shot-layout": IMAGE_TYPES,
+                "world-source": {".epub"},
                 "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -277,7 +278,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                 path = Path(folder) / ("input" + suffix)
                 path.write_bytes(content)
                 run = self._run(query)
-                if kind == "style-reference":
+                if kind == "world-source":
+                    from xml.etree.ElementTree import ParseError
+                    from zipfile import BadZipFile
+                    with studio.jobs.while_idle(run.story_id,all_jobs=True):
+                        try:
+                            world_source.index(run,path,name=Path(query["name"]).name)
+                        except (BadZipFile,ParseError,KeyError,UnicodeError,AttributeError) as exc:
+                            raise StoryError("Không đọc được nội dung EPUB. Kiểm tra tệp nguồn.") from exc
+                elif kind == "style-reference":
                     with studio.jobs.while_idle(run.story_id, all_jobs=True):
                         set_style_reference(run, path, character=text(query.get("character", ""), 140, "Mã nhân vật"))
                 elif kind == "design-board":

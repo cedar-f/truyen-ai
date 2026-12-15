@@ -1,4 +1,4 @@
-# Truyện AI Studio v6
+# Truyện AI Studio v7
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -28,7 +28,13 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
 
-### Chạy Flow 3 trong v6
+### World Bible
+
+Mở **World Bible** cạnh ba tab Flow. Chọn loại truyện, tác phẩm nền, mức kế thừa và chế độ đọc. Có thể gắn EPUB, tra cứu theo tên hoặc từ khóa, xem câu dẫn và khóa thiết lập của tác giả theo mốc có hiệu lực và chương hé lộ. Xem [cách lưu và dùng bộ nhớ](docs/world-bible.md).
+
+### Chạy Flow 3 trong v7
+
+Lần chạy tự động đầu với storyboard v6 sẽ đối chiếu phần hình đã duyệt qua 9Router. Studio lưu bố cục cũ, giữ mẫu và âm thanh còn phù hợp, rồi thay khung có lỗi. Mục **Đối chiếu v7** ghi lý do từng thay đổi và các khung có chỉ dẫn thủ công được giữ lại. Với storyboard mới, Director lập hồ sơ theo thời kỳ trước khi phân cảnh.
 
 Sau khi duyệt kịch bản ở Flow 2, vào **Flow 3 → Chạy tự động đến bản xem thử**. Nút này sử dụng lượt 9Router. Studio lập storyboard, hoàn thiện hình ảnh, kiểm tra liên kết, dùng lại hoặc tạo giọng theo cài đặt của bộ truyện rồi dựng MP4. Mở **Bản dựng** để xem. Video chỉ được bàn giao khi bạn duyệt.
 

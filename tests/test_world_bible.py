@@ -35,6 +35,8 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("Mây là chị An",str(self.two.segment_payload(["Mây"],0)))
         with self.assertRaises(StoryError):
             wb.author_fact(self.one,dict(values,start=4))
+        self.assertEqual(wb.dashboard(self.two,q="chị An")["count"],1)
+        self.assertEqual(wb.dashboard(self.two,q="Mây An")["count"],0)
 
     def test_unapproved_source_and_replacement(self):
         agent = Mock()
@@ -48,6 +50,7 @@ class MemoryTests(unittest.TestCase):
         self.assertTrue(wb.build(self.one,agent))
         self.assertFalse(wb.build(self.one,agent))
         self.assertFalse(wb.retrieve(self.two))
+        self.assertFalse(wb.retrieve(self.two,current=True))
         self.one.draft()
         self.one.approve()
         self.assertFalse(wb.retrieve(self.one,current=True))
@@ -67,6 +70,17 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(StoryError):
             wb.build(self.one,agent)
         self.assertFalse(wb.retrieve(self.one,current=True))
+
+    def test_script_repairs_require_confirmed_evidence(self):
+        from truyen_ai import script_quality
+        issue = dict(scene=1,field="timeline",rule_id="TIMELINE_LAYER_ERROR",evidence_source="WORLD_BIBLE",
+                     evidence_quote="Mây chưa gặp An",message="Sai thời điểm",fix_hint="Sửa thời điểm")
+        fact = dict(detail=issue["evidence_quote"],layer="approved",status="explicit")
+        context = dict(source="",reading_notes={},address_matrix_vi={},continuity=[],segment_id="d001",
+                       scenes=[dict(timeline="nay")],world_bible=dict(facts=[fact]))
+        self.assertTrue(script_quality.findings([issue],context)[0]["evidence_verified"])
+        fact["status"]="reported"
+        self.assertFalse(script_quality.findings([issue],context)[0]["evidence_verified"])
 
     def test_epub_spine_skips_future_and_duplicate_numbers(self):
         path = self.one.path/"book.epub"

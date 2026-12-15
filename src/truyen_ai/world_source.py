@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from .store import StoryError, digest
-from .world_bible import folder, _terms
+from .world_bible import folder, _terms, phrase
 
 
 class Passage(HTMLParser):
@@ -66,7 +66,7 @@ def sections(file):
                 yield path, part.title, int(match[1]) if match else None, part.lines
 
 
-def index(run, file):
+def index(run, file, *, name=""):
     path = folder(run)/"source.sqlite3"
     path.parent.mkdir(exist_ok=True, parents=True)
     db = sqlite3.connect(path)
@@ -78,7 +78,7 @@ def index(run, file):
             db.execute("DELETE FROM books")
             db.execute("DELETE FROM chapters")
             db.execute("DELETE FROM passages")
-            db.execute("INSERT INTO books VALUES(?,?)", (Path(file).name, digest(Path(file).read_bytes())))
+            db.execute("INSERT INTO books VALUES(?,?)", (name or Path(file).name, digest(Path(file).read_bytes())))
             for seq,(member,title,number,lines) in enumerate(sections(file),1):
                 db.execute("INSERT INTO chapters VALUES(?,?,?,?)", (seq,title,number,member))
                 db.executemany("INSERT INTO passages VALUES(?,?,?)",
@@ -90,7 +90,7 @@ def index(run, file):
     return search(run)
 
 
-def search(run, query="", *, inclusive=False):
+def search(run, query="", *, inclusive=False, exact=False):
     path = folder(run)/"source.sqlite3"
     if not path.exists():
         return {}
@@ -100,7 +100,7 @@ def search(run, query="", *, inclusive=False):
         stats = dict(db.execute("""SELECT count(*) AS chapters, count(DISTINCT number) AS numbered,
                                  (SELECT name FROM books) AS name FROM chapters""").fetchone())
         stats["matches"] = []
-        if terms := _terms(query):
+        if terms := (phrase(query) if exact else _terms(query)):
             # Require both the spine order and printed number to be safe. Exclude ambiguous headings.
             cutoff = run.number if inclusive else run.number-1
             sql = """SELECT c.title,c.number,c.path,p.line,p.text FROM passages p

@@ -58,8 +58,8 @@ class ChapterView(ChapterRun):
         return self._basis[key]
 
     def image_request(self, plan, job, *, with_previous=True, for_review=False):
-        # Only a character sheet can have different review and generation inputs.
-        key = (job["id"], with_previous, for_review and job["kind"] == "reference")
+        # Preserve the original audit input of a migrated still even when future draws use a new layout.
+        key = (job["id"], with_previous, for_review and job["kind"] in {"reference","shot"})
         if key not in self._requests:
             self._requests[key] = super().image_request(plan, job, with_previous=with_previous, for_review=for_review)
         return self._requests[key]
@@ -160,8 +160,9 @@ class ChapterState:
         if not self.plan:
             return []
         groups = self.plan.get("scene_groups", {})
+        openings = {g["shots"][0]:g for g in groups.values() if g.get("shots")}
         return [{**group, "revision": scene_art.group_revision(self.plan, group)}
-                for scene in self.plan["scenes"] if (group := groups.get("canh-" + scene["scene_id"]))]
+                for scene in self.plan["scenes"] if (group := openings.get(scene["scene_id"]))]
 
     def audio_rows(self) -> list[dict]:
         if not self.script_ok:

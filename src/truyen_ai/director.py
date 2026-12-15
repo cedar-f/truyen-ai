@@ -73,6 +73,7 @@ def world_plan(run, agent, scenes, profiles):
     payload = {
         "world_bible": world_bible.context(run, compact(scenes), current=True, designs=True, limit=50),
         "prior_looks": world_bible.looks(run),
+        "prior_visual_states": world_bible.previous_states(run),
         "style": run.story["style"], "guidance": agent.instructions,
         "previous": previous.get("all_states", [])[-40:],
         "identities": [{k: v for k, v in p.items() if k in

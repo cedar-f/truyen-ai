@@ -45,7 +45,21 @@ def narrative_checks(run, plan, item):
     scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
     source = next((s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"]), {})
     original = {k: source.get(k) for k in ("title", "shot", "cast")}
-    return """Kiểm tra bằng mắt theo thứ tự ưu tiên sau. Điều bắt buộc là hành động, mạch lời, nội dung gốc,
+    frame = ""
+    layout = item.get("frame_composition")
+    if not layout and item["id"] in plan.get("world_migration",{}).get("changed",[]):
+        from .studio_flow import load_flow
+        flow = load_flow(run.store.story_dir(run.story_id),"2")
+        layout = next((n["settings"].get("comicLayout","plain") for n in flow["nodes"] if n["action"]=="render"),"plain")
+    if layout == "plain":
+        frame = ("Bản dựng giữ toàn bộ ảnh ngang, không cắt ghép trang. Cử chỉ rõ, trọn vẹn nằm sát "
+                 "mép chỉ là góp ý bố cục, nếu bị cắt, sai hình thể hoặc làm mất nghĩa vẫn chặn.\n")
+    if item.get("directorHistory") and not item.get("custom_prompt"):
+        frame += ("Đánh giá ảnh cuối, không đo độ lệch pixel giữa tranh và các ước lượng tự sinh. "
+                  "Trong lịch sử sửa, các con số chỉ là gợi ý, kiểm tra hình ảnh bằng mắt. "
+                  "Chặn sai trục, hành động, tỷ lệ kể chuyện, hướng, địa điểm hoặc vật mốc rõ ràng. "
+                  "Giữ nguyên tiêu chuẩn giải phẫu và nhận diện.\n")
+    return frame + """Kiểm tra bằng mắt theo thứ tự ưu tiên sau. Điều bắt buộc là hành động, mạch lời, nội dung gốc,
 phục trang và hình thể đúng thời kỳ, nhân vật và đạo cụ đúng chủ, không gian liên tục với khung trước,
 khớp xương và điểm tựa tự nhiên. Sai các điều này là lỗi chặn. Các mô tả đạo diễn chi tiết bổ sung
 chỉ giúp dàn cảnh. Nếu kịch bản gốc, yêu cầu thủ công và ảnh trước chưa ấn định tay/chân cụ thể thì
@@ -136,7 +150,8 @@ def review_input(run, plan, item):
     if plan.get("direction"):
         inputs.append(PERIOD_CHECKS)
         repair = item.get("image_repair", {})
-        if item["kind"] == "shot" and (repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS):
+        if item["kind"] == "shot" and (repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
+                                       or (item.get("directorHistory") and item.get("image_repair"))):
             inputs.append(narrative_checks(run, plan, item))
     if item["kind"] == "reference":
         inputs.append(REFERENCE_REVIEW_SCHEMA)

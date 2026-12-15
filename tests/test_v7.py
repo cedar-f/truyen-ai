@@ -1,0 +1,158 @@
+"""Studio v7 migration, local browser and preview regressions. All models are fakes."""
+import json
+import time
+from importlib.util import find_spec
+from threading import Thread
+import unittest
+from unittest.mock import patch
+
+import test_director_preview as preview
+from truyen_ai import character_design, director, world_bible, world_migration
+from truyen_ai.store import read_json, StoryError
+from truyen_ai.web import StudioHTTP
+
+
+class DesignProvider(preview.Provider):
+    def turn(self,prompt,options,*,schema=None,emit,**kwargs):
+        if schema==world_bible.SCHEMA:
+            return dict(text=json.dumps(dict(facts=[dict(subject="Mây",detail="Cô đợi đò.",source="s001",
+                        kind="character",known_by=[],period="nay",status="explicit")])))
+        if schema==character_design.DESIGN:
+            return dict(text=json.dumps(dict(forms=[dict(form="A",signature="Áo xanh",accessory="Khăn",
+                    effects="Nắng",avoid="Tóc tím",confidence="story")],changes=[],issues=[])))
+        if schema==director.WORLD:
+            assert 'Cô đợi đò.' in prompt
+        if schema==director.BOARD:
+            assert 'Khăn' in prompt
+        return super().turn(prompt,options,schema=schema,emit=emit,**kwargs)
+
+
+class Migration(unittest.TestCase):
+    def setUp(self):
+        self.fixture=preview.DirectorPreviewTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.studio=self.fixture.studio
+        self.run=self.fixture.run
+
+    def test_memory_to_unpublished_video_preserves_script(self):
+        self.studio.provider=self.fixture.provider=DesignProvider()
+        from types import SimpleNamespace
+        self.studio.router_config=SimpleNamespace(enabled=True)
+        self.fixture.wait()
+        self.fixture.assert_preview()
+        self.assertEqual(self.run.plan()["direction"]["version"],7)
+        self.assertEqual(world_bible.dashboard(self.run)["docs"],1)
+        self.assertIn("Áo xanh",self.run.plan()["scenes"][0]["world_cues"][0])
+        self.assertTrue(list((world_bible.folder(self.run)/"art").glob("*.json")))
+
+    def test_migration_copies_plan_and_rejects_stale_inspection(self):
+        self.fixture.wait()
+        old=self.run.plan()
+        tag=old["scenes"][0]["scene_id"]
+        revision=self.run.image_plan_hash(old)
+        report=dict(revision=revision,checked=1,issues=[self.fixture.finding])
+        from truyen_ai.studio_jobs import StudioJob
+        job=StudioJob(self.run.story_id,1,"bible","1","",self.studio.jobs.lock)
+        def migrate():
+            return world_migration.migrate(self.run,job,self.studio.provider,{},self.studio.image_batches,10,
+                                           inspection=report)
+        reply=dict(preview.decision(),destination="NEW",axis="trái",
+                   set=dict(mode="hoi-tuong",timeline="truoc",location="Cầu đá",layout="cây cổ thụ"))
+        with patch.object(world_migration.director_repair,"propose",return_value=reply):
+            result=migrate()
+            self.assertEqual(result["changed"],[tag])
+            with self.assertRaises(StoryError):
+                migrate()
+        new=self.run.plan()
+        self.assertEqual(old,read_json(self.run.path/"versions"/("pre-v7-"+revision[:16])/"image-jobs.json"))
+        self.assertEqual(old["scenes"][0]["lines"],new["scenes"][0]["lines"])
+        self.assertEqual(self.run.job(old,tag)["file"],self.run.job(new,tag)["file"])
+        self.assertFalse(self.run.job(new,tag)["approved"])
+        self.assertEqual(new["scenes"][0]["location"],"Cầu đá")
+        self.assertEqual(len(self.run.pending_images(new)),2)
+
+    def test_unapproved_look_substitution_rejected_even_if_offscreen(self):
+        self.fixture.wait()
+        plan=self.run.plan()
+        tag=plan["scenes"][0]["scene_id"]
+        reply=preview.decision()
+        reply["frames"][0].update(offscreen=["unknown"],visible=[])
+        with self.assertRaises(StoryError):
+            world_migration.director_repair.revise(self.run,plan,tag,[self.fixture.finding],reply)
+
+    def test_plain_composition_does_not_change_existing_review_input(self):
+        self.fixture.wait()
+        plan=self.run.plan()
+        tag=plan["scenes"][0]["scene_id"]
+        item=self.run.job(plan,tag)
+        item.pop("frame_composition",None)
+        self.assertIn("cắt để ghép trang",self.run.image_request(plan,item,for_review=True)["prompt"])
+        item["frame_composition"]="plain"
+        self.assertIn("không cắt ghép trang",self.run.image_request(plan,item,for_review=True)["prompt"])
+
+    def test_last_reframe_limited_to_repeated_establishing_errors(self):
+        from truyen_ai import director_repair
+        self.fixture.wait()
+        plan=self.run.plan()
+        scene=plan["scenes"][0]
+        tag=scene["scene_id"]
+        item=self.run.job(plan,tag)
+        history=item["directorHistory"]=[dict(findings=[dict(cause="staging")]) for _ in range(2)]
+        def lock():
+            return director_repair.locked_reason(self.run,plan,item)
+        self.assertIn("hết 2",lock())
+        scene.update(cast=[],offscreen=[])
+        self.assertFalse(lock())
+        item["custom_prompt"]="Giữ bố cục riêng"
+        self.assertIn("Prompt riêng",lock())
+        item.pop("custom_prompt")
+        history.append(dict(findings=[dict(cause="staging")]))
+        self.assertIn("hết 3",lock())
+
+    def test_relocate_first_frame_preserves_remaining_chain(self):
+        self.fixture.wait()
+        plan=self.run.plan()
+        tag=plan["scenes"][0]["scene_id"]
+        item=self.run.job(plan,tag)
+        old=item["group"]
+        group=plan["scene_groups"][old]
+        group["shots"].extend(["next","last"])
+        plan["jobs"].extend([dict(item,id="next"),dict(item,id="last")])
+        plan["scene_groups"]["other"]=dict(group,id="other",shots=["other"],location="Cầu")
+        world_migration.relocate(self.run,plan,tag,dict(destination="other",axis="trái",decision="đổi nơi"))
+        self.assertEqual(group["shots"],["next","last"])
+        self.assertEqual(plan["scene_groups"][item["group"]]["location"],"Cầu")
+
+    @unittest.skipUnless(find_spec("playwright"),"Optional Edge test")
+    def test_world_dialog_add_and_search(self):
+        from playwright.sync_api import sync_playwright
+        server=StudioHTTP(self.studio,0)
+        original=self.studio.view
+        def slow_view(*args):
+            time.sleep(2)
+            return original(*args)
+        self.studio.view=slow_view
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(channel="msedge",headless=True)
+            page=browser.new_page()
+            page.set_default_timeout(8500)
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            for path in ("account","gemini/account"):
+                page.route("**/api/"+path,lambda route:route.fulfill(json={"state":"signed-out"}))
+            page.goto(server.url,wait_until="domcontentloaded")
+            page.locator('[data-action="world-bible"]').click()
+            page.get_by_text("Thêm thiết lập tác giả").click()
+            page.locator('input[name="subject"]').fill("Mây")
+            page.locator('textarea[name="detail"]').fill("Đeo hoa tai bạc.")
+            page.get_by_text("Lưu và khóa").click()
+            page.locator(".wb-row").first.wait_for()
+            page.locator('input[name="q"]').fill("Mây")
+            page.get_by_role("button",name="Tra cứu").click()
+            self.assertIn("Đeo hoa tai bạc",page.locator(".wb-list").inner_text())
+            self.assertFalse(errors)
+            browser.close()

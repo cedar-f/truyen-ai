@@ -34,7 +34,10 @@ export function bibleView(data,chapter,term,kind) {
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+
     field("Phân tích",select("policy",["incremental","hybrid","full"],s.policy))+'</div>'+
     field("Thiết lập chung, không ghi bí mật tương lai",'<textarea name="notes" rows="3" maxlength="4000">'+h(s.notes)+'</textarea>')+
-    '<button class="button primary">Lưu thiết lập</button></form></details>'+
+    '<button class="button primary">Lưu thiết lập</button></form>'+
+    '<form data-form="wb-book" class="stack">'+field("EPUB tham khảo · tối đa 48 MB",'<input required name="file" type="file" accept=".epub">')+
+    '<span class="muted">Lập chỉ mục trên máy. Khi có kế thừa, các đoạn liên quan từ chương trước có thể được gửi kèm yêu cầu AI.</span>'+
+    '<button class="button">'+(book.chapters?"Thay chỉ mục EPUB hiện tại":"Lập chỉ mục EPUB")+'</button></form></details>'+
     '<details><summary>Thêm thiết lập tác giả</summary><form class="stack" data-form="wb-add"><div class="field-row">'+
     field("Nhóm",select("kind",data.kinds,"character"))+field("Tên",'<input name="subject" required maxlength="180">')+'</div>'+
     field("Nội dung ưu tiên",'<textarea name="detail" required maxlength="1500"></textarea>')+
