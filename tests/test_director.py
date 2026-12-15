@@ -61,6 +61,11 @@ class DirectorTest(unittest.TestCase):
         request = run.image_request(plan, run.job(plan, frame["id"]))
         self.assertIn("cổ vặn", request["prompt"])
         self.assertEqual(request["references"][0]["character_id"], role["character_id"])
+        brief = run.shot_brief(frame["id"])
+        run.save_shot_brief(frame["id"], brief["revision"], shot="Toàn cảnh nhìn ra bờ sông",
+                            panel="wide", landmarks=[], recall_id="", recall_mode="", use_design=True)
+        changed = run.plan()
+        self.assertEqual(run.job_status(changed, run.job(changed, frame["id"])), "Cần tạo lại")
         from PIL import Image
         Image.new("RGB", (140, 90), "#111154").save(fixture.image1)
         run.import_image(base, fixture.image1, "fixture")

@@ -1293,13 +1293,14 @@ class ChapterRun:
         memory = scene.get("recall") or design_library.recall_options(self, [scene]).get(job_id, {})
         profiles = design_library.profiles(self)
         detected = visual_locks.detected_boards(scene, profiles)
+        actors = dict.fromkeys(actor["character_id"] for actor in scene["cast"])
         return {
             "scene": job_id, "title": scene["title"], "shot": scene["shot"],
             "panel": scene.get("panel_role", design_library.inferred_panel(scene["shot"])),
             "landmarks": background.get("landmarks", []), "selectedLandmarks": scene.get("landmarks", []),
             "recall": memory, "useDesign": scene.get("design_active", False),
             "equipment": [{"id": design_library.prop_board_id(key, board), "name": profiles[key]["name"],
-                           "label": design_library.BOARDS[board]} for key in item["references"] if key in profiles
+                           "label": design_library.BOARDS[board]} for key in actors if key in profiles
                           for board in design_library.PROP_BOARDS if board in profiles[key].get("boards", {})],
             "selectedEquipment": scene.get("equipment_boards", detected),
             "detectedEquipment": detected,
@@ -1358,6 +1359,8 @@ class ChapterRun:
                 scene["equipment_boards"] = list(dict.fromkeys(equipment))
             if shot != scene["shot"]:
                 scene.update(shot=shot, shot_override=shot)
+                if plan.get("direction") and item["file"]:
+                    item.update(approved=False, needs_regeneration=True)
                 item.update(prompt=shot, custom_prompt=True)
                 path = image_prompt_file(self.path, plan["script_hash"], job_id)
                 if path.is_file():
@@ -1367,7 +1370,8 @@ class ChapterRun:
             if use_design:
                 known_profiles = design_library.profiles(self)
                 active = plan.setdefault("character_designs", {})
-                active.update({key: known_profiles[key] for key in item["references"] if key in known_profiles})
+                active.update({actor["character_id"]: known_profiles[actor["character_id"]]
+                               for actor in scene["cast"] if actor["character_id"] in known_profiles})
             write_json(self.path / "image-jobs.json", plan)
         if source and recall_mode == "reuse":
             self.reuse_recall(job_id)
