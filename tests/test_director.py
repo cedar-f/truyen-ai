@@ -61,3 +61,17 @@ class DirectorTest(unittest.TestCase):
         request = run.image_request(plan, run.job(plan, frame["id"]))
         self.assertIn("cổ vặn", request["prompt"])
         self.assertEqual(request["references"][0]["character_id"], role["character_id"])
+
+    def test_coverage_rejects_skipped_repeated_and_reordered_speech(self):
+        from types import SimpleNamespace
+        from truyen_ai.sequence_review import verify_coverage
+        source = dict(id="l1", text="Đi qua cầu")
+        run = SimpleNamespace(scenes=lambda _: [dict(lines=[source])], approved=lambda: {})
+        def check(parts):
+            return verify_coverage(run, dict(scenes=[dict(source_scene_id="s", lines=[dict(source, text=t, start=a, end=b)])
+                                                     for t, a, b in parts]))
+        self.assertEqual(check([("Đi", 0, .3), ("qua cầu", .3, 1)])["frames"], 2)
+        for invalid in [[("Đi qua cầu", .1, 1)], [("Đi", 0, .3), ("qua cầu", .2, 1)],
+                        [("Đi cầu", 0, 1)], [("qua cầu Đi", 0, 1)]]:
+            with self.assertRaises(StoryError):
+                check(invalid)

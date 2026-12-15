@@ -127,6 +127,9 @@ export function flowThree(data,state) {
         (frames?"Khung truyện":"Cảnh từ kịch bản đã duyệt")+'</h3>'+
         storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames)+'</div>';
   return '<section class="panel gallery-card stack">'+
+    (data.sequenceReview?.frames?'<details '+(data.sequenceReview.issues.length?"open":"")+'><summary>Kiểm tra liên kết · '+
+      data.sequenceReview.frames+' khung · '+data.sequenceReview.lines+' câu · '+data.sequenceReview.issues.length+' lỗi</summary>'+
+      data.sequenceReview.issues.map(i=>'<p>'+openStep(i.frame,"gemini",i.frame)+' '+h(i.evidence)+' '+h(i.fix)+'</p>').join("")+'</details>':"")+
     (data.directionChecks?.length?'<details><summary>'+new Set(data.storyboard.map(s=>s.source_scene_id)).size+
       ' cảnh · '+photos.size+' khung · '+data.directionChecks.length+' lượt kiểm tra storyboard</summary>'+
       data.directionChecks.map(row=>'<p><b>'+h(row.first)+'</b> · '+h(row.assessment)+'</p>').join("")+'</details>':"")+

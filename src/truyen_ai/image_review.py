@@ -28,6 +28,14 @@ SCORED_REVIEW_SCHEMA = obj(
     repair_scope={"type": "string", "enum": ["NONE", "MASK_INPAINT", "FULL_REGEN", "FIX_BASE_ASSET"]},
 )
 REFERENCE_CHECKS = render_prompt("image-audit-reference")
+PERIOD_CHECKS = """Đọc ảnh thực tế trước khi so với yêu cầu. Đối chiếu từng vai bắt buộc, trang phục theo thời kỳ,
+vị trí, quyền sở hữu và trạng thái từng vật với mô tả nhịp hiện tại. Không bê chi tiết ở mẫu gốc hoặc khung
+trước nếu nhịp này đã thay đổi. Mẫu theo thời kỳ được phép đổi hình thể có chủ đích. Phân thân phải cùng mặt,
+chỉ đổi nhẹ màu áo. Người ngoài khung có thể khuất nhưng chỗ họ đứng/ngồi không được lộ ra trống vô cớ.
+Theo đường mắt, cằm, tai, gáy, vai, khuỷu, cổ tay, ngón và hông để kiểm tra hướng quay khả thi, điểm tì,
+tỷ lệ và giải phẫu. Cổ vặn, thừa chi, sai thân phận, mất người, sai thứ tự trao vật là error, impact 10.
+Nêu bằng chứng tại vùng cụ thể. Lỗi vốn có ở mẫu gốc cần FIX_BASE_ASSET. Lỗi trong một vùng dùng MASK_INPAINT,
+sai bố cục toàn khung dùng FULL_REGEN. Không ép ảnh có thêm người, đạo cụ khi chỉ được nhắc qua lời kể."""
 
 
 class ImageReviewChanged(StoryError):
@@ -103,6 +111,8 @@ def review_input(run, plan, item):
     references = [ref for ref in request["references"] if ref["file"] and ref["file"] != item["file"]]
     inputs = [item["file"], item.get("image_basis"), request["prompt"], references,
               render_prompt(f"image-audit-{item['kind']}"), REVIEW_CODES]
+    if plan.get("direction"):
+        inputs.append(PERIOD_CHECKS)
     if item["kind"] == "reference":
         inputs.append(REFERENCE_REVIEW_SCHEMA)
     revision = digest(json_text(inputs))
@@ -182,6 +192,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
                            attachments="\n".join(attachments), image=request["prompt"])
+    if plan.get("direction"):
+        prompt += "\n\n" + PERIOD_CHECKS
     if scored:
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     guard = item.get("image_repair", {}).get("guard")

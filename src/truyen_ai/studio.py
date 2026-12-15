@@ -32,7 +32,7 @@ from .studio_script_quality import ScriptAuditor
 from .studio_state import ChapterState, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
-from . import director
+from . import director, sequence_review
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -300,6 +300,7 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "sequenceReview": sequence_review.report(run, snapshot.plan),
             "directionChecks": (snapshot.plan or {}).get("direction", {}).get("checks", []),
             "backgrounds": backgrounds, "videoSize": target,
             "designProfiles": design_library.profiles(run),
@@ -1237,6 +1238,9 @@ class Studio:
             if conf.get("voiceMode") != "manual":
                 synthesize(run, log=job.log, cancel=job.cancel, progress=job.progress)
         elif action == "render":
+            if state.plan and state.plan.get("direction"):
+                if hold := self._sequence_check(run, job):
+                    raise StoryError(hold)
             check = video_review_result(run, state.draft) if state.draft_ok else {}
             output = render(run, log=job.log, hide_scene_labels=conf.get("sceneLabels") != "show", publish=False,
                             resolution=conf.get("resolution", "720p"), layout=conf.get("comicLayout", "comic"),
@@ -1657,7 +1661,13 @@ class Studio:
         if holds:
             remaining = len(items) - job.data["value"]["completed"]
             return f"Còn {remaining} ảnh chưa duyệt. " + " ".join(holds)
+        if plan.get("direction") and "shot" in kinds and not run.pending_images(run.plan()):
+            return self._sequence_check(run, job)
         return ""
+
+    def _sequence_check(self, run, job):
+        return sequence_review.inspect(run, self.provider, self.provider.options(QA_MODEL, QA_EFFORT),
+                                       job, self.image_batches, self._ai_timeout(run, job))
 
     def _auto_image(self, run, job, tag, options, target, guidance, edit):
         plan = run.plan()
