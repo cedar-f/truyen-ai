@@ -75,3 +75,41 @@ class Production(unittest.TestCase):
         item=dict(directorHistory=[dict(findings=[a]),dict(findings=[a])])
         self.assertTrue(production.stagnating(item,[a]))
         self.assertFalse(production.stagnating(item,[dict(a,impact=7)]))
+
+    def test_reader_reversible_edit_and_video(self):
+        from truyen_ai import reader
+        from PIL import Image
+        from io import BytesIO
+        fx=self.fx
+        job=fx.wait("waiting")
+        run=fx.run
+        original=run.plan()
+        old=run.image_plan_hash(original)
+        tag=original["scenes"][0]["scene_id"]
+        frame=run.job(original,tag)
+        buf=BytesIO()
+        Image.new("RGB",(450,300),"blue").save(buf,format="PNG")
+        body=dict(action="insert",id=tag,cut=1,revision=old)
+        saved=reader.apply(run,body,buf.getvalue())
+        self.assertEqual(2,len(reader.timeline(run.plan())))
+        self.assertEqual(frame,run.job(run.plan(),tag))
+        with self.assertRaises(StoryError):
+            reader.apply(run,body,buf.getvalue())
+        reader.apply(run,dict(action="delete",id=saved["id"],revision=saved["revision"]))
+        self.assertEqual(1,len(reader.timeline(run.plan())))
+        result=reader.apply(run,dict(action="undo",revision=run.image_plan_hash(run.plan())))
+        self.assertEqual(result["revision"],saved["revision"])
+        fx.wait(resumeJob=job["id"])
+        view=fx.assert_preview()
+        self.assertEqual(len(view["reader"]["frames"]),2)
+        self.assertTrue(all(r["exact"] for r in view["reader"]["frames"]))
+        self.assertEqual(fx.synth.call_count,1)
+        reply=reader.apply(run,dict(action="undo",revision=saved["revision"]))
+        self.assertEqual(old,reply["revision"])
+        other=reader.apply(run,dict(action="replace",id=tag,revision=old),buf.getvalue())
+        self.assertNotEqual(reader.timeline(run.plan())[0]["file"],frame["file"])
+        with self.assertRaises(StoryError):
+            reader.apply(run,dict(action="delete",id=tag,revision=other["revision"]))
+        with self.assertRaises(StoryError):
+            reader.apply(run,dict(action="replace",id=tag,revision=other["revision"],file="../x.png"))
+        self.assertEqual(fx.synth.call_count,1)

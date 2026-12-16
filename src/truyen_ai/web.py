@@ -36,7 +36,7 @@ STATIC = {
 }
 IMAGE_TYPES = {".png", ".webp", ".jpg", ".jpeg"}
 UPLOAD_TYPES = {"image": IMAGE_TYPES, "style-reference": IMAGE_TYPES, "design-board": IMAGE_TYPES, "shot-layout": IMAGE_TYPES,
-                "world-source": {".epub"},
+                "reader": IMAGE_TYPES, "world-source": {".epub"},
                 "audio": {".wav", ".mp3", ".m4a", ".ogg"}}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -177,7 +177,15 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _get(self, route: str, query: dict) -> None:
         studio = self.server.studio
-        if route in STATIC:
+        if route == "/api/reader-versions":
+            from .reader import versions
+            from .studio_state import media_url
+            run = self._run(query)
+            tag = query.get("id","")
+            if run.job(run.plan(),tag)["kind"]!="shot":
+                raise StoryError("Chọn một khung truyện.")
+            self._json([dict(file=f,image=media_url(f)) for f in versions(run,tag)])
+        elif route in STATIC:
             source = STATIC_ROOT / STATIC[route]
             mime = mimetypes.guess_type(source.name)[0] or "text/plain"
             self._bytes(source.read_bytes(), mime + "; charset=utf-8")
@@ -278,6 +286,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 path = Path(folder) / ("input" + suffix)
                 path.write_bytes(content)
                 run = self._run(query)
+                if kind == "reader":
+                    from . import reader
+                    with studio.jobs.while_idle(run.story_id,all_jobs=True):
+                        result = reader.apply(run,query,content)
+                    self._json(result)
+                    return
                 if kind == "world-source":
                     from xml.etree.ElementTree import ParseError
                     from zipfile import BadZipFile
@@ -313,6 +327,13 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route in ("/api/reader-edit","/api/reader-ai"):
+            from . import reader
+            run = self._run(body)
+            if route=="/api/reader-ai":
+                return reader.suggest(studio,run,body)
+            with studio.jobs.while_idle(story,all_jobs=True):
+                return reader.apply(run,body)
         if route == "/api/direct-range":
             return studio.direct_range(self._run(body), body)
         if route == "/api/combat-settings":

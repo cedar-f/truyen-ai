@@ -22,7 +22,13 @@ def record(scene, job, chapter):
 
 def timeline(plan, chapter):
     jobs = {j["id"]:j for j in plan["jobs"] if j.get("approved") and j["file"]}
-    return [record(s,jobs[s["scene_id"]],chapter) for s in plan["scenes"] if s["scene_id"] in jobs]
+    result = [record(s,jobs[s["scene_id"]],chapter) for s in plan["scenes"] if s["scene_id"] in jobs]
+    for change in plan.get("reader_edits",[]):
+        if change.get("anchor"):
+            source = next((r for r in result if r["id"]==change["base"]),None)
+            if source:
+                source["file"] = change["file"]
+    return result
 
 
 def repair_history(run):
@@ -178,6 +184,7 @@ def install(run,agent=None):
                     and run.job_status(plan,item)=="Đã duyệt"):
                 seal(item,"migration")
         write_json(run.path/"image-jobs.json",plan)
+        write_json(run.path/"studio"/"links-v8.json",plan["continuity"])
     return plan
 
 

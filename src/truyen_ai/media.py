@@ -485,6 +485,11 @@ def render(
             raise StoryError("Cần tạo hoặc nhập giọng cho " + ", ".join(missing) + ".")
 
         plan_hash, audio_hash = run.image_plan_hash(plan), digest(json_text(audio))
+        from . import reader
+        original_plan = plan
+        plan = reader.project(plan)
+        if directed:
+            verify_coverage(run,plan)
         labels, visible_modes = render_scene_labels(
             plan, hide_thought_labels=hide_thought_labels, hide_scene_labels=hide_scene_labels,
         )
@@ -604,7 +609,7 @@ def render(
         result = {
             "video": run.store.relative(video), "subtitles": run.store.relative(subtitles),
             "plan_hash": plan_hash, "audio_hash": audio_hash, "script_hash": plan["script_hash"],
-            "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(plan), "layout": layout,
+            "scene_count": len(plan["scenes"]), "line_count": len(lines), "handoff": run.handoff(original_plan), "layout": layout,
         }
         if directed:
             result["timeline"] = read_json(manifest_path)

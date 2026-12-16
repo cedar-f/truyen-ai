@@ -124,7 +124,10 @@ def report(run, plan, selection=None):
     file = review_path(run, selection)
     if plan and plan.get("direction") and file.exists():
         saved = read_json(file)
-        if saved.get("revision") == run.image_plan_hash(plan) and saved.get("selection") == selection:
+        current = run.image_plan_hash(plan)
+        if plan.get("reader_edits") and saved.get("revision")!=current:
+            current = run.image_plan_hash({k:v for k,v in plan.items() if k!="reader_edits"})
+        if saved.get("revision") == current and saved.get("selection") == selection:
             # A lock changes permission to act, not the pixels or the video fingerprint.
             if saved.get("issues") and "suggestions" not in saved:
                 return {}

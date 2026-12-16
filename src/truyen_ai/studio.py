@@ -36,7 +36,7 @@ from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
-from . import location_upgrade, character_upgrade, spatial_upgrade, production, continuity
+from . import location_upgrade, character_upgrade, spatial_upgrade, production, continuity, reader
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -310,6 +310,7 @@ class Studio:
                 "motion", "environment", "performance", "combat", "event",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
+            "links": [dict(edge,image=media_url(edge["file"])) for edge in continuity.links(snapshot.plan,scene["scene_id"])],
             "space": scene.get("environment",{}).get("space") or scene.get("retained_space",{}).get("space"),
             "setView": views.get(scene.get("scene_id")),
             "characterArt": scene.get("character_art", scene.get("retained_art", {})),
@@ -381,6 +382,8 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "reader": reader.view(run,snapshot.plan,snapshot.audio),
+            "readerEnabled": snapshot.images_ok,
             "places": (snapshot.plan or {}).get("direction", {}).get("world", {}).get("places", {}),
             "placeUpgrade": (snapshot.plan or {}).get("location_upgrade", {}),
             "spatialUpgrade": (snapshot.plan or {}).get("spatial_upgrade", {}),
@@ -1433,7 +1436,7 @@ class Studio:
                         job.checkpoint(between_sections=True)
                 synthesize(run, log=job.log, cancel=job.cancel, progress=progress)
         elif action == "render":
-            if state.plan and state.plan.get("direction") and not job.data.get("previewOnly"):
+            if state.plan and state.plan.get("direction") and not state.plan.get("continuity") and not job.data.get("previewOnly"):
                 if hold := self._sequence_check(run, job):
                     raise StoryError(hold)
             check = video_review_result(run, state.draft) if state.draft_ok else {}

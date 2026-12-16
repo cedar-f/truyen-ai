@@ -129,7 +129,8 @@ class ChapterState:
         current = self.draft if self.draft_ok else self.published if self.published_ok else None
         if not current:
             return False
-        labels, _ = render_scene_labels(self.plan, hide_scene_labels=config.get("sceneLabels") != "show")
+        from .reader import project
+        labels, _ = render_scene_labels(project(self.plan), hide_scene_labels=config.get("sceneLabels") != "show")
         output_id = render_output_id(current["plan_hash"], current["audio_hash"], labels,
                                      config.get("resolution", "720p"), config.get("comicLayout", "comic"),
                                      config.get("motionEffects", "auto"))
