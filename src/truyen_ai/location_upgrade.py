@@ -130,7 +130,7 @@ def candidate(run, before, agent):
     world = plan["direction"]["world"]
     places = sites.plan(run,agent,run.scenes(run.approved()),world,before)
     chosen, held = select(run,plan,places)
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         work = {tag:pool.submit(restage,before,tag,place,agent) for tag,place in chosen.items()}
         revised = {tag:f.result() for tag,f in work.items()}
     sites.attach(world,places)

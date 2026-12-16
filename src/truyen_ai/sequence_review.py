@@ -375,7 +375,7 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
     def confirm(tag):
         return verify_design(run, plan, by_tag[tag], suspects[tag], provider, options, job, slots, timeout)
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         batches = list(pool.map(check, tasks))
         issues, notes, suspects = triage((i for batch in batches for i in batch["issues"]), locked)
         for errors, advice in pool.map(confirm, suspects):
@@ -391,7 +391,7 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
                                                     **coverage))
     if notes:
         job.log(f"Liên kết · {len(notes)} góp ý được lưu để xem, không tự sửa.")
-    if issues:
+    if issues and not plan.get("continuity"):
         return "Cần sửa mạch hình trước khi dựng. " + " ".join(
             i["frame"] + " · " + i["evidence"] + " " + i["fix"] for i in issues[:3])
     job.log(f"Đã kiểm tra đủ {len(ordered)} khung, kể cả các điểm chuyển cảnh.")

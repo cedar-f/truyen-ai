@@ -64,7 +64,7 @@ def inspect(run, plan, job, provider, options, slots, timeout):
             write_json(cache, result)
         return result["issues"]
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         issues = [item for batch in pool.map(check, range(0,len(rows),5)) for item in batch]
     report = dict(revision=run.image_plan_hash(plan), checked=len(rows), issues=issues)
     write_json(run.path / "studio" / "world-inspection.json", report)
@@ -202,7 +202,7 @@ def migrate(run, job, provider, options, slots, timeout, *, inspection=None, res
                 reply = complete_set(run,plan,tag,grouped[tag],reply,job,provider,options,timeout)
             write_json(cache,reply)
             return reply
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         replies = dict(zip(targets, pool.map(propose, targets)))
     revised = deepcopy(plan)
     changed = list(previous.get("changed",[]))

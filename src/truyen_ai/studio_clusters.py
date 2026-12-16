@@ -137,7 +137,7 @@ class StudioClusters:
             flow = self.studio._flows(story)["2"]
             image_ids = cluster_phase_nodes(flow, "images")
             split = all(node["id"] in image_ids for node in flow["nodes"] if node["action"] in IMAGE_ACTIONS)
-            if split:
+            if split and not self.studio.router_config.enabled:
                 self._run_visual_queue(chapters, job, start, publish, progress)
             elif run_phase("production"):
                 publish("complete")

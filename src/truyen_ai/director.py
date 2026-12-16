@@ -239,7 +239,7 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
                                        omit_hints=[u["beat"] for u in rows if u["beat"] in suppressed],
                                        corrected=[f["id"] for f in review["corrections"]])
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         proposals = list(pool.map(prepare, batches))
         checked = list(pool.map(audit, range(len(batches))))
     frames = [f for chunk, _ in checked for f in chunk]

@@ -97,7 +97,7 @@ def candidate(run, before, agent):
         key, data = task
         return key,location_upgrade.restage(before,key[0],data["place"],agent,
                                              space=data["space"],members=data["members"])
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         revised = dict(pool.map(restage,work.items()))
     library = scene_art.background_library(run)
     report = dict(revision=run.image_plan_hash(before), reviewed=sum(len(r["sets"]) for r in result.values()),

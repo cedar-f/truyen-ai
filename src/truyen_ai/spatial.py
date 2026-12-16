@@ -152,7 +152,7 @@ def plan(run, agent, world, scenes, previous=None):
         return {r["key"]:dict(spaces=designs[r["key"]]["zones"], spatial_review=notes[r["key"]],
                              lock=r["lock"], sets={s["id"]:s for s in audit["sets"] if s["id"] in r["existing"]})
                 for r in block}
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         batches = pool.map(batch,[rows[i:i+3] for i in range(0,len(rows),3)])
         return {k:v for group in batches for k,v in group.items()}
 
@@ -246,7 +246,7 @@ def views(agent, groups):
         return {tag:{k:v for k,v in view.items() if k!="shots"}
                 for view in answer["views"] for tag in view["shots"]}
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         jobs = [(k,v) for k,v in groups.items() if len(v["frames"])>=3]
         return {t:choice for group in pool.map(select,jobs) for t,choice in group.items()}
 

@@ -24,7 +24,7 @@ SIZE = (1280, 720)
 
 class Stage:
     """Hold the first wave until all expected calls are inside the fake provider."""
-    def __init__(self, overlap=None, *, second_wave=False, parallel=5):
+    def __init__(self, overlap=None, *, second_wave=False, parallel=1):
         self.ready = Barrier(parallel, timeout=30)
         self.overlap = overlap
         self.second_wave = second_wave
@@ -171,9 +171,9 @@ class ImageBatchTests(unittest.TestCase):
         self.assertFalse(self.create.calls or self.audit.calls)
         job = self.wait_batch(start(self.chapter, "shot", revisions, *args), len(TAGS))
         self.assertEqual(6 * 7, job["usage"]["totalTokens"])
-        self.assertEqual(5, self.audit.peak)
+        self.assertEqual(1, self.audit.peak)
         self.assertEqual(set(TAGS), set(self.audit.calls))
-        self.assertEqual(0 if mode == "audit" else 5, self.create.peak)
+        self.assertEqual(0 if mode == "audit" else 1, self.create.peak)
         self.assertEqual(set() if mode == "audit" else set(TAGS), set(self.create.calls))
 
         plan = self.chapter.plan()
@@ -218,7 +218,7 @@ class ImageBatchTests(unittest.TestCase):
             self.assertTrue(jobs.lock.wait_for(lambda: jobs.get(started["id"])["ended"] is not None, timeout=60))
             job = jobs.get(started["id"])
         self.assertEqual(("error", "Hết hạn mức."), (job["state"], job["message"]))
-        self.assertEqual(5, len(self.create.calls))
+        self.assertEqual(1, len(self.create.calls))
         self.assertFalse(self.audit.calls)
         self.assertFalse(job["value"]["generating"])
         self.assertEqual(0, job["value"]["completed"])
@@ -329,17 +329,19 @@ class ImageBatchTests(unittest.TestCase):
         self.assertFalse(image_review.review_file(run, before).exists())
         self.assertEqual("Đã duyệt", run.job_status(plan, run.job(plan, "s003")))
 
-    def test_five_creations_continue_while_five_reviews_are_in_flight(self):
+    def test_serial_generation_alternates_with_qa(self):
         revisions = self.prepare("create", tags=TEN_SHOTS)
-        # A single pool, or waiting for all QA before more generation, cannot
-        # satisfy this rendezvous. No wall-clock speed assertions are needed.
-        overlap = Barrier(10, timeout=30)
-        self.create = Stage(overlap, second_wave=True)
-        self.audit = Stage(overlap)
-        self.wait_batch(self.studio.start_image_batch(self.chapter, "shot", revisions), len(TEN_SHOTS))
-        for stage in (self.create, self.audit):
-            self.assertEqual(5, stage.peak)
-            self.assertEqual(set(TEN_SHOTS), set(stage.calls))
+        events = []
+        def track(label,fn):
+            def apply(*args,**kw):
+                events.append(label)
+                return fn(*args,**kw)
+            return apply
+        self.studio.provider.generate_image = track("create",self.generate)
+        self.studio.provider.turn = track("audit",self.review)
+        self.wait_batch(self.studio.start_image_batch(self.chapter,"shot",revisions), len(TEN_SHOTS))
+        self.assertEqual(events,["create","audit"]*len(TEN_SHOTS))
+        self.assertEqual((self.create.peak,self.audit.peak),(1,1))
 
     def test_audit_only_missing_reports(self):
         self.check_batch(self.studio.start_image_audit_batch, "audit")

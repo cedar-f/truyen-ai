@@ -70,7 +70,7 @@ def locked_reason(run, plan, item, *, alignment=False):
     if director_locked(item):
         return "Đã khóa khung. Mở khóa nếu muốn cho phép Director sửa."
     attempts, limit = _budget(plan, item)
-    if attempts >= limit and not (alignment and attempts == limit and not item.get("continuity_anchor")):
+    if not plan.get("continuity") and attempts >= limit and not (alignment and attempts == limit and not item.get("continuity_anchor")):
         return f"Đã hết {limit} lượt đổi phương án. Xem lịch sử rồi chỉnh thủ công."
     if item.get("custom_prompt") or image_prompt_file(run.path, plan["script_hash"], tag).exists():
         return "Prompt riêng đã được giữ nguyên. Xem lại chỉ dẫn của khung."
@@ -447,6 +447,9 @@ def apply(run, expected, tag, findings, reply, *, anchor=None):
             added = insert_coverage(run, plan, tag, findings, reply)
         else:
             added = revise(run, plan, tag, findings, reply)
+        if plan.get("continuity") and added:
+            from .continuity import build
+            build(run,plan)
         write_json(run.path / "image-jobs.json", plan)
         return added
 

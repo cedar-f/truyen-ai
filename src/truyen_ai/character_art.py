@@ -161,7 +161,7 @@ def plan(run, agent, world, scenes, profiles, design):
         notes = {r["form"]:r["note"] for r in audit["reviews"]}
         return [resolve(r, sheets[r["form"]], notes[r["form"]]) for r in block]
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         results = pool.map(batch, [rows[i:i+4] for i in range(0, len(rows), 4)])
         return {r["form"]:r for group in results for r in group}
 

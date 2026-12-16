@@ -36,7 +36,7 @@ from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
-from . import location_upgrade, character_upgrade, spatial_upgrade
+from . import location_upgrade, character_upgrade, spatial_upgrade, production, continuity
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -747,6 +747,9 @@ class Studio:
         review_revision = text(body.get("reviewRevision", ""), 64, "Báo cáo kiểm định")
         if type(auto_repair) is not bool or type(auto_all) is not bool or repair_mode not in {"", "errors", "all"}:
             raise StoryError("Chọn phạm vi sửa kịch bản hợp lệ.")
+        stop_reader = body.get("stopAtReader",True)
+        if type(stop_reader) is not bool:
+            raise StoryError("Chọn chế độ đọc truyện.")
         already_applied = {}
 
         def perform(job):
@@ -755,9 +758,9 @@ class Studio:
                 "scope": scope, "step": target, "instruction": instruction, "settings": requested,
                 "surface": "chat" if from_chat else "", "chatId": chat_id,
                 "autoRepair": auto_repair, "repairMode": repair_mode, "reviewRevision": review_revision,
-                "autoAll": auto_all, "automation": automation, "phase": phase,
+                "autoAll": auto_all, "automation": automation, "phase": phase, "stopAtReader":stop_reader,
             })
-            job.update(autoAll=auto_all, automation=automation)
+            job.update(autoAll=auto_all, automation=automation, stopAtReader=stop_reader)
             if already_applied:
                 job.update(scriptRepairApplied=already_applied)
             if phase == "images" and cluster_job and (count := run.inherit_ready_visuals()):
@@ -765,6 +768,8 @@ class Studio:
                 job.result_saved()
             if self.router_config.enabled and (scope=="1" or phase=="production" or not target):
                 self._build_bible(run,job,approved_only=phase=="production")
+                if phase in ("images","production"):
+                    continuity.repair_history(run)
                 if phase in ("production","images") and auto_all:
                     old = ChapterState(run).plan
                     if (old and old.get("direction") and old["direction"].get("version",6)<7
@@ -776,6 +781,8 @@ class Studio:
                                                 self._ai_timeout(run,job))
                         world_bible.remember_art(run,run.plan())
                         old = run.plan()
+                    if old and old.get("continuity"):
+                        return self._execute(run,job,scope,target,instruction,requested,auto_all=auto_all,phase=phase)
                     if scene_upgrade.eligible(run, old):
                         job.update(stage="art")
                         scene_upgrade.migrate(run, old, self._bible_agent(run, job), job)
@@ -813,6 +820,7 @@ class Studio:
                 config = load(run.path / "studio" / "runs" / f"{previous['id']}.json")
                 if not config:
                     raise StoryError("Chưa có cấu hình của lượt đó. Hãy chạy lại bước từ sơ đồ.")
+                stop_reader = config.get("stopAtReader",stop_reader) and not previous.get("readerReady",False)
                 scope, target, instruction, requested = (
                     config["scope"], config["step"], config["instruction"], config["settings"],
                 )
@@ -976,7 +984,19 @@ class Studio:
                     if step is None:
                         return True
             tag, action = step["id"], step["action"]
-            if not phase and auto_all and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
+            v8 = bool(snapshot.plan and snapshot.plan.get("direction") and
+                      (snapshot.plan.get("continuity") or self.router_config.enabled))
+            if v8 and auto_all and scope=="2" and not target and action in {"voice","render"} and snapshot.images_ok:
+                if not snapshot.plan.get("continuity"):
+                    continuity.install(run,self._bible_agent(run,job))
+                    continue
+                if not sequence_review.report(run,snapshot.plan):
+                    production.report(self,run,job,snapshot.plan)
+                if preview_only and job.data.get("stopAtReader",True):
+                    job.update(state="waiting",stage="reader",stepAction=action,readerReady=True,
+                               message="Đã chốt ảnh. Mở Đọc truyện để biên tập, bấm Tiếp tục khi sẵn sàng tạo giọng.")
+                    return False
+            if not v8 and not phase and auto_all and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
                 voice_job = self._start_parallel_voice(run, job, rows, versions["2"])
                 if voice_job:
                     job.log("Tạo giọng song song với nhánh hình ảnh.")
@@ -1019,7 +1039,11 @@ class Studio:
                     raise StoryError("Bước chưa có đầu ra hợp lệ sau khi chạy.")
                 attempted.add(attempt)
                 result, wait_message = None, ""
-                if preview_only and action in IMAGE_ACTIONS:
+                if v8 and auto_all and action in IMAGE_ACTIONS and not job.data.get("passageOnly"):
+                    if not snapshot.plan.get("continuity"):
+                        continuity.install(run,self._bible_agent(run,job))
+                    wait_message = production.drive(self,run,job,flows[scope],instruction)
+                elif preview_only and action in IMAGE_ACTIONS:
                     wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
                                                          requested, instruction)
                 elif preview_only and action == "render":
@@ -1391,11 +1415,15 @@ class Studio:
                 profiles = design_library.profiles(run)
                 if prepare_web and getattr(self.provider, "supports_web_research", False):
                     profiles = self._research(run, job)
+                if directed and self.router_config.enabled:
+                    continuity.repair_history(run)
                 direction = director.direct(run, run.runner, profiles, density=conf.get("actionDensity", "normal")) if directed else None
                 run.prepare(local_prompts=directed or not art_codex, instructions=guidance if directed or not art_codex else "",
                             direction=direction,
                             regenerate=bool(state.plan), on_section=batch.append, checkpoint=job.checkpoint,
                             profiles=profiles)
+                if directed and self.router_config.enabled:
+                    continuity.install(run,self._bible_agent(run,job))
             batch.complete()
         elif action == "voice":
             if conf.get("voiceMode") != "manual":
@@ -1758,7 +1786,7 @@ class Studio:
                     self.jobs.ensure_idle(run.story_id)
                 job.checkpoint()
                 current = self.chapter(run.story_id, run.number)
-                self._require_image_plan(ChapterState(current))
+                # import_image validates the current plan, script and request revision under the writer lock.
                 output = current.import_image(tag, source, origin, expected_revision=request["revision"],
                                               repair=request.get("imageRepair"))
         job.result_saved()
@@ -1883,6 +1911,10 @@ class Studio:
                          blocked=None):
         plan = self._require_image_plan(state)
         scoped = job.data.get("passageOnly")
+        if not scoped and blocked is None and plan.get("direction") and (self.router_config.enabled or plan.get("continuity")):
+            if not plan.get("continuity"):
+                continuity.install(run,self._bible_agent(run,job))
+            return production.drive(self,run,job,flow,edits=edits)
         pending = range_direction.pending(run, plan) if scoped else set(run.pending_images(plan))
         if plan.get("direction") and job.data.get("autoAll"):
             chapter = True
@@ -1945,7 +1977,9 @@ class Studio:
                                        job, self.image_batches, self._ai_timeout(run, job), selection=selection)
 
     def _directed_images(self, run, state, step, defaults, flow, job, requested, instruction):
-        """Drain independent work before changing the plan. Never retry a transport error here."""
+        """Legacy repair path for saved v6-v7 projects and explicit passage edits."""
+        if state.plan.get("continuity") and not job.data.get("passageOnly"):
+            return production.drive(self,run,job,flow,instruction)
         plan = self._require_image_plan(state)
         if not plan.get("direction"):
             return "Cần storyboard v6. Mở Chuẩn bị tạo hình và chọn Director trước khi chạy tự động."
@@ -2047,7 +2081,7 @@ class Studio:
             state = ChapterState(run)
             plan = self._require_image_plan(state)
 
-    def _auto_image(self, run, job, tag, options, target, guidance, edit):
+    def _auto_image(self, run, job, tag, options, target, guidance, edit, *, director_issues=None):
         plan = run.plan()
         item = run.job(plan, tag)
         status = run.job_status(plan, item)
@@ -2134,7 +2168,14 @@ class Studio:
             revision = run.image_request(plan, item)["revision"]
             if not quality["issues"]:
                 job.checkpoint()
-                run.approve_image(tag, expected_revision=revision)
+                if director_issues is not None and item["kind"]=="shot":
+                    director_issues.extend(production.check(self,run,job,plan,item))
+                    if director_issues:
+                        return "Director yêu cầu sửa mạch hình."
+                    run.approve_image(tag,expected_revision=revision,seal_by="director")
+                    job.log(f"Director · Đã chốt {tag}")
+                else:
+                    run.approve_image(tag, expected_revision=revision)
                 notes = f" · {len(quality['notes'])} góp ý" if quality["notes"] else ""
                 job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
                 return ""

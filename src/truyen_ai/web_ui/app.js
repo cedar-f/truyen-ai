@@ -1024,8 +1024,8 @@ function refreshImageControls() {
   }
   const note=pane.querySelector("#image-batch-note");
   const noteText=[
-    pending.length||repairs.length?"ChatGPT qua 9Router tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh cùng lúc.":
-      batches["image-audit-all"].length?"ChatGPT qua 9Router kiểm định tối đa 5 ảnh cùng lúc.":"",
+    pending.length||repairs.length?"Tạo và kiểm định lần lượt từng ảnh qua 9Router.":
+      batches["image-audit-all"].length?"Kiểm định lần lượt từng ảnh qua 9Router.":"",
     item.kind==="shot" && (pending.length||repairs.length||batches["image-audit-all"].length)?
       "Khung phụ thuộc sẽ chờ khung trước. Nếu tham chiếu đổi, Studio tự kiểm định lại khung bị ảnh hưởng.":"",
     repairs.length?"Mỗi ảnh dùng prompt sửa riêng. Studio bỏ qua ảnh đạt, ảnh đã duyệt và ảnh cần sửa mẫu gốc.":"",

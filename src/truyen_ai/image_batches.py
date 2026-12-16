@@ -8,7 +8,7 @@ from threading import BoundedSemaphore
 from .store import StoryError
 
 
-IMAGE_WORKERS = 5
+IMAGE_WORKERS = 1
 
 
 class _BatchStopped(Exception):
@@ -58,7 +58,8 @@ def first_use_order(plan, dependencies):
 class ImageBatches:
     """Share the two network budgets across all projects in this Studio."""
     def __init__(self):
-        self.slots = {stage: BoundedSemaphore(IMAGE_WORKERS) for stage in ("generating", "reviewing")}
+        lane = BoundedSemaphore(IMAGE_WORKERS)
+        self.slots = dict(generating=lane,reviewing=lane)
 
     @contextmanager
     def stage(self, job, tag, stage):
@@ -126,11 +127,11 @@ class ImageBatches:
                         progress.setdefault("failed", tag)
                     raise
 
-        # A worker waiting for QA need not occupy a generation slot.
+        # Complete the entire request and its QA before scheduling the next item.
         pending = {}
         holds = []
         failed = None
-        workers = min(len(items), 2 * IMAGE_WORKERS)
+        workers = IMAGE_WORKERS
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="studio-image") as pool:
             while ready or pending:
                 if priority:

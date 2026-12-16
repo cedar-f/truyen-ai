@@ -191,7 +191,7 @@ def plan(run, agent, scenes, world, previous=None):
         profiles = {r["key"]:r for r in proposals["places"]+audit["corrections"]}
         reviews = {r["key"]:r for r in audit["reviews"]}
         return [resolve(item, profiles[item["key"]], reviews[item["key"]]) for item in block]
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         batches = pool.map(batch,[rows[i:i+4] for i in range(0,len(rows),4)])
         return {place["key"]:place for group in batches for place in group}
 

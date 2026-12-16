@@ -88,7 +88,7 @@ def inspect(run, plan, agent, views):
                                "Đối chiếu ảnh với hồ sơ", lambda r:validate_review(r, frames),
                                images=images)["frames"]
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         replies = pool.map(batch, [drawn[i:i+6] for i in range(0,len(drawn),6)])
         return {r["id"]:r for group in replies for r in group}
 
@@ -146,7 +146,7 @@ Nếu ở xa, khuất, cận mặt, góc không thấy rõ thì keep, form, deta
         return art.request(agent,"costume-cuts",batch[0]["id"],RESULT,prompt,"Nối phụ kiện giữa các góc",
                            check,images=files)["frames"]
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         for batch in pool.map(audit,[tasks[i:i+5] for i in range(0,len(tasks),5)]):
             for row in batch:
                 if row["decision"]=="replace":
