@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible
+from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible, character_art
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -885,6 +885,8 @@ class ChapterRun:
             inputs.append(scene["world_cues"])
         if occasion := scene_design.cues(scene, job):
             inputs.append(occasion)
+        if excluded := character_art.cues(scene, job, negative=True):
+            inputs.append(excluded)
         profiles = plan.get("character_designs", {})
         if scene.get("design_active") and (cues := visual_locks.design_cues(scene, profiles)):
             inputs.append(cues)
@@ -923,7 +925,7 @@ class ChapterRun:
             # A retry/restart can start between replacing the predecessor and checking this cut.
             # Only rebind when swapping back a known file proves all other inputs stayed identical.
             file = previous["file"]
-            choices = [self.job(before,previous_tag)["file"], previous.get("image_repair",{}).get("original"),
+            choices = [previous.get("replace_character_of"), self.job(before,previous_tag)["file"], previous.get("image_repair",{}).get("original"),
                        *[entry.get("file") for entry in previous.get("directorHistory",[])]]
             pending = self.path / "studio" / "cuts" / (digest(tag)+".json")
             if pending.exists():
@@ -1125,6 +1127,8 @@ class ChapterRun:
         # to repeat a second camera instruction inside the editable shot text.
         kind = job["kind"]
         scene = next((row for row in plan["scenes"] if row["scene_id"] == job["id"]), None) if kind == "shot" else None
+        if scene and not for_review and scene.get("retained_art"):
+            scene = dict(scene, character_art=scene["retained_art"])
         if kind == "background":
             authored = scene_art.clean_background_prompt(authored)
         edited = compile_shot and scene and (job.get("custom_prompt") or scene.get("shot_override")
@@ -1684,6 +1688,9 @@ class ChapterRun:
                     job.pop("chapter_guidance", None)
                 job.pop("needs_regeneration", None)
                 if job.get("group"):
+                    row = next((s for s in plan["scenes"] if s["scene_id"]==job_id), {})
+                    if origin != "upscaled" and "retained_art" in row:
+                        row["character_art"] = row.pop("retained_art")
                     job["image_basis"] = self.shot_basis(plan, job)
                 elif job.get("base_id") and (base := self.background_base(plan, job)):
                     job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}

@@ -79,7 +79,7 @@ def detected_boards(scene, profiles, *, require_image=True):
             own = person.get("props", "") + ". " + person.get("outfit", "")
             # An explicitly selected accessory sheet still takes priority in board_references.
             # A suggestion alone must not cause a new attachment.
-            accent = look.get("accent", "")
+            accent = "" if scene.get("character_art", {}).get(person.get("form"), {}).get("parts") else look.get("accent", "")
             if (accent and look.get("source") in ("author", "approved", "script")
                     and _TOKENS["equipment"].search(accent.casefold())
                     and not _different_accessory(profile, accent)):
@@ -89,7 +89,22 @@ def detected_boards(scene, profiles, *, require_image=True):
                 elif look["status"] in ("absent", "offscreen"):
                     owned.discard("equipment")
             if _different_accessory(profile, own if "equipment" in visible else scene["shot"]):
-                owned.remove("equipment")
+                owned.discard("equipment")
+        # A hidden detail must not suppress a second visible detail on the same board.
+        art = scene.get("character_art", {}).get(person.get("form"), {})
+        for board in PROP_BOARDS:
+            parts = [p for p in art.get("parts", []) if _TOKENS[board].search(p["name"].casefold())]
+            if not parts:
+                continue
+            active = [p for p in parts if p["state"] in ("required", "default")
+                      and p["origin"] in ("script", "author", "approved", "book")]
+            if active and (board != "equipment" or any(not _different_accessory(profile, p["name"]) for p in active)):
+                if not require_image or profile.get("boards", {}).get(board):
+                    owned.add(board)
+                    visible.add(board)
+                    omitted.discard(board)
+            elif not any(p["state"] == "contextual" for p in parts):
+                owned.discard(board)
         matches[key] = (owned - hidden - omitted, visible)
     result = []
     for board in PROP_BOARDS:

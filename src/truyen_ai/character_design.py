@@ -163,6 +163,8 @@ def inventory(plan, design, motifs):
             status=[c for c in design.get("changes", []) if c["form"]==key],
             storyboard=[dict(text=text,frames=tags) for text,tags in props.items()],
             suggestions=[m for m in motifs if m["form"]==key])
+        if sheet := world.get("character_art", {}).get(key):
+            catalog[key]["art"] = {k:v for k,v in sheet.items() if k!="sources"}
     return catalog
 
 

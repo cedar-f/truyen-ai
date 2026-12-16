@@ -313,6 +313,11 @@ def remember_art(run, plan):
                 states[(a["character_id"],s["timeline"])] = dict(
                     name=a["name"], period=s["timeline"], place=s["location"], form=a.get("form"),
                     props=a["props"], outfit=a["outfit"], source=s["scene_id"])
+                if look := s.get("character_art", {}).get(a.get("form")):
+                    states[(a["character_id"],s["timeline"])]["details"] = [
+                        {k:p[k] for k in ("name","visual","state","origin")}
+                        for p in look["parts"] if p["state"] not in ("unknown","occluded","offscreen","contextual")
+                        and p["origin"] in ("author","approved","script")]
     from . import combat, environment, location_bible
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),

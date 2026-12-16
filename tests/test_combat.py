@@ -178,7 +178,7 @@ class CombatFlow(unittest.TestCase):
         fx.wait()
         view=fx.assert_preview()
         plan=fx.run.plan()
-        self.assertEqual(plan["direction"]["edition"],"7.5")
+        self.assertEqual(plan["direction"]["edition"],"7.6")
         self.assertEqual(plan["direction"]["abilities"]["A"]["name"],"Mây")
         self.assertEqual(plan["scenes"][0]["motion"]["kind"],"power")
         self.assertIn("Vệt nước",provider.env_prompt)

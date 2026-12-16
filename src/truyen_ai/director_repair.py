@@ -219,6 +219,8 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
                                                     [scene["source_scene_id"]], director.compact(source))
         brief["design"] = character_design.at(character_design.saved(run,plan), plan["direction"]["world"],
                                               scene["source_scene_id"], [f["id"] for f in forms])
+        if scene.get("character_art"):
+            brief["character_art"] = scene["character_art"]
         if scene.get("occasion"):
             from . import scene_design
             brief.update(occasion=scene["occasion"], design_policy=scene_design.BOARD + scene_design.REVIEW)
@@ -401,6 +403,8 @@ def _restage(run, plan, item, reply, findings):
             row["frame_setting"] = dict(setting, residents=residents)
         if "world_cues" in revised:
             row["world_cues"] = revised["world_cues"]
+        if "character_art" in revised:
+            row["character_art"] = revised["character_art"]
         if "occasion" in revised:
             row["occasion"] = revised["occasion"]
         target.update(prompt=row["shot"], negative=row["negative"],
@@ -457,7 +461,7 @@ def insert_coverage(run, plan, tag, findings, reply):
     for field in ("motion", "environment", "performance", "continuous", "kind", "intent", "combat", "residue"):
         extra.pop(field, None)
         extra["lines"][0].pop(field, None)
-    for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues", "occasion"):
+    for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues", "occasion", "character_art"):
         extra.pop(field, None)
     extra.update(scene_id=key, director_split=True, title=scene["title"]+" · tiếp")
     extra["lines"][0]["beat"] = key

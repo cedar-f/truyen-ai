@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import action_direction, combat, world_bible, character_design, environment, prompt_compiler, scene_design, location_bible
+from . import action_direction, combat, world_bible, character_design, environment, prompt_compiler, scene_design, location_bible, character_art
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -145,6 +145,8 @@ def direct(run, agent, profiles, *, density="normal"):
             row["design"] = character_design.at(design, world, row["id"], row["residents"])
     scene_design.prepare(run, agent, world, scenes, profiles, design)
     location_bible.attach(world, location_bible.plan(run, agent, scenes, world))
+    sheets = character_art.plan(run, agent, world, scenes, profiles, design)
+    character_art.attach(world, character_art.finalize(sheets))
     return stage(run, agent, approved, scenes, world, units, density)
 
 
@@ -182,7 +184,7 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
         context = [{"direction": by_scene[k], "script": scene_map[k]} for k in ids]
         start = units.index(rows[0])
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
-        prompt = action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + scene_design.BOARD + location_bible.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
+        prompt = action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + scene_design.BOARD + character_art.BOARD + location_bible.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
 ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
@@ -207,7 +209,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
         previous = proposals[index-1][-2:] if index else []
         following = proposals[index+1][:2] if index+1 < len(batches) else []
         frames = proposals[index]
-        prompt = action_direction.CHECK + combat.CHECK + prompt_compiler.CHECK + scene_design.BOARD + location_bible.BOARD + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
+        prompt = action_direction.CHECK + combat.CHECK + prompt_compiler.CHECK + scene_design.BOARD + character_art.BOARD + location_bible.BOARD + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
 trục nhìn và tỷ lệ nhân vật, tuổi/hình thể/quân phục đúng thời điểm, đạo cụ đúng chủ, tư thế tự nhiên.
 Kiểm tra avoid không loại bỏ trọng tâm lời kể, không gán tay trống do thiếu thông tin. Đối chiếu World Bible.
 Mỗi beat phải có một frame cùng id. Mọi residents của cảnh phải có đúng một trạng thái visible (form)
@@ -245,7 +247,7 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     if len(checked) > 1:
         frames, bridges = reconcile(agent, checked, units, world, scene_map)
         checks.extend(bridges)
-    return dict(version=7, edition="7.5", density=density, script_hash=approved["script_hash"], world=world,
+    return dict(version=7, edition="7.6", density=density, script_hash=approved["script_hash"], world=world,
                 units=units, frames=frames, checks=checks, abilities=profiles, combat_options=options)
 
 
@@ -263,7 +265,7 @@ def reconcile(agent, checked, units, world, scene_map):
                     scenes=[{k: scene_map[s][k] for k in ("scene_id", "shot", "location", "timeline")} for s in parents],
                     states=[s for s in world["scenes"] if s["id"] in parents],
                     beats=[units[i] for i in involved], frames=[frames[i] for i in involved])
-        prompt = action_direction.CHECK + combat.CHECK + scene_design.BOARD + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
+        prompt = action_direction.CHECK + combat.CHECK + scene_design.BOARD + character_art.BOARD + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
 kịch bản gốc, vị trí, tư thế đứng/ngồi/quỳ, người ngoài khung, vật cầm, góc và ánh sáng. Nếu hai phía tự
 đổi tư thế trái nhau, giữ tư thế đã xác lập. Không tự dựng thêm chuyển động để giải thích chỉ dẫn
 tự sinh. Khi chuyển thời gian, tôn trọng thời kỳ mới. Chỉ sửa mâu thuẫn thật ở ID trong cuts, xuất
@@ -292,6 +294,7 @@ def expand(scenes, direction):
     result = []
     validate_frames(direction["frames"], direction["units"], world)
     suppressed = {tag for check in direction.get("checks", []) for tag in check.get("omit_hints", [])}
+    inventory = {}
     for unit, frame in zip(direction["units"], direction["frames"]):
         source = by_scene[unit["parent"]]
         setting = sets[unit["parent"]]
@@ -320,6 +323,7 @@ def expand(scenes, direction):
         if unit["beat"] in suppressed:
             result[-1]["omit_hints"] = True
         scene_design.bind(result[-1], setting)
+        character_art.bind(result[-1], setting, inventory)
         if unit.get("environment"):
             result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
             result[-1]["motion"] = action_direction.cue(unit)
@@ -368,9 +372,13 @@ def variants(run, plan, direction, previous):
         for actor in scene["cast"]:
             base = actor["character_id"]
             form = forms[actor["form"]]
+            look = scene.get("character_art", {}).get(form["id"], {})
+            changed = look.get("change") and look.get("outfit") != form["wardrobe"]
+            if changed:
+                form = dict(form, wardrobe=look["outfit"])
             design = compact([form[k] for k in ("body", "wardrobe", "period", "forbidden")])
             key = base + "-look-" + digest(design)[:10]
-            if (form["id"] in single and base not in plan.get("character_designs", {})
+            if (not changed and form["id"] in single and base not in plan.get("character_designs", {})
                     and "ref-" + base in jobs):
                 # A new single-form subject has no separate identity sheet to derive from.
                 actor["sample"] = base

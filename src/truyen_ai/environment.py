@@ -116,7 +116,7 @@ def resolve(program, units, scenes, world, memory):
 def plan(run, agent, scenes, world, units):
     memory = prior(run, scenes)
     data = dict(memory=memory, guidance=agent.instructions, style=run.story["style"],
-                world={k:v for k,v in world.items() if k!="places"},
+                world={k:v for k,v in world.items() if k not in ("places", "character_art")},
                 locations=[{k: s[k] for k in ("scene_id", "location", "timeline")} for s in scenes],
                 beats=[{k: u[k] for k in ("beat", "parent", "text", "seconds", "combat") if k in u} for u in units])
     if any(u.get("combat") for u in units):

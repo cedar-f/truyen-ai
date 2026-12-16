@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import threading
 import time
 from contextlib import contextmanager
@@ -507,11 +508,13 @@ class StudioAgent:
         label = {"scene-art": "Bố cục và bối cảnh", "art": "Viết prompt khung tranh"}.get(role, skill)
         return self.request(role, unit, schema, prompt, label, check=validate_turn)
 
-    def request(self, role, unit, schema, prompt, label, *, check=None):
+    def request(self, role, unit, schema, prompt, label, *, check=None, images=()):
         self.job.checkpoint()
         if self.job.data.get("previewOnly") or self.job.data.get("passageOnly"):
             self.job.checkpoint(between_sections=True)
         content = [getattr(self.provider, "name", "codex"), schema, prompt]
+        if images:
+            content.append([hashlib.sha256(path.read_bytes()).hexdigest() for path in images])
 
         def cache_path(model_options):
             key = digest(json_text([*content, model_options]))[:20]
@@ -532,7 +535,7 @@ class StudioAgent:
             self.job.log(f"{provider_label} · {label} · {unit}")
             usage_label = provider_label if role in SKILLS else f"{label} · {unit}"
             turn = self.job.codex_turn(self.provider, prompt, self.options, label=usage_label,
-                                       schema=schema, timeout=self.timeout)
+                                       schema=schema, timeout=self.timeout, **({"images": images} if images else {}))
             try:
                 result = json.loads(turn["text"])
             except json.JSONDecodeError as exc:

@@ -282,12 +282,20 @@ def bind(scene, setting):
 def cues(scene, job):
     """One compiler/QA contract. Never project summaries of an entire scene onto an instant."""
     context = scene.get("occasion")
+    if not context and "character_art" in scene:
+        from . import character_art
+        return character_art.cues(scene, job)
     if not context or job.get("custom_prompt") or scene.get("shot_override") or not scene["cast"]:
         return []
     lines = ["Hoàn cảnh · " + context["label"] + ". Giữ đúng khoảnh khắc, góc máy và phần bị che."]
     if not scene.get("omit_hints") and (style := STYLING.get(context["context"])):
         lines.append(style + " Không thêm người hoặc đổi trang phục để minh họa hoàn cảnh.")
+    if "character_art" in scene:
+        from . import character_art
+        lines.extend(character_art.cues(scene, job))
     for actor in scene["cast"]:
+        if scene.get("character_art", {}).get(actor["form"], {}).get("parts"):
+            continue
         look = context["looks"].get(actor["form"])
         if not look or not look["accent"] or look["status"] == "unknown":
             continue

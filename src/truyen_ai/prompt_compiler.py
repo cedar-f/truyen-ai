@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import combat, environment, scene_design
+from . import combat, environment, scene_design, character_art
 from .visual_prompts import filter_positive
 
 FORMAT = 3
@@ -85,6 +85,8 @@ class Frame:
         required.extend(("hồ sơ tạo hình", cue) for cue in design)
         required.extend(("World Bible", cue) for cue in scene.get("world_cues", []))
         if not self.manual:
+            if any(cue not in negative for cue in character_art.cues(scene, job, negative=True)):
+                return "loại trừ sai vai hoặc trạng thái"
             required.extend(("tạo hình theo hoàn cảnh", cue) for cue in scene_design.cues(scene, job))
         for label, value in required:
             if value and (expected := filter_positive(value, language).strip()) and expected not in positive:
@@ -158,6 +160,11 @@ def compile_frame(scene, job, authored, *, local_template=False, time_cut=False)
     if manual:
         frame.notes.append("Giữ chỉ dẫn đã chỉnh. Bỏ gợi ý diễn xuất và hiệu ứng tự động.")
         return frame
+    if scene.get("character_art"):
+        frame.layers.append("Tạo hình theo vai và thời kỳ")
+        frame.exclusions.extend(character_art.cues(scene, job, negative=True))
+        for look in scene["character_art"].values():
+            frame.warnings.extend(look["conflicts"])
     if scene.get("omit_hints"):
         frame.notes.append("Kiểm định storyboard đã loại gợi ý nhịp không phù hợp. Giữ mô tả đã chốt.")
         return frame

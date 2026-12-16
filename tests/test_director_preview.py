@@ -9,7 +9,7 @@ import wave
 from PIL import Image
 import test_studio
 from test_workflow import LocalAgentFixture
-from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review, scene_design
+from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review, scene_design, character_art
 from truyen_ai.model_suggestions import QA_MODEL, QA_EFFORT
 from truyen_ai.store import StoryError
 from truyen_ai.studio import Studio
@@ -57,6 +57,13 @@ class Provider(test_studio.SampleCodex):
                                        residents=["A"], state="ngồi")])
         elif schema == scene_design.SCHEMA:
             result = dict(scenes=[dict(scene="s001", context="journey", intent="Bến đò")], looks=[])
+        elif "sheets" in (schema or {}).get("properties",{}):
+            roles = json.loads(prompt.removeprefix(character_art.GUIDE))["roles"]
+            result = dict(sheets=[dict(form=r["form"], looks=[dict(scenes=r["scenes"], role="Khách",
+                          outfit="áo xanh", reason="Đang đi", change="", parts=[])]) for r in roles])
+        elif schema == character_art.AUDIT:
+            roles = json.loads(prompt.removeprefix(character_art.CHECK+character_art.GUIDE))["roles"]
+            result = dict(reviews=[dict(form=r["form"], note="Đạt") for r in roles], corrections=[])
         elif "places" in (schema or {}).get("properties",{}):
             from truyen_ai import location_bible as places
             tag = json.loads(prompt.removeprefix(places.GUIDE))["sites"][0]["key"]

@@ -36,7 +36,7 @@ from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
-from . import location_upgrade
+from . import location_upgrade, character_upgrade
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -300,6 +300,7 @@ class Studio:
         aliases = design_library.character_aliases(design_library.profiles(run)) if narrative else {}
         occasions = {s["id"]: s["occasion"] for s in
                      (snapshot.plan or {}).get("direction", {}).get("world", {}).get("scenes", []) if "occasion" in s}
+        art_decisions = (snapshot.plan or {}).get("character_upgrade", {}).get("decisions", {})
         storyboard = [{
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
@@ -307,6 +308,8 @@ class Studio:
                 "motion", "environment", "performance", "combat",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
+            "characterArt": scene.get("character_art", scene.get("retained_art", {})),
+            "artDecision": art_decisions.get(scene.get("scene_id")),
             "occasion": scene.get("occasion") or (
                 dict(label=occasions[scene["source_scene_id"]]["label"], retained=True)
                 if scene.get("source_scene_id") in occasions else None),
@@ -775,6 +778,10 @@ class Studio:
                     if location_upgrade.eligible(run,old):
                         job.update(stage="art")
                         location_upgrade.migrate(run,old,self._bible_agent(run,job),job)
+                        old = run.plan()
+                    if character_upgrade.eligible(run,old):
+                        job.update(stage="art")
+                        character_upgrade.migrate(run,old,self._bible_agent(run,job),job)
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)
@@ -2042,7 +2049,7 @@ class Studio:
             if guidance:
                 request["prompt"] += "\n\n" + guidance
             repair = ""
-            original = item.get("replace_background_of")
+            original = item.get("replace_character_of") or item.get("replace_background_of")
             if (original and not item["file"] and not item.get("custom_prompt")
                     and run.store.asset(original).is_file()):
                 references.insert(0,run.store.asset(original))
@@ -2050,6 +2057,10 @@ class Studio:
                           "Ảnh 1 chỉ khóa nhân vật, biểu cảm, tư thế và cỡ hình. "
                           "Giữ tỉ lệ và hướng nhìn. Nối lại điểm tiếp đất, bóng đổ, ánh viền và phần bị che. "
                           "Không sao chép địa hình cũ hoặc tự thêm nhân vật.")
+                if item.get("replace_character_of"):
+                    repair = ("Ảnh 1 là bản cần chỉnh cục bộ. Giữ nguyên nhận diện, nét mặt, dáng, bố cục, "
+                              "nhân vật khác và toàn bộ nền. Chỉ sửa đúng vùng thấy rõ của vai được nêu. "
+                              "Giữ nhất quán với khung đã sửa liền trước. " + item["character_fix"])
             self._generate_image(run, job, tag, request, references, options, target, repair=repair, audit=False)
         limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
         # QA of a restored frame does not consume a drawing attempt.
