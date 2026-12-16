@@ -1839,7 +1839,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual({"s001", "s003"}, set(pending))
         batch = self.wait_job(self.studio.start_image_batch(self.chapter, "shot", pending))
         self.assertEqual("done", batch["state"], batch["message"])
-        self.assertEqual([tag, "s001", "s003"], jobs)
+        # The sample must come first. These two independent shots can start in either order.
+        self.assertEqual(tag, jobs[0])
+        self.assertCountEqual(["s001", "s003"], jobs[1:])
         revisions = {item["id"]: item["imageRevision"] for item in self.view()["images"] if item["status"] == "Chờ duyệt"}
         self.assertEqual(2, self.studio.approve_image_batch(self.chapter, "shot", revisions))
         resumed = self.background()
