@@ -1958,11 +1958,16 @@ class Studio:
             anchors = {} if scoped else director_repair.alignments(run,plan)
             if anchors:
                 findings = {key:row["issues"] for key,row in anchors.items() if key not in holds}
-            elif pending(run, plan):
+            elif batch := pending(run,plan):
                 job.update(stage="images", directorCurrent="")
                 message = self._auto_image_gate(run, state, step, defaults, flow, job, requested,
                                                 chapter=True, blocked=blocked)
                 plan = run.plan()
+                # An earlier inconclusive review can succeed in a later batch.
+                # Don't show stale holds or suppress a new sequence finding for that frame.
+                if holds:
+                    for tag in set(batch).difference(pending(run,plan)):
+                        holds.pop(tag,None)
                 for tag, reason in blocked.items():
                     if tag in holds:
                         continue
@@ -2098,6 +2103,13 @@ class Studio:
                 quality = image_review.summary(run, plan, item, target, impact_limit=limit) or {}
             if not quality.get("checked") or not quality.get("scored"):
                 return f"Tham chiếu của {tag} vừa đổi. Kiểm định lại trước khi duyệt."
+            if (not edit and (job.data.get("previewOnly") or job.data.get("passageOnly"))
+                    and image_review.needs_staging_review(run,plan,item,quality)):
+                with self.image_batches.stage(job,tag,"reviewing"):
+                    image_review.review_staging(run,plan,item,self.provider,job,options,self._ai_timeout(run,job))
+                quality = image_review.summary(run,plan,item,target,impact_limit=limit) or {}
+                if not quality.get("checked") or not quality.get("scored"):
+                    return f"Kiểm định {tag} vừa đổi. Kiểm tra lại trước khi duyệt."
             _, hold = image_review.finish_repair(run, item, quality, job)
             if hold:
                 if (job.data.get("previewOnly") or job.data.get("passageOnly")) and item.get("image_repair", {}).get("guard"):

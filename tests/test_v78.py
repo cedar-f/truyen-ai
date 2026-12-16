@@ -83,6 +83,66 @@ class VisualQA(unittest.TestCase):
         anatomy.enforce(self.report,self.scene,[self.row])
         self.assertFalse(self.report["issues"])
 
+    def test_all_hidden_requires_evidence_from_full_image(self):
+        self.row.update(dict.fromkeys(anatomy.PARTS,"hidden"))
+        with self.assertRaises(store.StoryError):
+            anatomy.enforce(self.report,self.scene,[self.row])
+        for state in ("non_anatomical","partial","distant","missing","uncertain"):
+            job=Mock()
+            job.codex_turn.side_effect=[
+                dict(text=json.dumps(self.report)),
+                dict(text=json.dumps(dict(subjects=[dict(actor="1",state=state,evidence="Tiền cảnh bên phải")])))]
+            def review():
+                return anatomy.assess(job,None,{},20,[Path("frame"),Path("ref")],"",image_review.BODY_SCHEMA,
+                                      dict(self.scene,kind="dialogue"),"test")
+            if state=="uncertain":
+                with self.assertRaises(store.StoryError):
+                    review()
+                continue
+            result=review()
+            self.assertEqual(job.codex_turn.call_args.kwargs["images"],[Path("frame")])
+            self.assertEqual(result["anatomy"][0]["visibility"],state)
+            if state=="missing":
+                self.assertEqual(result["issues"][0]["code"],"identity")
+                self.assertEqual(result["repair_scope"],"FULL_REGEN")
+                self.assertFalse(anatomy.visibility_verified(result["anatomy"][0],[]))
+            else:
+                self.assertEqual(result["issues"],[])
+
+    def test_visibility_cannot_be_inferred_from_missing_or_repeated_rows(self):
+        self.row.update(dict.fromkeys(anatomy.PARTS,"hidden"))
+        judge = dict(actor="1",state="partial",evidence="Góc trái")
+        for subjects in ([],[judge,judge],[dict(judge,actor="3")],[dict(judge,evidence=" ")]):
+            with self.assertRaises(store.StoryError):
+                anatomy.check_visibility(self.report,self.scene,[self.row],lambda _:dict(subjects=subjects))
+
+    def test_staging_only_dispute_preserves_locks_and_critical_faults(self):
+        with tempfile.TemporaryDirectory() as d:
+            run=SimpleNamespace(path=Path(d))
+            item=dict(id="x",group="g",kind="shot",directorHistory=[{}],file="a",body_qa=1,
+                      image_repair={"auto_attempts":image_review.MAX_REPAIRS})
+            plan=dict(scenes=[dict(scene_id="x")],direction=True,scene_groups={"g":{}},script_hash="a"*64)
+            q=dict(scored=True,checked=True,issues=[dict(code="staging")],anatomy=[self.row])
+            needs=image_review.needs_staging_review
+            self.assertTrue(needs(run,plan,item,q))
+            for update in (dict(custom_prompt="a"),dict(director_lock="a"),dict(approved=True),
+                           dict(layout_file="x"),dict(directorHistory=[]),dict(image_repair={})):
+                self.assertFalse(needs(run,plan,dict(item,**update),q))
+            for update in (dict(stagingReviewed=True),dict(issues=[*q["issues"],dict(code="event")]),
+                           dict(anatomy=[dict(self.row,neck="error")]),dict(repairScope="FIX_BASE_ASSET")):
+                self.assertFalse(needs(run,plan,item,dict(q,**update)))
+            plan["scenes"][0]["shot_override"]="Góc nhìn tác giả"
+            self.assertFalse(needs(run,plan,item,q))
+
+    def test_staging_requires_positive_evidence_for_every_criterion(self):
+        reply={k:dict(status="consistent",evidence="Có mốc nhìn thấy") for k in image_review.STAGING_CRITERIA}
+        reply["verdict"]="artistic_choice"
+        self.assertTrue(image_review.staging_choice(reply))
+        self.assertFalse(image_review.staging_choice(dict(reply,verdict="blocking")))
+        for k in image_review.STAGING_CRITERIA:
+            for change in (dict(status="conflict"),dict(status="uncertain"),dict(evidence=" ")):
+                self.assertFalse(image_review.staging_choice({**reply,k:dict(reply[k],**change)}))
+
     def test_full_check_and_temporary_crops_are_independent(self):
         job = Mock()
         seen = []
