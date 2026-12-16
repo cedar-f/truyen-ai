@@ -9,7 +9,7 @@ import wave
 from PIL import Image
 import test_studio
 from test_workflow import LocalAgentFixture
-from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review, scene_design, character_art
+from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review, scene_design, character_art, spatial
 from truyen_ai.model_suggestions import QA_MODEL, QA_EFFORT
 from truyen_ai.store import StoryError
 from truyen_ai.studio import Studio
@@ -64,6 +64,17 @@ class Provider(test_studio.SampleCodex):
         elif schema == character_art.AUDIT:
             roles = json.loads(prompt.removeprefix(character_art.CHECK+character_art.GUIDE))["roles"]
             result = dict(reviews=[dict(form=r["form"], note="Đạt") for r in roles], corrections=[])
+        elif schema == spatial.DESIGN:
+            data = json.loads(prompt.removeprefix(spatial.GUIDE))
+            result = dict(sites=[dict(key=r["key"],zones=[dict(dict.fromkeys(spatial.SPACE["properties"],"Bờ sông"),
+                          scenes=list(r["script"]),evidence="art")]) for r in data["locations"]])
+        elif schema == spatial.AUDIT:
+            data = json.loads(prompt.removeprefix(spatial.REVIEW+spatial.GUIDE))
+            result = dict(reviews=[dict(key=r["key"],note="Đúng") for r in data["locations"]],
+                          corrections=[],sets=[dict(id=k,decision="keep",observed="Bến",reason="Đúng")
+                                               for k in data["images"]])
+        elif schema == spatial.VIEW:
+            result = dict(views=[])
         elif "places" in (schema or {}).get("properties",{}):
             from truyen_ai import location_bible as places
             tag = json.loads(prompt.removeprefix(places.GUIDE))["sites"][0]["key"]

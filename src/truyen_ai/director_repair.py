@@ -211,6 +211,9 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
         if scene.get("motion"):
             brief.update(environment=scene["environment"], motion=scene["motion"], performance=scene["performance"])
+            if space := scene["environment"].get("space") or scene.get("retained_space",{}).get("space"):
+                from . import spatial
+                brief.update(space=space, space_policy=spatial.BOARD)
         if scene.get("combat"):
             brief["combat"] = scene["combat"]
             brief["combat_policy"] = ("Giữ đúng chủ thể, nguồn, giới hạn và diễn biến của kỹ năng. "
@@ -341,6 +344,9 @@ def _split(run, plan, scene, item, cut):
     plan["jobs"].insert(plan["jobs"].index(item)+1, following)
     members = plan["scene_groups"][item["group"]]["shots"]
     members.insert(members.index(item["id"])+1, tag)
+    views = plan["scene_groups"][item["group"]].get("view_map",{})
+    if item["id"] in views:
+        views[tag] = views[item["id"]]
     for group in plan["scene_groups"].values():
         if group.get("previous") == item["id"]:
             group["previous"] = tag

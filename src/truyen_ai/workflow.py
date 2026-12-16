@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible, character_art
+from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible, character_art, spatial
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -731,6 +731,7 @@ class ChapterRun:
 
             if direction:
                 director.variants(self, plan, direction, previous_plan if same_script and same_style else {})
+                spatial.bind_views(self,plan,direction.get("views",{}),library)
             if previous_plan:
                 old_jobs = {job["id"]: job for job in previous_plan["jobs"]}
                 for job in jobs:
@@ -860,7 +861,7 @@ class ChapterRun:
 
     @staticmethod
     def active_background_ids(plan: dict) -> list[str]:
-        return list(dict.fromkeys(group["background"] for group in plan.get("scene_groups", {}).values()))
+        return list(dict.fromkeys(t for g in plan.get("scene_groups", {}).values() for t in spatial.background_ids(g)))
 
     @staticmethod
     def shot_basis(plan: dict, job: dict) -> str:
@@ -871,6 +872,9 @@ class ChapterRun:
             group["id"], group["staging"], background["id"], background["file"], background["version"],
             background["prompt"], files, job["prompt"],
         ]
+        if view_id := group.get("view_map",{}).get(job["id"]):
+            view = plan["background_jobs"][view_id]
+            inputs.extend([view_id,view["file"],view["version"],view["prompt"]])
         if plan.get("style_hash"):
             inputs.append(plan["style_hash"])
         scene = next((item for item in plan["scenes"] if item["scene_id"] == job["id"]), {})
@@ -1007,6 +1011,9 @@ class ChapterRun:
                         changed += 1
                 elif kind == "background":
                     saved = backgrounds.get(item["id"])
+                    if item.get("view"):
+                        # Only bind_views can prove that the approved master is unchanged.
+                        continue
                     if (saved and saved["style"] == self.plan_style(plan) and saved.get("chapter", 0) <= self.number
                             and not chapter_prompt(self.path, "image-background") and self.store.asset(saved["file"]).is_file()):
                         item.update(**{key: saved[key] for key in ("file", "prompt", "origin", "version")}, approved=True)
@@ -1043,6 +1050,12 @@ class ChapterRun:
             if not self.store.asset(style["file"]).is_file():
                 return "Chờ mẫu"
         base_id = job.get("base_id")
+        if job.get("view"):
+            base = self.background_base(plan,job)
+            if not base:
+                return "Chờ bối cảnh"
+            if job["file"] and job.get("view_source")!=base["file"]:
+                return "Cần tạo lại"
         if (base_id and base_id in self.active_background_ids(plan)
                 and (not job["file"] or job.get("needs_regeneration")) and self.background_base(plan, job) is None):
             return "Chờ bối cảnh"
@@ -1056,6 +1069,9 @@ class ChapterRun:
                 return "Chờ chọn hồi tưởng"
             group = plan["scene_groups"][job["group"]]
             background = plan["background_jobs"][group["background"]]
+            if view_id := group.get("view_map",{}).get(job["id"]):
+                if self.job_status(plan,plan["background_jobs"][view_id])!="Đã duyệt":
+                    return "Chờ bối cảnh"
             if set(scene.get("landmarks", [])) - {item["id"] for item in background.get("landmarks", [])}:
                 return "Chờ vật mốc"
             if not background["approved"] or not background["file"] or not self.store.asset(background["file"]).is_file():
@@ -1127,6 +1143,9 @@ class ChapterRun:
         # to repeat a second camera instruction inside the editable shot text.
         kind = job["kind"]
         scene = next((row for row in plan["scenes"] if row["scene_id"] == job["id"]), None) if kind == "shot" else None
+        if scene and scene.get("environment") and not for_review and scene.get("retained_space") and not (
+                job.get("custom_prompt") or scene.get("shot_override") or authored!=job["prompt"]):
+            scene = dict(scene,environment=dict(scene["environment"],**scene["retained_space"]))
         if scene and not for_review and scene.get("retained_art"):
             scene = dict(scene, character_art=scene["retained_art"])
         if kind == "background":
@@ -1319,6 +1338,12 @@ class ChapterRun:
                                        "\nGiữ vị trí trên mặt bằng. Giữ vùng trống và các vật bị khuất theo góc máy.")
                     if background["approved"] and self.store.asset(background["file"]).is_file():
                         references.append(self.background_ref(background))
+                    if view_id := group.get("view_map",{}).get(job["id"]):
+                        view = plan["background_jobs"][view_id]
+                        if self.job_status(plan,view)=="Đã duyệt":
+                            references.append(self.background_ref(view))
+                            details.append("Ảnh nền thứ hai bổ sung vùng khuất của cùng mặt bằng. "
+                                           "Theo góc máy của storyboard, không ghép hai ảnh.")
                     earlier = self.previous_shot(plan, job) if with_previous and not (frame and frame.cut) else None
                     if earlier and (with_previous != "approved" or earlier["approved"]):
                         references.append({"name": earlier["id"] + " · " + earlier["title"],
@@ -1689,11 +1714,19 @@ class ChapterRun:
                 job.pop("needs_regeneration", None)
                 if job.get("group"):
                     row = next((s for s in plan["scenes"] if s["scene_id"]==job_id), {})
+                    if origin != "upscaled" and row.get("environment") and "retained_space" in row and not (
+                            job.get("custom_prompt") or row.get("shot_override")):
+                        row["environment"].update(row.pop("retained_space"))
+                        for line in row["lines"]:
+                            line["environment"] = row["environment"]
                     if origin != "upscaled" and "retained_art" in row:
                         row["character_art"] = row.pop("retained_art")
                     job["image_basis"] = self.shot_basis(plan, job)
                 elif job.get("base_id") and (base := self.background_base(plan, job)):
-                    job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}
+                    if job.get("view"):
+                        job["view_source"] = base["file"]
+                    else:
+                        job["base"] = {key: base[key] for key in ("location", "variant", "version", "file")}
             write_json(self.path / "image-jobs.json", plan)
             return target
 

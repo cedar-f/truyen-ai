@@ -255,7 +255,7 @@ def positive(env):
 
 
 def negative(env):
-    return env.get("place",{}).get("avoid","")
+    return "\n".join(filter(None,(env.get("place",{}).get("avoid",""),env.get("space",{}).get("avoid",""))))
 
 
 def snapshot(plan, approved):
@@ -270,11 +270,12 @@ def catalog(run, plan):
     items = []
     for k,p in places.items():
         groups = [g for g in plan["scene_groups"].values() if key(g["location"],g["timeline"]) == k]
-        tags = list(dict.fromkeys(g["background"] for g in groups))
+        from . import spatial
+        tags = list(dict.fromkeys(t for g in groups for t in spatial.background_ids(g)))
         backgrounds = [plan["background_jobs"][tag] for tag in tags]
         items.append(dict(p, frames=[tag for group in groups for tag in group["shots"]],
                           backgrounds=[dict(id=b["id"],file=b["file"],approved=b["approved"],
-                                            state=b.get("environment",{}).get("state","")) for b in backgrounds],
+                                            state=b.get("environment",{}).get("state",""),view=b.get("view")) for b in backgrounds],
                           edit=edits.get(k,{}), history=[
                               dict(chapter=ch["chapter"],period=old["period"],state=old["fields"]["history"]["text"])
                               for ch in history for old in ch.get("places",[])

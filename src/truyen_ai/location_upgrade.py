@@ -22,13 +22,25 @@ giữ những chi tiết tương thích. Nền đã được gắn tự động 
 """
 
 
-def restage(plan, tag, place, agent):
+def restage(plan, tag, place, agent, *, space=None, members=None):
     bg = plan["background_jobs"][tag]
     shots = {s["scene_id"]:s for s in plan["scenes"]}
     frames = {t:dict(shot=shots[t]["shot"],avoid=shots[t]["negative"].splitlines()[0])
               for g in plan["scene_groups"].values() if g["background"]==tag for t in g["shots"]}
     data = dict(place=sites.projection(place),old=bg["environment"],frames=frames)
-    prompt = GUIDE+sites.compact(data)
+    guide = GUIDE
+    if space:
+        from . import spatial
+        frames = {k:v for k,v in frames.items() if k in members}
+        data.update(space=space,place=spatial.physical_place(place,space),frames=frames)
+        guide += spatial.BOARD + """
+Ưu tiên mặt bằng space. Giữ hướng màn ảnh của vai bằng góc máy phù hợp.
+Bỏ mô tả tương quan sai với lối đi và cột. Đổi cụm mô tả máy khi thật cần để thấy rõ không gian.
+landmarks ngắn gọn, theo trục thật, không phải vị trí trái/phải trên ảnh. Chỉ sửa nền và góc nhìn.
+Giữ chính xác state, weather, light của old theo đúng thời điểm, ưu tiên hơn condition ban đầu.
+Không lấy diễn biến sau đưa lên nền trước. Giữ bố cục hình học giữa các trạng thái của cùng phân khu.
+"""
+    prompt = guide+sites.compact(data)
     def check(reply):
         if not reply["landmarks"].strip() or not reply["area"].strip():
             raise StoryError("Thiếu mặt bằng.")

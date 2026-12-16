@@ -140,7 +140,9 @@ def background_id(location, variant, style):
 def background_prompt(group):
     if env := group.get("environment"):
         return (f"Mẫu môi trường · {group['location']} · {group['timeline']}\n"
-                + environment.describe(env) + "\nNền trống không người và không chữ. Giữ đặc trưng địa danh. "
+                + environment.describe(env) + ("\nGóc tổng thể từ ngưỡng vào hướng về tâm, thấy rõ "
+                  "bề rộng và các lớp không gian." if env.get("space") and not group.get("auxiliary") else "")
+                + "\nNền trống không người và không chữ. Giữ đặc trưng địa danh. "
                 "Ưu tiên hiện trạng, thời điểm và vùng nhìn ở đây hơn ảnh nền nguồn. Không đóng băng chuyển động "
                 "của bụi, nước, mây hoặc lửa. Không đưa hiệu ứng nhất thời của nhân vật vào ảnh chuẩn.")
     variant = f"Biến thể bối cảnh {group['variant']}." if group["variant"] else ""
@@ -208,6 +210,8 @@ def approve_background(run, job, style):
         entry["landmarks"] = job["landmarks"]
     if job.get("environment"):
         entry.update(environment=job["environment"], timeline=job["timeline"], chapter=run.number)
+    if job.get("view"):
+        entry.update(view=job["view"],view_source=job.get("view_source"))
     library[job["id"]] = {**entry, "style": style, "version": version}
     write_json(library_file(run), library)
     return version
@@ -244,6 +248,11 @@ def bind_background(run, plan, group, library):
                           and b["id"] in {g.get("background") for g in plan["scene_groups"].values()}]
             prior = [b for b in library.values() if b["location"] == location and b.get("timeline") == group["timeline"]
                      and b.get("chapter", 0) < run.number and run.store.asset(b["file"]).is_file()]
+            if space := group["environment"].get("space"):
+                candidates = [b for b in candidates if not b.get("view") and b["environment"].get("space")==space]
+                prior = [b for b in prior if not b.get("view") and b.get("environment",{}).get("space")==space]
+                if base and base.get("environment",{}).get("space")!=space:
+                    base = None
             if place := group["environment"].get("place"):
                 candidates = [b for b in candidates if b["environment"].get("place")==place]
                 prior = [b for b in prior if b.get("environment",{}).get("place")==place]

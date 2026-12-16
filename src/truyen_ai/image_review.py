@@ -45,10 +45,26 @@ def place_checks(plan, item, scored=False):
         row = next((s for s in plan["scenes"] if s["scene_id"]==item["id"]), {})
     else:
         row = item
-    if not (place := row.get("environment",{}).get("place")):
+    from . import spatial
+    env = spatial.at_moment(row.get("environment",{}))
+    if not (place := env.get("place")):
         return ""
     record = plan.get("direction",{}).get("world",{}).get("places",{}).get(place["key"],{})
-    guide = PLACE_CHECK + json_text(dict(area=place["path"], lock=place["lock"], facts=record.get("fields",{})))
+    facts = record.get("fields",{})
+    space = env.get("space")
+    if space:
+        facts = {k:v for k,v in facts.items() if k in place or k=="function"}
+    guide = PLACE_CHECK + json_text(dict(area=place["path"], lock=place["lock"], facts=facts))
+    if space:
+        guide += ("\nĐối chiếu mặt bằng thật, tỷ lệ, công năng và cấp bậc chủ khách. Kiểm trục cửa, "
+                  "tâm kiến trúc, hai cánh và cao độ. Chặn khi đại điện nhìn như hành lang, ngai hay đài "
+                  "chính bị đẩy sát vách, lối đi xuyên sau bệ hoặc đảo mốc thực sự giữa hai góc. Phân biệt "
+                  "với bố cục lệch do góc máy. Không ép khung cận hay góc ngược lộ đủ mốc. "
+                  "Bỏ qua khác biệt trang trí nhỏ.\n"+json_text(space))
+        if env.get("state"):
+            guide += "\nHiện trạng bắt buộc ở nhịp này · "+env["state"]
+        if item.get("view"):
+            guide += "\nGóc phụ, so ảnh chính để giữ hình học. "+item["view"]["camera"]
     if scored and item["kind"]=="background":
         guide += ("\nChấm 0–10 từng mục identity bản sắc, story khớp truyện, space logic kiến trúc, "
                   "period thời kỳ, depth chiều sâu, mood không khí, continuity liên tục. mismatch để rỗng "

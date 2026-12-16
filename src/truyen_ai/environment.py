@@ -1,7 +1,7 @@
 """Plan visual continuity across a chapter. Only approved artwork enters later chapters."""
 from __future__ import annotations
 
-from . import world_bible, location_bible
+from . import world_bible, location_bible, spatial
 from .contracts import TEXT, array, obj
 from .store import StoryError, character_key, digest, json_text
 
@@ -124,10 +124,12 @@ def plan(run, agent, scenes, world, units):
             "dùng vfx.surroundings cho phản ứng tức thời, vfx.residue cho trạng thái kéo dài từ nhịp sau. "
             "Không đặt hậu quả có sẵn trên nền trước khi xảy ra. Không cấm năng lực đã có căn cứ. "
             "Giữ đúng dấu hiệu và màu từng vai. Không đưa người hay hiệu ứng tức thời vào mẫu nền.")
-    prompt = GUIDE + location_bible.BOARD + json_text(data)
+    prompt = GUIDE + location_bible.BOARD + spatial.BOARD + json_text(data)
 
     def check(answer):
-        return resolve(answer, units, scenes, world, memory)
+        directed, styles = resolve(answer, units, scenes, world, memory)
+        spatial.bind_units(directed, world)
+        return directed, styles
 
     try:
         reply = agent.request("environment", "chapter", SCRIPT, prompt, "Môi trường và nhịp hành động", check=check)
@@ -148,14 +150,19 @@ def variant(scene):
     key = [*area_key(scene, env), *(character_key(env[k]) for k in ("light", "weather", "state"))]
     if env.get("place"):
         key.extend([env["landmarks"], env["place"]])
+    if env.get("space"):
+        key.append(env["space"])
     return (label[:76] or scene["timeline"][:76]) + " · " + digest(json_text(key))[:12]
 
 
 def describe(env):
+    env = spatial.at_moment(env)
     state = "\n".join(title + " · " + env[key] for key, title in (
         ("area", "Khu vực"), ("landmarks", "Mốc cố định"), ("light", "Ánh sáng"),
         ("weather", "Khí quyển"), ("state", "Dấu tích còn lại")) if env.get(key))
-    return "\n".join(filter(None, (location_bible.positive(env), state)))
+    when = ("Ưu tiên dấu tích, thời tiết và ánh sáng của nhịp hiện tại hơn tình trạng mở cảnh. "
+            "Không đưa thay đổi tương lai vào ảnh." if env.get("space") else "")
+    return "\n".join(filter(None, (location_bible.positive(env), spatial.describe(env.get('space')), state, when)))
 
 
 def connect(groups, scenes):

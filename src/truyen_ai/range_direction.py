@@ -2,7 +2,7 @@
 from copy import deepcopy
 from itertools import groupby
 
-from . import action_direction, director, environment, scene_art, sequence_review, visual_locks
+from . import action_direction, director, environment, scene_art, sequence_review, visual_locks, spatial
 from .prompt_library import image_prompt_file
 from .store import StoryError, write_json
 
@@ -20,6 +20,7 @@ def pending(run, plan):
         raise StoryError("Không còn đoạn truyện đã chọn.")
     items = [item for item in plan["jobs"] if item["id"] in frames]
     backgrounds = {plan["scene_groups"][item["group"]]["background"] for item in items}
+    backgrounds.update(spatial.selected(plan["scene_groups"][item["group"]], item["id"]) for item in items)
     refs = {k for item in items for k in item["references"]}
     required = frames | backgrounds | {"ref-" + k for k in refs}
     for item in reversed(run.image_jobs(plan)):
@@ -76,7 +77,7 @@ def plan_passage(run, plan, first, last, agent, density):
 
 def replace(run, before, first, last, direction):
     """Build a candidate in memory. Validate text coverage and external references before writing."""
-    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4", "7.5", "7.6"):
+    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7"):
         raise StoryError("Bản phân cảnh không khớp kịch bản hoặc phiên bản.")
     plan = deepcopy(before)
     revision = run.image_plan_hash(before)
@@ -126,6 +127,7 @@ def replace(run, before, first, last, direction):
             item["before_passage"] = jobs[tag]["file"]
         new_jobs.append(item)
     plan["scenes"][start:start+len(rows)] = updated
+    spatial.bind_views(run,plan,direction.get("views",{}),library)
     pos = plan["jobs"].index(jobs[first])
     plan["jobs"] = [item for item in plan["jobs"] if item["id"] not in old]
     plan["jobs"][pos:pos] = new_jobs

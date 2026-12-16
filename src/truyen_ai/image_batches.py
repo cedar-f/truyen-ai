@@ -33,8 +33,8 @@ def image_dependencies(plan, items):
         deps.update(f"ref-{key}" for key in item.get("references", []) if f"ref-{key}" in tags)
         if item.get("group"):
             background = plan["scene_groups"][item["group"]]["background"]
-            if background in tags:
-                deps.add(background)
+            view = plan["scene_groups"][item["group"]].get("view_map",{}).get(item["id"])
+            deps.update(t for t in (background,view) if t in tags)
     return {item["id"]: before[item["id"]] for item in items}
 
 

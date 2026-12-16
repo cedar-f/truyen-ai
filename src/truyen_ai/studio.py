@@ -36,7 +36,7 @@ from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
-from . import location_upgrade, character_upgrade
+from . import location_upgrade, character_upgrade, spatial_upgrade
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -301,6 +301,8 @@ class Studio:
         occasions = {s["id"]: s["occasion"] for s in
                      (snapshot.plan or {}).get("direction", {}).get("world", {}).get("scenes", []) if "occasion" in s}
         art_decisions = (snapshot.plan or {}).get("character_upgrade", {}).get("decisions", {})
+        views = {t:snapshot.plan["background_jobs"][k]["view"] for g in (snapshot.plan or {}).get("scene_groups",{}).values()
+                 for t,k in g.get("view_map",{}).items() if t in g["shots"]}
         storyboard = [{
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
@@ -308,6 +310,8 @@ class Studio:
                 "motion", "environment", "performance", "combat",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
+            "space": scene.get("environment",{}).get("space") or scene.get("retained_space",{}).get("space"),
+            "setView": views.get(scene.get("scene_id")),
             "characterArt": scene.get("character_art", scene.get("retained_art", {})),
             "artDecision": art_decisions.get(scene.get("scene_id")),
             "occasion": scene.get("occasion") or (
@@ -379,6 +383,7 @@ class Studio:
             "storyboard": storyboard,
             "places": (snapshot.plan or {}).get("direction", {}).get("world", {}).get("places", {}),
             "placeUpgrade": (snapshot.plan or {}).get("location_upgrade", {}),
+            "spatialUpgrade": (snapshot.plan or {}).get("spatial_upgrade", {}),
             "combatSettings": combat.settings(run, snapshot.script_hash) if snapshot.script_ok else None,
             "combatLevels": combat.LEVELS,
             "combatScenes": [s["scene_id"] for s in run.scenes(snapshot.approval)] if narrative else [],
@@ -782,6 +787,10 @@ class Studio:
                     if character_upgrade.eligible(run,old):
                         job.update(stage="art")
                         character_upgrade.migrate(run,old,self._bible_agent(run,job),job)
+                        old = run.plan()
+                    if spatial_upgrade.eligible(run,old):
+                        job.update(stage="art")
+                        spatial_upgrade.migrate(run,old,self._bible_agent(run,job),job)
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)
@@ -2057,6 +2066,11 @@ class Studio:
                           "Ảnh 1 chỉ khóa nhân vật, biểu cảm, tư thế và cỡ hình. "
                           "Giữ tỉ lệ và hướng nhìn. Nối lại điểm tiếp đất, bóng đổ, ánh viền và phần bị che. "
                           "Không sao chép địa hình cũ hoặc tự thêm nhân vật.")
+                if item.get("replace_background_of") and plan.get("spatial_upgrade"):
+                    repair = ("Ảnh 1 chỉ tham khảo nhận diện, phục trang, biểu cảm, tư thế và cỡ hình. "
+                              "Thay kiến trúc toàn cảnh theo mặt bằng mới và mẫu nền đã duyệt. "
+                              "Dựng lại điểm tựa, bóng và phối cảnh theo máy, bỏ trục kiến trúc cũ. "
+                              "Đổi góc để giữ hướng màn ảnh nếu cần. Không di chuyển tâm của mặt bằng.")
                 if item.get("replace_character_of"):
                     repair = ("Ảnh 1 là bản cần chỉnh cục bộ. Giữ nguyên nhận diện, nét mặt, dáng, bố cục, "
                               "nhân vật khác và toàn bộ nền. Chỉ sửa đúng vùng thấy rõ của vai được nêu. "

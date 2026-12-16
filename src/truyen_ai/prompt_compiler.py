@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import combat, environment, scene_design, character_art
+from . import combat, environment, scene_design, character_art, spatial
 from .visual_prompts import filter_positive
 
 FORMAT = 3
@@ -77,6 +77,10 @@ class Frame:
                     ("mốc và không gian", keep), ("chỉ dẫn chương", extra)]
         if not self.manual:
             required.append(("mô tả khung", scene.get("shot")))
+            if space := spatial.at_moment(scene.get("environment",{})).get("space"):
+                required.append(("mặt bằng", spatial.describe(space)))
+                if space.get("avoid") and space["avoid"] not in negative:
+                    return "loại trừ sai không gian"
         for actor in scene["cast"]:
             # An outfit bound to a different character is not a match.
             values = [filter_positive(actor.get(k, ""), language).strip() for k in ("name", "outfit", "props")]
@@ -160,6 +164,8 @@ def compile_frame(scene, job, authored, *, local_template=False, time_cut=False)
     if manual:
         frame.notes.append("Giữ chỉ dẫn đã chỉnh. Bỏ gợi ý diễn xuất và hiệu ứng tự động.")
         return frame
+    if scene.get("environment",{}).get("space"):
+        frame.layers.append("Mặt bằng và góc máy")
     if scene.get("character_art"):
         frame.layers.append("Tạo hình theo vai và thời kỳ")
         frame.exclusions.extend(character_art.cues(scene, job, negative=True))
