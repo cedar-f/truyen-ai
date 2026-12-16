@@ -107,13 +107,19 @@ Sau khi duyệt kịch bản ở Flow 2, mở Flow 3. **Dừng ở Đọc truy�
 1. Director kiểm tra storyboard mới, tìm các tuyến quay lại sau hồi tưởng, sự kiện xen kẽ và các mốc của chương trước. Mở **Mốc liên kết** ở từng khung để xem ảnh nguồn, điều giữ lại và thay đổi. Khi tiếp nhận chương đang dở, Studio giữ kết quả đã duyệt và nối các mốc có thể xác định từ dữ liệu hiện có.
 2. Studio xử lý lần lượt mẫu, bối cảnh và từng khung. Sau khi kiểm định hình ảnh đạt, Director đối chiếu khung với lời và các mốc. Khung được chốt và khóa trước khi xử lý tiếp. Nếu gián đoạn, chọn **Tiếp tục** để dùng lại ảnh và kết quả còn hiệu lực.
 3. Khi gặp lỗi, Studio thử sửa có đối chiếu, rồi có thể đổi bố cục. Nếu các lỗi lặp lại mà không giảm mức độ hoặc cần đổi chỉ dẫn thủ công, chương dừng để bạn quyết định. Mở khóa là thao tác chủ động của người biên tập.
-4. Báo cáo liên kết cuối chương đưa ra góp ý cho ảnh gốc. Các nhận xét này không mở khóa hoặc vẽ lại ảnh. Nếu mất kết nối lúc lập báo cáo, Đọc truyện hiển thị cảnh báo.
+4. Sau khi chốt ảnh, Studio v8 mở **Đọc truyện** hoặc đi tiếp đến bản xem thử theo chế độ đã chọn. Studio chỉ tạo giọng sau khi bạn bấm **Tiếp tục** ở chế độ dừng để đọc. Kiểm định từng ảnh và bước Director trước khi khóa vẫn chạy như cũ.
 
 ### Khi một khung khó vẽ
 
 **Khung và kiểm định → Vai trò và yêu cầu của khung** ghi rõ ai là vai chính, vai phụ, quần chúng hoặc nhân vật nền tại nhịp này. Kiểm định giữ dữ kiện truyện và yêu cầu tác giả. Với đám đông có thể khuất tự nhiên, số người chia từng hàng và hướng mặt của từng vai vô danh chỉ là gợi ý trừ khi có yêu cầu cụ thể. Nhân vật lạ, nhầm vai và lỗi hình thể vẫn chặn. Studio tách màu và nét từ ảnh phong cách để hạn chế việc đưa nhân vật trong ảnh đó vào cảnh khác.
 
 Nếu việc đổi góc rồi giản lược bố cục vẫn không làm giảm lỗi, Studio lưu các phương án và dừng ở khung đang xử lý. Mở **So sánh phiên bản**, bấm ảnh để xem lớn và đọc nhận xét. Bản ít lỗi nghiêm trọng theo báo cáo có sẵn được đưa lên đầu. Ảnh cũ không còn báo cáo riêng sẽ được ghi rõ. Chọn **Duyệt thủ công và khóa bản đã chọn** nếu bạn chấp nhận cả các cảnh báo còn lại, rồi bấm **Tiếp tục**. Bạn cũng có thể sửa chỉ dẫn của khung. Bấm **Tiếp tục** khi chưa thay đổi gì sẽ không cấp lại lượt sửa cho cùng lỗi đã bế tắc.
+
+### Góp ý liên kết toàn chương
+
+Trong **Flow 3 → Đọc truyện**, bấm **Lấy góp ý liên kết** nếu muốn kiểm tra bản đang đọc qua 9Router. Đây là tác vụ nền tùy chọn, có thể dùng thêm lượt AI. Bạn có thể bấm **Tiếp tục** để tạo giọng và dựng video trong lúc chờ. Báo cáo chỉ ghi nhận xét, không sửa hoặc mở khóa ảnh.
+
+Studio hiển thị tiến độ theo nhóm. Bấm **Dừng báo cáo** để hủy riêng tác vụ này. Khi chạy lại, Studio dùng lại các nhóm có dữ liệu và cấu hình trùng khớp. Nếu bạn thay đổi bản dựng trong lúc kiểm tra, Studio dừng báo cáo cũ và giữ bản biên tập mới. Bấm **Lấy góp ý liên kết** khi muốn kiểm tra lại bản đó.
 
 ### Biên tập ở Đọc truyện
 

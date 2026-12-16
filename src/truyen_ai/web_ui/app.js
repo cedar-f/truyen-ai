@@ -6,7 +6,7 @@ import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairI
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
-import {combatForm, directorLog, flowThree, productionBar, visualTabs} from "/flow_three.js";
+import {combatForm, directorLog, flowThree, productionBar, reportControls, visualTabs} from "/flow_three.js";
 import {bibleView} from "/world_bible.js";
 
 const $ = selector => document.querySelector(selector);
@@ -66,7 +66,7 @@ const app = {
   ui:{}, library:[], libraryChoice:"", trash:[], chatSettings:{}, chatId:"", chatJobs:new Map(), activeJobs:[],
   videoTrash:[], libraryEpisode:"", libraryOrder:"desc", libraryMode:"all", librarySelected:new Set(),
   flowJob:null, repairJob:null, imageJob:null, auditionJob:null, selectedSample:null,
-  usage:null, usageFilters:{}, usageEpoch:0, researchJob:null, voiceJob:null,
+  usage:null, usageFilters:{}, usageEpoch:0, researchJob:null, voiceJob:null, sequenceJob:null,
 };
 let toastTimer = 0;
 let channel = null;
@@ -220,10 +220,17 @@ async function loadView(preserve = true) {
     app.repairJob=laterJob(app.repairJob,data.repairJob);
     app.researchJob=laterJob(app.researchJob,data.researchJob);
     app.voiceJob=laterJob(app.voiceJob,data.voiceJob);
+    app.sequenceJob=laterJob(app.sequenceJob,data.sequenceJob);
     syncRepairDraft(data);
     app.chatId=data.chatId??"";
     if (data.chatJob) app.chatJobs.set(data.chatId,laterJob(currentChatJob(),data.chatJob));
-    const stopped=data.flowJob;
+    const stopped=app.flowJob;
+    if (app.scope==="3" && stopped?.state==="waiting" && stopped.readerReady &&
+        stopped.scriptRevision===data.scriptRevision && currentFlow3().readerCheckpoint!==stopped.id) {
+      const view=currentFlow3();
+      view.readerCheckpoint=stopped.id;
+      if (!app.edit && !modal.open) view.tab="reader";
+    }
     const pending=stopped?.state==="waiting" && stopped.scope===storedScope() && steps().find(
       row=>row.id===stopped.step && row.status==="waiting",
     );
@@ -267,7 +274,7 @@ function resetChapterView() {
   app.ui={}; app.chatId=""; app.chatJobs.clear();
   app.flowJob=null; app.repairJob=null; app.imageJob=null; app.auditionJob=null; app.selectedSample=null;
   app.researchJob=null;
-  app.voiceJob=null;
+  app.voiceJob=null; app.sequenceJob=null;
 }
 async function showPage(page) {
   app.page=page;
@@ -322,7 +329,7 @@ function renderActiveJobs() {
   const area=$("#active-jobs-list");
   if (!area) return;
   const labels={flow:"Quy trình",cluster:"Cụm chương",image:"Hình ảnh",chat:"Chat AI",repair:"Sửa kịch bản",audition:"Nghe thử",
-    voice:"Giọng đọc",research:"Hồ sơ tạo hình"};
+    voice:"Giọng đọc",sequence:"Góp ý liên kết",research:"Hồ sơ tạo hình"};
   const rows=app.activeJobs.map(job=>{
     const project=app.boot.projects.find(row=>row.id===job.story);
     const step=job.stepTitle||app.boot.actions[job.stepAction]?.title||labels[job.kind]||"Công việc";
@@ -1125,6 +1132,14 @@ function refreshImageControls() {
   });
 }
 function refreshActivity() {
+  const report=$("#reader-report");
+  if (report && app.data) {
+    const markup=reportControls({...app.data,flowJob:app.flowJob,imageJob:app.imageJob},app.sequenceJob);
+    if (markup!==report.lastMarkup) {
+      report.innerHTML=markup;
+      report.lastMarkup=markup;
+    }
+  }
   const director=$("#director-progress");
   if (director) {
     const busy=[app.flowJob,app.imageJob,app.repairJob,app.researchJob,app.voiceJob].some(live)||app.ui.startingPreview;
@@ -1492,7 +1507,7 @@ function applyJob(job, auditionRequested=false) {
   if (["flow","image"].includes(job.kind) && job.sourceRevision && job.sourceRevision!==app.data.sourceRevision) return;
   if (job.kind==="repair" && job.reviewRevision!==app.data.reviewRevision) return;
   const key={flow:"flowJob",audition:"auditionJob",repair:"repairJob",image:"imageJob",
-    research:"researchJob",voice:"voiceJob"}[job.kind];
+    research:"researchJob",voice:"voiceJob",sequence:"sequenceJob"}[job.kind];
   if (!key && job.kind!=="chat") return;
   const previous=key?app[key]:app.chatJobs.get(job.chatId);
   const current=laterJob(previous,job);
@@ -1911,6 +1926,10 @@ async function click(actionName, choice) {
       break;
     }
     case "asset-browse": browseAssets(choice); break;
+    case "sequence-report": {
+      if (!live(app.sequenceJob)) applyJob(await action("sequence-report",{revision:app.data.artRevision}));
+      break;
+    }
     case "reader-edit": await openReaderEdit(choice); break;
     case "reader-undo": {
       const origin=chapterKey();
@@ -2068,7 +2087,7 @@ async function click(actionName, choice) {
     }
     case "pause-job":
     case "cancel-job": {
-      const all=[app.flowJob,app.imageJob,app.repairJob,app.auditionJob,app.voiceJob,app.researchJob,currentChatJob(),...app.activeJobs];
+      const all=[app.flowJob,app.imageJob,app.repairJob,app.auditionJob,app.voiceJob,app.researchJob,app.sequenceJob,currentChatJob(),...app.activeJobs];
       const prior=all.find(row=>row?.id===choice);
       if (!prior) throw Error("Lượt chạy này đã kết thúc.");
       const mode=actionName==="pause-job"?"pause":"cancel";

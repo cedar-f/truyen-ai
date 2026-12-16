@@ -4,7 +4,7 @@ import json
 from . import frame_policy
 from graphlib import TopologicalSorter, CycleError
 
-from . import continuity, director_repair, image_review, sequence_review, view_fallback
+from . import continuity, director_repair, image_review, view_fallback
 from .contracts import TEXT, NUMBER, array, obj, validate
 from .image_batches import image_dependencies
 from .model_suggestions import QA_MODEL, QA_EFFORT
@@ -145,7 +145,7 @@ def drive(studio,run,job,flow,instruction="",edits=None):
         remaining = set(run.pending_images(plan))
         if not remaining:
             job.update(directorCurrent="",directorHolds={},value=None)
-            return report(studio,run,job,plan)
+            return ""
         progress = dict(type="image",operation="auto",total=done+len(remaining),completed=done,current="",
                         generating=[],reviewing=[])
         job.update(value=progress,directorHolds={})
@@ -187,17 +187,3 @@ def drive(studio,run,job,flow,instruction="",edits=None):
             plan = run.plan()
             if remaining.issubset(run.pending_images(plan)):
                 raise StoryError("Không thể chốt ảnh. Kiểm tra mốc tham chiếu của "+", ".join(sorted(remaining)[:5]))
-
-
-def report(studio,run,job,plan):
-    if sequence_review.report(run,plan):
-        return ""
-    job.update(stage="sequence",value=None)
-    try:
-        studio._sequence_check(run,job)
-    except (StoryError,ValueError,OSError) as exc:
-        job.checkpoint(between_sections=True)
-        job.log("Báo cáo tham khảo chưa hoàn tất · "+str(exc))
-        write_json(sequence_review.review_path(run,None),dict(revision=run.image_plan_hash(plan),
-            issues=[],suggestions=[],error=str(exc),lockedFrames=sorted(sequence_review.locked_frames(plan))))
-    return ""

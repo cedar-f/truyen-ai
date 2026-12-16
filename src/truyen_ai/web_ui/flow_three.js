@@ -23,14 +23,20 @@ export function productionBar(data, job, busy, tab, passage, stopAtReader=true) 
   const approved=all.filter(item=>item.status==="Đã duyệt").length;
   const complete=checked("render") && !active;
   const sequence=data.sequenceReview;
+  const readerStage=data.serialFrames || auto?.readerReady;
+  const atReader=!!auto?.readerReady && auto.state==="waiting";
   const stages=[["Storyboard",checked("art")],["Tài sản",checked("approve-characters")&&checked("approve-sets")],
-    ["Khung truyện",checked("gemini")],["Liên kết",!!sequence?.frames||!!sequence?.error],
+    ["Khung truyện",checked("gemini")],readerStage?
+      ["Đọc truyện",!atReader && (checked("voice") || auto?.stopAtReader===false)]:
+      ["Liên kết",!!sequence?.frames||!!sequence?.error],
     ["Giọng đọc",checked("voice")],["Dựng video",complete]];
   const pending=stages.findIndex(([,done])=>!done);
-  const stage=active?({art:0,sequence:3,voice:4,render:5})[auto.stage]??pending:pending;
+  const stage=atReader?3:active?({art:0,sequence:3,reader:3,voice:4,render:5})[auto.stage]??pending:pending;
   const rail=stages.map(([name,done],index)=>{
     const current=stage===index&&!complete;
-    const browse=index===4?button("Đọc truyện","flow3-tab","small reader-link","reader")+'<i></i>':"";
+    if (index===3 && readerStage) return '<span class="'+(current?"now":done?"passed":"")+'"'+
+      (current?' aria-current="step"':"")+'><b>'+(done?"✓":4)+'</b>'+button("Đọc truyện","flow3-tab","small reader-link","reader")+'</span>';
+    const browse=index===4&&!readerStage?button("Đọc truyện","flow3-tab","small reader-link","reader")+'<i></i>':"";
     return browse+'<span class="'+(current?'now':done||complete?'passed':'')+'"'+(current?' aria-current="step"':'')+'>'+
       '<b>'+(done&&!current||complete?'✓':index+1)+'</b>'+name+'</span>';
   }).join('<i></i>');
@@ -142,6 +148,25 @@ function anchorList(scene) {
       '<img loading="lazy" src="'+h(link.image)+'" alt=""></a>':"")+'<div><strong>Chương '+h(link.chapter)+' · '+h(link.id)+'</strong>'+
       (link.keep?'<p>Giữ '+h(link.keep)+'</p>':"")+(link.change?'<p>Thay đổi '+h(link.change)+'</p>':"")+'</div></div>').join("")+'</details>';
 }
+export function reportControls(data,job) {
+  if (!data.serialFrames || !data.readerEnabled) return "";
+  const report=data.sequenceReview;
+  if (live(job)) {
+    const p=job.value, stopping=job.stopRequested==="cancel";
+    return '<strong>'+(stopping?"Đang dừng báo cáo":"Đang lấy góp ý liên kết")+
+      (p?.total?" · "+p.completed+"/"+p.total+" nhóm":"")+'</strong>'+
+      button("Dừng báo cáo","cancel-job","small",job.id,stopping)+
+      '<small>Bạn vẫn có thể biên tập hoặc tiếp tục tạo giọng.</small>';
+  }
+  const same=job?.artRevision===data.artRevision;
+  const warning=same&&["error","cancelled"].includes(job.state)?job.message:"";
+  if (report?.readerTimeline && report.revision===data.artRevision)
+    return '<strong>Đã kiểm tra '+report.frames+' khung · '+report.suggestions.length+' góp ý</strong>';
+  return button(warning?"Chạy tiếp báo cáo":"Lấy góp ý liên kết","sequence-report","small","",live(data.flowJob)||live(data.imageJob))+
+    '<small>Tùy chọn · Chạy nền qua 9Router, chỉ góp ý. Không sửa ảnh hoặc chặn tạo giọng.</small>'+
+    (warning?'<small>'+h(warning)+'</small>':"");
+}
+
 function chapterReader(data,state) {
   const originals=new Map((data.storyboard||[]).map(s=>[s.scene_id,s]));
   const reader=data.reader;
@@ -154,7 +179,8 @@ function chapterReader(data,state) {
   const report=data.sequenceReview||{};
   const notes=[...(report.suggestions||[]),...(report.issues||[])];
   const flagged=new Set(notes.map(n=>n.frame));
-  const choices=frames.map((s,i)=>option(s.scene_id,(i+1)+". "+s.scene_id+" · "+s.title+(flagged.has(s.row?.base||s.scene_id)?" · Góp ý":""),id)).join("");
+  const noteId=report.readerTimeline?id:base;
+  const choices=frames.map((s,i)=>option(s.scene_id,(i+1)+". "+s.scene_id+" · "+s.title+(flagged.has(report.readerTimeline?s.scene_id:s.row?.base||s.scene_id)?" · Góp ý":""),id)).join("");
   const decision=reader?.decisions?.[base];
   const text=scene.narration?.trim();
   const editing=row&&data.readerEnabled&&!live(data.flowJob)&&!live(data.imageJob);
@@ -167,7 +193,7 @@ function chapterReader(data,state) {
     button("Xóa ảnh","reader-edit","","delete|"+id,!row.previous&&!row.following)+
     button("Hoàn tác"+(reader.history.length?" ("+reader.history.length+")":""),"reader-undo","",id,!reader.history.length)+'</div>'+
     '<small>'+(row.edited?"Đã biên tập · ":"")+(row.previous||row.following?"Giữ nguyên lời khi xóa":"Ảnh duy nhất của cảnh · Chỉ thay hoặc chèn")+'</small></div>':"";
-  const summary=notes.length?'<details class="reader-notes"><summary>Góp ý toàn chương · '+notes.length+(reader?.history.length?' · Trước biên tập':'')+'</summary>'+
+  const summary=notes.length?'<details class="reader-notes"><summary>Góp ý toàn chương · '+notes.length+(report.beforeEdits?' · Trước biên tập':'')+'</summary>'+
     notes.map(n=>'<div class="reader-anchor">'+button(n.frame,"read-frame","small",n.frame,!frames.some(f=>f.scene_id===n.frame))+
       '<div>'+h(n.evidence)+' '+h(n.fix)+'</div></div>').join("")+'</details>':"";
   return '<section class="panel chapter-reader" aria-label="Đọc truyện theo thứ tự video">'+
@@ -180,8 +206,9 @@ function chapterReader(data,state) {
       '<figcaption>'+(text?h(text):'<span class="muted">Khung không lời</span>')+'</figcaption></figure>'+
     '<footer><small>Dùng phím ← → để chuyển khung</small><small>'+(row?(row.exact?"Theo giọng đọc":"Ước tính")+" · "+row.seconds.toFixed(2)+" giây":"Chỉ xem · Không cần duyệt")+'</small></footer>'+
     (art&&!row?.edited&&photo?.canSelectVersion?'<div class="actions">'+manualImageButton(data,photo)+'</div>':"")+
-    tools+strip+(report.error?'<p class="reader-notes">Báo cáo chưa hoàn tất · '+h(report.error)+'</p>':"")+
-    notes.filter(n=>n.frame===base).map(n=>'<p class="reader-notes"><strong>Góp ý ảnh gốc</strong> '+h(n.evidence)+' '+h(n.fix)+'</p>').join("")+
+    tools+strip+'<div class="actions" id="reader-report" aria-live="polite">'+reportControls(data,data.sequenceJob)+'</div>'+
+    (report.error?'<p class="reader-notes">Báo cáo chưa hoàn tất · '+h(report.error)+'</p>':"")+
+    notes.filter(n=>n.frame===noteId).map(n=>'<p class="reader-notes"><strong>'+(report.readerTimeline?"Góp ý khung này":"Góp ý ảnh gốc")+'</strong> '+h(n.evidence)+' '+h(n.fix)+'</p>').join("")+
     (decision&&!row?.edited?'<details class="reader-notes"><summary>Director · Lý do chốt</summary><p>'+h(decision.evidence)+'</p>'+
       [...decision.notes,...decision.issues.map(n=>n.evidence)].map(n=>'<p>'+h(n)+'</p>').join("")+'</details>':"")+
     anchorList(scene)+summary+'</section>';

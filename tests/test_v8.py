@@ -63,12 +63,22 @@ class Production(unittest.TestCase):
         fx = self.fx
         job=fx.wait("waiting")
         self.assertTrue(job.get("readerReady"),job["message"])
+        self.assertEqual((job["step"],job["stepAction"],job["stepTitle"]), ("reader","reader","Đọc truyện"))
+        self.assertNotIn("chain",fx.provider.checks)
         self.assertEqual(fx.synth.call_count,0)
         self.assertEqual(self.calls,[len(fx.provider.draws)])
         self.assertTrue(fx.run.job(fx.run.plan(),"s001-b01")["director_lock"])
         fx.wait(resumeJob=job["id"])
         self.assertEqual(self.calls,[len(fx.provider.draws)])
         fx.assert_preview()
+        self.assertNotIn("chain",fx.provider.checks)
+
+    def test_direct_preview_never_calls_optional_report(self):
+        fx=self.fx
+        with patch.object(fx.studio, "_sequence_check", side_effect=AssertionError("No report requested")):
+            fx.wait(stopAtReader=False)
+        self.assertFalse(fx.assert_preview()["sequenceReview"])
+        fx.synth.assert_called_once()
 
     def test_stagnation_stops_only_without_progress(self):
         a = dict(cause="acting",impact=10)
@@ -163,8 +173,12 @@ class Production(unittest.TestCase):
                 page.goto(server.url,wait_until="domcontentloaded")
                 loc=page.locator
                 loc('[data-action="scope"][data-value="3"]').first.click()
-                loc('.flow3-tabs [data-value="reader"]').click()
+                expect(loc('#reader-choice')).to_be_visible()
                 expect(loc('#director-progress [data-action="flow3-preview"]')).to_have_text("Tiếp tục")
+                expect(loc('.director-rail [aria-current="step"]')).to_contain_text("Đọc truyện")
+                loc('[data-action="sequence-report"]').click()
+                expect(loc('#reader-report')).to_contain_text("Đã kiểm tra 1 khung")
+                expect(loc('#director-progress [data-action="flow3-preview"]')).to_be_enabled()
                 loc('[data-action="reader-edit"][data-value^="insert"]').click()
                 loc('[data-form="reader-editor"] [name=file]').set_input_files(str(fx.run.store.asset(row["file"])))
                 loc('button[value="upload"]').click()
@@ -202,7 +216,108 @@ class Production(unittest.TestCase):
         with patch.object(fx.studio,"_sequence_check",side_effect=StoryError("Lỗi kết nối")):
             job=fx.wait("waiting")
             self.assertTrue(job["readerReady"])
-            self.assertIn("Lỗi kết nối",fx.studio.view(fx.fx.story,1)["sequenceReview"]["error"])
+            self.assertFalse(fx.studio.view(fx.fx.story,1)["sequenceReview"])
+            report=fx.fx.wait_job(fx.studio.start_sequence_report(fx.run,fx.run.image_plan_hash(fx.run.plan())))
+            self.assertEqual(report["state"], "error")
+            self.assertIn("Lỗi kết nối",report["message"])
+            self.assertEqual(fx.studio.view(fx.fx.story,1)["flowJob"]["id"],job["id"])
             fx.wait(resumeJob=job["id"])
         fx.assert_preview()
         self.assertEqual(len(self.calls),1)
+
+    def test_optional_report_overlaps_voice_and_never_repairs(self):
+        from threading import Event
+        fx=self.fx
+        started,release=Event(),Event()
+        paused=fx.wait("waiting")
+        run=fx.run
+        original=run.plan()
+        rev=run.image_plan_hash(original)
+        fx.provider.sequence=[[fx.finding]]
+        check=fx.studio._sequence_check
+        def wait_for_voice(*args):
+            started.set()
+            if not release.wait(30):
+                raise AssertionError("Voice blocked by report")
+            return check(*args)
+        with patch.object(fx.studio,"_sequence_check",side_effect=wait_for_voice):
+            with self.assertRaises(StoryError):
+                fx.studio.start_sequence_report(run,"stale")
+            job=fx.studio.start_sequence_report(run,rev)
+            try:
+                self.assertTrue(started.wait(4))
+                with self.assertRaises(StoryError):
+                    fx.studio.start_sequence_report(run,rev)
+                fx.wait(resumeJob=paused["id"])
+                fx.synth.assert_called_once()
+                self.assertIsNone(fx.studio.jobs.get(job["id"])["ended"])
+            finally:
+                release.set()
+            done=fx.fx.wait_job(job)
+        self.assertEqual(done["state"],"done",done["message"])
+        self.assertEqual(done["value"]["completed"],1)
+        self.assertEqual(done["value"]["total"],1)
+        result=fx.assert_preview()["sequenceReview"]
+        self.assertTrue(result["readerTimeline"])
+        self.assertEqual(result["suggestions"][0]["frame"],fx.finding["frame"])
+        self.assertEqual(original,run.plan())
+        self.assertFalse(fx.provider.calls)
+
+    def test_edit_during_report_discards_stale_results_and_reuses_cache(self):
+        from threading import Event
+        from truyen_ai import reader, sequence_review
+        fx=self.fx
+        fx.wait("waiting")
+        run=fx.run
+        plan=run.plan()
+        old=run.image_plan_hash(plan)
+        started,release=Event(),Event()
+        turn=fx.provider.turn
+        def delay(prompt,options,**kwargs):
+            if kwargs["schema"]==sequence_review.REVIEW:
+                started.set()
+                release.wait(20)
+            return turn(prompt,options,**kwargs)
+        fx.provider.turn=delay
+        job=fx.studio.start_sequence_report(run,old)
+        try:
+            self.assertTrue(started.wait(5))
+            row=reader.timeline(plan)[0]
+            with fx.studio.jobs.while_idle(run.story_id,all_jobs=True,allow_report=True):
+                reader.apply(run,dict(action="insert",id=row["id"],cut=1,revision=old,file=row["file"]))
+        finally:
+            release.set()
+        self.assertEqual(fx.fx.wait_job(job)["state"],"error")
+        self.assertFalse(sequence_review.report(run,run.plan()))
+        current=run.image_plan_hash(run.plan())
+        done=fx.fx.wait_job(fx.studio.start_sequence_report(run,current))
+        self.assertEqual(done["state"],"done",done["message"])
+        self.assertEqual(sequence_review.report(run,run.plan())["frames"],2)
+        reader.apply(run,dict(action="undo",revision=current))
+        self.assertFalse(sequence_review.report(run,run.plan()))
+        done=fx.fx.wait_job(fx.studio.start_sequence_report(run,old))
+        self.assertEqual(done["state"],"done",done["message"])
+        self.assertEqual(fx.provider.checks.count("chain"),2)
+        self.assertFalse(fx.synth.called)
+
+    def test_cancel_report_keeps_reader_checkpoint(self):
+        from threading import Event
+        from truyen_ai import sequence_review
+        fx=self.fx
+        paused=fx.wait("waiting")
+        run=fx.run
+        ready=Event()
+        turn=fx.provider.turn
+        def delay(prompt,options,**kwargs):
+            if kwargs["schema"]==sequence_review.REVIEW:
+                ready.set()
+                kwargs["cancel"].wait(10)
+            return turn(prompt,options,**kwargs)
+        fx.provider.turn=delay
+        task=fx.studio.start_sequence_report(run,run.image_plan_hash(run.plan()))
+        self.assertTrue(ready.wait(5))
+        fx.studio.jobs.control(run.story_id,1,task["id"],"cancel")
+        self.assertEqual(fx.fx.wait_job(task)["state"],"cancelled")
+        self.assertFalse(sequence_review.report(run,run.plan()))
+        self.assertEqual(fx.studio.jobs.latest(run.story_id,"flow",1)["id"],paused["id"])
+        self.assertFalse(fx.synth.called)

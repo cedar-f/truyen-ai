@@ -69,6 +69,8 @@ Với luồng thường, `autoRepair=true` bật vòng sửa ở bước duyệt
 
 Job trả `id`, `state`, `sequence`, `scope`, `step`, `stepRuns`, `logs`, `value` và `resultVersion`. Trạng thái gồm `queued`, `running`, `waiting`, `done`, `error`, `cancelled` và `paused`. `waiting` cho biết đang cần xử lý ở node hiện tại. `pause` được áp dụng ở bước biên kịch để dừng sau đoạn. Hủy bằng `cancel`.
 
+Với chương v8 đã chốt đủ khung, `POST /api/sequence-report` nhận `story`, `chapter` và `revision` bằng `artRevision` hiện hành. Tác vụ `kind=sequence` có tiến độ riêng tại `sequenceJob`, có thể hủy qua `/api/job-control` và chỉ ghi góp ý vào `sequenceReview` của đúng phiên bản. Flow 3 tự động không gọi báo cáo này.
+
 SSE gửi mảng snapshot job theo chương. Giao diện dùng `sequence` để bỏ bản cập nhật cũ và đọc lại `view` khi `resultVersion` thay đổi hoặc job kết thúc. Lượt chạy đã dừng có tệp tóm tắt trong `studio/` của chương. Giữ kết quả đã lưu khi thử chạy tiếp. [Tiến độ, log và lịch sử](kien-truc.md#giao-diện-và-job-nền).
 
 ### Dùng đúng phiên bản khi ghi

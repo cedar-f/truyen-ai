@@ -30,7 +30,7 @@ class StudioJobs:
         key = (story, kind)
         if kind == "chat":
             key += (chapter, chat_id)
-        elif kind in {"repair", "cluster"} or (kind == "flow" and parent_job):
+        elif kind in {"repair", "cluster", "sequence"} or (kind == "flow" and parent_job):
             key += (chapter,)
         with self.lock:
             if key in self.active:
@@ -92,11 +92,13 @@ class StudioJobs:
             pass
 
     @contextmanager
-    def while_idle(self, story: str, *, all_jobs=False, include_images=False, chapter=None):
+    def while_idle(self, story: str, *, all_jobs=False, include_images=False, chapter=None, allow_report=False):
         with self.lock:
             active = [self.jobs[tag].data for key, tag in self.active.items() if key[0] == story]
             busy = any(
-                (all_jobs or row["kind"] in {"flow", "cluster", "bible"}) and (
+                (all_jobs or row["kind"] in {"flow", "cluster", "bible"}) and not (
+                    allow_report and row["kind"] == "sequence"
+                ) and (
                     chapter is None or row["kind"] == "bible" or row["kind"] != "cluster" and row["chapter"] == chapter
                 ) for row in active
             )
@@ -351,7 +353,7 @@ class StudioJob:
             return step.get("usageAttempt")
         kind = self.data["kind"]
         if self.ledger and not self.usage_attempt and kind != "flow":
-            title = {"chat": "Chat AI", "repair": "Sửa kịch bản", "image": "Xử lý ảnh", "audition": "Nghe thử giọng",
+            title = {"sequence": "Góp ý liên kết toàn chương", "chat": "Chat AI", "repair": "Sửa kịch bản", "image": "Xử lý ảnh", "audition": "Nghe thử giọng",
                      "research": "Nghiên cứu tạo hình"}
             self.usage_attempt = self.ledger.start(self.data, self.data["scope"], kind,
                                                    title.get(kind, kind), self.data["started"])

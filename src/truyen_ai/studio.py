@@ -387,6 +387,8 @@ class Studio:
             "storyboard": storyboard,
             "reader": reader.view(run,snapshot.plan,snapshot.audio),
             "readerEnabled": snapshot.images_ok,
+            "serialFrames": bool(snapshot.plan and snapshot.plan.get("continuity")),
+            "sequenceJob": self.jobs.latest(story, "sequence", chapter),
             "places": (snapshot.plan or {}).get("direction", {}).get("world", {}).get("places", {}),
             "placeUpgrade": (snapshot.plan or {}).get("location_upgrade", {}),
             "spatialUpgrade": (snapshot.plan or {}).get("spatial_upgrade", {}),
@@ -996,10 +998,9 @@ class Studio:
                 if not snapshot.plan.get("continuity"):
                     continuity.install(run,self._bible_agent(run,job))
                     continue
-                if not sequence_review.report(run,snapshot.plan):
-                    production.report(self,run,job,snapshot.plan)
                 if preview_only and job.data.get("stopAtReader",True):
-                    job.update(state="waiting",stage="reader",stepAction=action,readerReady=True,
+                    job.update(state="waiting", stage="reader", step="reader", stepAction="reader",
+                               stepTitle="Đọc truyện", value=None, readerReady=True,
                                message="Đã chốt ảnh. Mở Đọc truyện để biên tập, bấm Tiếp tục khi sẵn sàng tạo giọng.")
                     return False
             if not v8 and not phase and auto_all and scope == "2" and not target and not voice_job and action in IMAGE_ACTIONS:
@@ -1053,9 +1054,10 @@ class Studio:
                     wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
                                                          requested, instruction)
                 elif preview_only and action == "render":
-                    # Also handle resumes where every still passed but the sequence failed.
-                    wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
-                                                         requested, instruction)
+                    # Legacy projects may have stopped at the old sequence gate.
+                    if not (v8 and snapshot.images_ok):
+                        wait_message = self._directed_images(run, snapshot, step, defaults, flows[scope], job,
+                                                             requested, instruction)
                     if not wait_message:
                         job.checkpoint(between_sections=True)
                         job.update(stage="render", value=None)
@@ -1977,10 +1979,28 @@ class Studio:
             return self._sequence_check(run, job)
         return ""
 
+    def start_sequence_report(self, run, revision):
+        """Explicit, read-only advice. Never resume a flow or change a frame decision."""
+        with self.jobs.while_idle(run.story_id, include_images=True):
+            plan = reader.require(run, {"revision": revision})
+            if not plan.get("continuity"):
+                raise StoryError("Mở Đọc truyện của chương v8 đã chốt ảnh.")
+            self._require_image_router()
+
+            def perform(job):
+                job.update(stage="sequence", stepTitle="Góp ý liên kết toàn chương")
+                self._sequence_check(run, job)
+                job.update(message="Đã lưu góp ý liên kết trong Đọc truyện.")
+
+            return self.jobs.start(run.story_id, run.number, "sequence", perform,
+                                   metadata={"artRevision": revision, "stepTitle": "Góp ý liên kết toàn chương"},
+                                   source_revision=digest(run.source()))
+
     def _sequence_check(self, run, job):
         selection = range_direction.selection(run.plan()) if job.data.get("passageOnly") else None
         return sequence_review.inspect(run, self.provider, self.provider.options(QA_MODEL, QA_EFFORT),
-                                       job, self.image_batches, self._ai_timeout(run, job), selection=selection)
+                                       job, self.image_batches, self._ai_timeout(run, job), selection=selection,
+                                       reader_revision=job.data.get("artRevision") if job.data["kind"]=="sequence" else None)
 
     def _directed_images(self, run, state, step, defaults, flow, job, requested, instruction):
         """Legacy repair path for saved v6-v7 projects and explicit passage edits."""

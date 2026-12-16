@@ -269,7 +269,7 @@ def view(run,plan,audio):
 def suggest(studio,run,body):
     """Return a candidate only. Applying the candidate is a separate explicit reader action."""
     from .model_suggestions import QA_MODEL,QA_EFFORT
-    with studio.jobs.while_idle(run.story_id,all_jobs=True):
+    with studio.jobs.while_idle(run.story_id, all_jobs=True, allow_report=True):
         studio._require_image_router()
         plan = require(run,body)
         rows = timeline(plan)

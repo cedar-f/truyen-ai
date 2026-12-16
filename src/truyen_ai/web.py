@@ -292,7 +292,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 run = self._run(query)
                 if kind == "reader":
                     from . import reader
-                    with studio.jobs.while_idle(run.story_id,all_jobs=True):
+                    with studio.jobs.while_idle(run.story_id, all_jobs=True, allow_report=True):
                         result = reader.apply(run,query,content)
                     self._json(result)
                     return
@@ -335,12 +335,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             from . import frame_history
             with studio.jobs.while_idle(story,all_jobs=True):
                 return frame_history.choose(self._run(body),body)
+        if route == "/api/sequence-report":
+            return studio.start_sequence_report(self._run(body), text(body.get("revision", ""), 64, "Bản dựng"))
         if route in ("/api/reader-edit","/api/reader-ai"):
             from . import reader
             run = self._run(body)
             if route=="/api/reader-ai":
                 return reader.suggest(studio,run,body)
-            with studio.jobs.while_idle(story,all_jobs=True):
+            with studio.jobs.while_idle(story, all_jobs=True, allow_report=True):
                 return reader.apply(run,body)
         if route == "/api/direct-range":
             return studio.direct_range(self._run(body), body)

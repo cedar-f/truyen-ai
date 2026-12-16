@@ -201,7 +201,10 @@ class DirectorPreviewTests(unittest.TestCase):
         self.assertTrue(view["candidateRevision"])
         self.assertFalse((self.run.path / "published.json").exists())
         self.assertEqual(self.run.approved(), self.original)
-        self.assertEqual(view["sequenceReview"]["issues"], [])
+        if view["serialFrames"]:
+            self.assertFalse(view["sequenceReview"].get("issues"))
+        else:
+            self.assertEqual(view["sequenceReview"]["issues"], [])
         self.assertTrue(all(i["approved"] for i in view["images"]))
         return view
 

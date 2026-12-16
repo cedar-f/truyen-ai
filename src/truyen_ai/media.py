@@ -471,9 +471,10 @@ def render(
         if directed:
             from .sequence_review import report, verify_coverage
             verify_coverage(run, plan)
-            review = report(run, plan)
-            if not plan.get("continuity") and (not review or review["issues"]):
-                raise StoryError("Cần kiểm định và xử lý lỗi liên kết hình trước khi dựng.")
+            if not plan.get("continuity"):
+                review = report(run, plan)
+                if not review or review["issues"]:
+                    raise StoryError("Cần kiểm định và xử lý lỗi liên kết hình trước khi dựng.")
         pending = run.pending_images(plan)
         if pending:
             raise StoryError("Cần duyệt ảnh cho " + ", ".join(pending) + ".")

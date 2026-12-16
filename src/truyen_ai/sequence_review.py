@@ -120,13 +120,25 @@ def review_path(run, selection):
     return run.path / "studio" / ("range-review.json" if selection else "sequence-review.json")
 
 
+def reader_report_path(run, revision):
+    # The reader may edit or render concurrently. A report belongs to exactly one timeline.
+    return run.path / "studio" / "reader-reports" / (revision + ".json")
+
+
 def report(run, plan, selection=None):
+    if not plan or not plan.get("direction"):
+        return {}
     file = review_path(run, selection)
-    if plan and plan.get("direction") and file.exists():
+    current = run.image_plan_hash(plan)
+    if not selection and plan.get("continuity"):
+        specific = reader_report_path(run, current)
+        if specific.is_file():
+            file = specific
+    if file.exists():
         saved = read_json(file)
-        current = run.image_plan_hash(plan)
         if plan.get("reader_edits") and saved.get("revision")!=current:
             current = run.image_plan_hash({k:v for k,v in plan.items() if k!="reader_edits"})
+            saved["beforeEdits"] = True
         if saved.get("revision") == current and saved.get("selection") == selection:
             # A lock changes permission to act, not the pixels or the video fingerprint.
             if saved.get("issues") and "suggestions" not in saved:
@@ -286,15 +298,23 @@ def review_images(run, rows):
         yield sheets
 
 
-def inspect(run, provider, options, job, slots, timeout, selection=None):
+def inspect(run, provider, options, job, slots, timeout, selection=None, *, reader_revision=None):
     plan = run.plan()
     if not plan.get("direction"):
         return ""
-    coverage = verify_coverage(run, plan)
+    advisory = reader_revision is not None
+    stamp = (run.path / "image-jobs.json").stat().st_mtime_ns if advisory else None
+    revision = run.image_plan_hash(plan)
+    locked = locked_frames(plan, selection)
+    if advisory and (selection or not plan.get("continuity") or revision != reader_revision):
+        raise StoryError("Bản dựng đã thay đổi. Mở lại Đọc truyện để lấy góp ý.")
     pending = run.pending_images(plan)
     if (set(pending).intersection(selection) if selection else pending):
         raise StoryError("Cần duyệt đủ hình để kiểm định chuỗi.")
-    revision = run.image_plan_hash(plan)
+    if advisory:
+        from .reader import project
+        plan = project(plan)
+    coverage = verify_coverage(run, plan)
     focused = plan.get("sequence_policy") == "world_bible" or bool(selection)
     has_combat = any(s.get("combat") for s in plan["scenes"])
     scenes = run.scenes(run.approved()) if focused or has_combat else []
@@ -372,11 +392,34 @@ def inspect(run, provider, options, job, slots, timeout, selection=None):
 
     tasks = [(ordered[max(0,start-1):start+5], False) for start in range(0,len(ordered),5)]
     tasks.extend((group, True) for group in encounter_groups(ordered))
-    locked = locked_frames(plan, selection)
     by_tag = {row["id"]: row for row in ordered}
 
     def confirm(tag):
         return verify_design(run, plan, by_tag[tag], suspects[tag], provider, options, job, slots, timeout)
+
+    if advisory:
+        # One request at a time. Keep completed batches cached on cancellation or failure.
+        batches = []
+        def ensure_current(force=False):
+            job.checkpoint()
+            if force or (run.path / "image-jobs.json").stat().st_mtime_ns != stamp:
+                if run.image_plan_hash(run.plan()) != revision:
+                    raise StoryError("Bản dựng đã đổi. Đã dừng báo cáo cũ, bạn có thể lấy góp ý cho bản mới.")
+
+        for index, task in enumerate(tasks):
+            ensure_current(force=index == 0)
+            rows = task[0]
+            job.progress("sequence", rows[0]["id"] + " → " + rows[-1]["id"], index, len(tasks))
+            batches.append(check(task))
+        ensure_current(force=True)
+        notes = [dict(issue, reason="Góp ý cho bản đang đọc.") for batch in batches for issue in batch["issues"]]
+        ratings = [batch["rating"] for batch in batches if "rating" in batch]
+        job.checkpoint()
+        write_json(reader_report_path(run, revision), dict(revision=revision, issues=[], ratings=ratings,
+                   selection=None, suggestions=notes, lockedFrames=[], readerTimeline=True, **coverage))
+        job.progress("sequence", "", len(tasks), len(tasks))
+        job.log(f"Đã xem {len(ordered)} khung · {len(notes)} góp ý. Giữ nguyên ảnh và lời.")
+        return ""
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         batches = list(pool.map(check, tasks))
