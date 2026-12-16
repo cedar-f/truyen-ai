@@ -95,19 +95,34 @@ function abilities(data) {
         '<br><small>'+h([s.chapter?"Ch. "+s.chapter:"",s.origin,s.quote].filter(Boolean).join(" · "))+'</small></p>').join("")+'</article>').join("")+'</details>';
 }
 
+function spacePlan(site) {
+  if(!site.spaces?.length) return "";
+  const labels={use:"Công năng",owner:"Chủ nhân",rank:"Địa vị",scale:"Quy mô",entrance:"Lối vào",
+    axis:"Trục chính",focus:"Tâm kiến trúc",sides:"Hai cánh",levels:"Cao độ",motif:"Dấu ấn",
+    condition:"Hiện trạng ban đầu",avoid:"Cần tránh",reason:"Căn cứ"};
+  return site.spaces.map(z=>'<details class="wb-actor"><summary>Mặt bằng · '+h(z.zone)+'</summary>'+
+    '<p class="muted">'+h(z.scenes.join(", "))+' · '+h(z.evidence==="art"?"Đề xuất mỹ thuật":"Căn cứ cảnh "+z.evidence)+'</p>'+
+    Object.entries(labels).filter(([key])=>z[key]).map(([key,label])=>'<p><b>'+label+'</b> · '+h(z[key])+'</p>').join("")+
+    '</details>').join("")+'<p><b>Duyệt mặt bằng</b> · '+h(site.spatial_review)+'</p>'+
+    Object.values(site.sets||{}).map(bg=>'<p><b>'+h(bg.decision==="replace"?"Đề xuất thay nền cũ":"Giữ nền cũ")+
+      '</b> · '+h(bg.id)+'<br>'+h(bg.observed)+' '+h(bg.reason)+'</p>').join("");
+}
+
 function locations(rows=[]) {
   if(!rows.length) return "";
   return '<details class="wb-locations"><summary>Địa danh · '+rows.length+' hồ sơ theo thời kỳ</summary>'+
     rows.map(r=>'<details class="wb-row"><summary>'+h(r.path.join(" → "))+' · '+r.frames.length+' khung</summary>'+
-      '<small>'+h(r.period)+'</small>'+
+      '<small>'+h(r.period)+'</small>'+spacePlan(r)+
+      (r.spaces?.length?'<details><summary>Tư liệu thiết kế ban đầu</summary>':"")+
       Object.values(r.fields).filter(f=>f.text).map(f=>'<p><b>'+h(f.label)+'</b> · '+h(f.text)+
         '<br><small>'+h(f.confidence+" · "+f.citation)+'</small></p>').join("")+
       (r.conflict?'<p><b>Đối chiếu nguồn</b> · '+h(r.conflict)+'</p>':"")+
       '<p><b>Kiểm tra thiết kế</b> · '+h(r.review.reason)+'</p>'+
+      (r.spaces?.length?"</details>":"")+
       r.history.map(x=>'<p>Chương '+h(x.chapter)+' · '+h(x.period)+' · '+h(x.state)+'</p>').join("")+
       r.backgrounds.map(b=>(b.file?'<img class="wb-location-image" loading="lazy" alt="'+h(r.location)+
         '" src="/media/'+b.file.split("/").map(encodeURIComponent).join("/")+'">':"")+
-        '<p>'+h([b.id,b.approved?"Đã duyệt":b.file?"Chờ duyệt":"Chờ tạo",b.state].filter(Boolean).join(" · "))+'</p>').join("")+
+        '<p>'+h([b.id,b.view?.camera,b.approved?"Đã duyệt":b.file?"Chờ duyệt":"Chờ tạo",b.state].filter(Boolean).join(" · "))+'</p>').join("")+
       '<p class="muted">'+h(r.frames.join(", "))+'</p>'+
       '<form class="stack" data-form="wb-location"><input type="hidden" name="key" value="'+h(r.key)+'">'+
       '<input type="hidden" name="revision" value="'+h(r.edit.revision||"")+'">'+

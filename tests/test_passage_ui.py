@@ -35,6 +35,8 @@ class PassageUI(unittest.TestCase):
                 page.get_by_role("button",name="Hồ sơ địa danh",exact=True).click()
                 page.locator(".wb-locations > summary").click()
                 page.locator(".wb-locations .wb-row summary").first.click()
+                page.locator(".wb-locations .wb-actor > summary").first.click()
+                self.assertIn("Trục chính",page.locator(".wb-locations .wb-actor").first.inner_text())
                 form = page.locator('[data-form="wb-location"]').first
                 form.locator("textarea").fill("Giữ cổng bến bằng đá đỏ.")
                 with page.expect_response(lambda r:r.url.endswith("/api/world-bible")) as saved:
@@ -64,6 +66,8 @@ class PassageUI(unittest.TestCase):
                 self.assertEqual(previous, fixture.run.image_plan_hash(fixture.run.plan()))
                 page.locator(".stage-notes summary").first.click()
                 self.assertIn("Môi trường", page.locator(".stage-notes").first.inner_text())
+                page.locator(".spatial-notes summary").first.click()
+                self.assertIn("Trục cố định", page.locator(".spatial-notes").first.inner_text())
                 page.locator(".occasion-notes summary").first.click()
                 self.assertIn("Lên đường", page.locator(".occasion-notes").first.inner_text())
                 self.assertIn("Mây", page.locator(".occasion-notes").first.inner_text())

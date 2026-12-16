@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.6
+# Truyện AI Studio v7.7
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,14 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Đạo diễn không gian 7.7
+
+Trong World Bible → Địa danh, mở **Mặt bằng** để xem công năng, chủ nhân, quy mô, trục kiến trúc, cao độ và căn cứ thiết kế theo cảnh. Khóa địa danh được ưu tiên khi phân cảnh lại. Flow 3 → Storyboard → **Mặt bằng và góc máy** cho biết góc nhìn của khung, vị trí mốc và lý do dùng thêm ảnh nền.
+
+Director thiết kế và kiểm tra mặt bằng theo nhóm trước storyboard. Chỉ khi cần thấy vùng khuất, Studio mới tạo thêm tối đa hai góc từ mẫu chính đã duyệt. Mỗi khung chờ đúng nền, góc phụ, mẫu nhân vật và khung trước có liên quan. Hồ sơ phân biệt trạng thái ban đầu với thay đổi trong từng nhịp.
+
+Khi tiếp tục tự động một chương 7.6 chưa có bản dựng, Studio đối chiếu ảnh nền hiện tại qua 9Router. Bộ ảnh có khóa hoặc chỉ dẫn thủ công được bảo vệ. Kế hoạch cũ lưu ở `versions/pre-v7.7-*`. Ảnh cũ được dùng để giữ nhân vật khi thay kiến trúc. Chương đã xuất bản hoặc có video chờ duyệt không tự chuyển.
 
 ### Hồ sơ nhân vật 7.6
 

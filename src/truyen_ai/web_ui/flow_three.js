@@ -195,6 +195,17 @@ function combatNotes(c) {
     Object.entries(layers).filter(([k])=>c.vfx[k]).map(([k,label])=>'<p><b>'+label+'</b> '+h(c.vfx[k])+'</p>').join("")+'</div>';
 }
 
+function spaceNotes(scene) {
+  const z=scene.space, view=scene.setView;
+  if(!z) return "";
+  const fields={use:"Công năng",scale:"Quy mô",entrance:"Điểm vào",axis:"Trục cố định",focus:"Tâm không gian",
+    sides:"Hai cánh",levels:"Cao độ",motif:"Dấu ấn",avoid:"Cần tránh"};
+  return '<details class="stage-notes spatial-notes"><summary>Mặt bằng và góc máy · '+h(z.zone)+'</summary>'+
+    Object.entries(fields).filter(([key])=>z[key]).map(([key,label])=>'<p><b>'+label+'</b> · '+h(z[key])+'</p>').join("")+
+    '<p><b>Góc máy của khung</b> · '+h(scene.camera)+'</p>'+
+    (view?'<p><b>Mẫu góc phụ</b> · '+h(view.camera)+'</p><p class="muted">'+h(view.reason)+'</p>':"")+'</details>';
+}
+
 function directionNotes(scene) {
   const e=scene.environment,m=scene.motion;
   if (!e || !m) return "";
@@ -275,7 +286,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    directionNotes(scene)+characterNotes(scene,photo)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
+    directionNotes(scene)+spaceNotes(scene)+characterNotes(scene,photo)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{
@@ -298,13 +309,15 @@ function placeNotes(data) {
   if(!Object.keys(data.places||{}).length) return "";
   return '<h3>Bối cảnh chương · '+button("Hồ sơ địa danh","world-bible","small")+'</h3>'+
     '<div class="gallery-models">'+data.images.filter(i=>i.kind==="background").map(i=>{
-      const rows=data.storyboard.filter(s=>data.sceneGroups.some(g=>g.background===i.id&&g.shots.includes(s.scene_id)));
+      const rows=data.storyboard.filter(s=>data.sceneGroups.some(g=>(g.background===i.id||g.view_map?.[s.scene_id]===i.id)&&g.shots.includes(s.scene_id)));
       const site=data.places[i.environment?.place?.key]||Object.values(data.places).find(p=>p.location===i.location&&p.period===i.timeline);
       const score=i.quality?.locationScore;
       return '<article class="panel stack">'+image(i.image,i.location)+'<b>'+h(site?.path.join(" → ")||i.location)+'</b>'+
         '<small>'+h(i.status)+(score!=null?' · '+h(score)+'/100':"")+'</small>'+
         '<details><summary>Thiết kế và căn cứ · '+rows.length+' khung</summary>'+
-        (site?'<p>'+h(site.fields.anchors.text)+'</p><p>'+h(site.fields.anchors.citation)+'</p><p>'+h(site.review.reason)+'</p>':"")+
+        (i.view?'<p><b>Mẫu góc phụ</b> · '+h(i.view.camera)+'</p><p>'+h(i.view.reason)+'</p>':"")+
+        (site?.spaces?.length?'<p>'+h(i.environment?.space?.axis||rows[0]?.space?.axis||"")+'</p><p>'+h(site.spatial_review)+'</p>':
+          site?'<p>'+h(site.fields.anchors.text)+'</p><p>'+h(site.fields.anchors.citation)+'</p><p>'+h(site.review.reason)+'</p>':"")+
         '<p>'+h(i.environment?.state||"")+'</p><p class="muted">'+h(rows.map(s=>s.scene_id).join(", "))+'</p></details>'+
         openStep(i.image?"Xem kiểm định":"Xem prompt",i.image?"approve-sets":"create-sets",i.id)+'</article>';
     }).join("")+'</div>';
