@@ -84,6 +84,9 @@ class Provider(test_studio.SampleCodex):
             from truyen_ai import location_bible as places
             tag = json.loads(prompt.removeprefix(places.AUDIT))["sites"][0]["key"]
             result = dict(reviews=[dict(key=tag,decision="keep", reason="Hợp lý")],corrections=[])
+        elif "events" in (schema or {}).get("properties", {}) and "quote" in str(schema):
+            result = dict(events=[dict(beat="s001-b01", scale=2, type="khác", quote="ngồi bên bờ",
+                 meaning="Mây", anchor="Bờ", cause="Gió", response="Gợn sóng", trace="", framing="Toàn",avoid="")])
         elif schema == combat.SCHEMA:
             result = dict(profiles=[], encounters=[])
         elif schema == environment.SCRIPT:
@@ -107,6 +110,13 @@ class Provider(test_studio.SampleCodex):
             self.checks.append("image")
             result = dict(issues=[], notes=[], prompt="", edit_instruction_en="", suspect_asset_id="",
                           repair_scope="NONE",scores=dict.fromkeys(image_review.PLACE_WEIGHTS,9), mismatch="")
+        elif schema == image_review.BODY_SCHEMA:
+            from truyen_ai import anatomy
+            data = self.turn(prompt,options,schema=image_review.SCORED_REVIEW_SCHEMA,emit=emit,**kwargs)
+            result = json.loads(data["text"])
+            who, _ = json.JSONDecoder().raw_decode(prompt.split(anatomy.CHECK)[-1])
+            result["bodies"] = [dict(actor=key,evidence="Trục vai đúng",**dict.fromkeys(anatomy.PARTS,"ok"))
+                                for key in who]
         elif schema == image_review.SCORED_REVIEW_SCHEMA:
             self.checks.append("image")
             if self.bad and "Mã việc s001-b01" in prompt and not self.calls:

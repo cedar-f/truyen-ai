@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from PIL import Image, ImageOps
 
+from . import anatomy, event_direction
 from .contracts import SCRIPT_IMPACT_LIMIT, TEXT, array, issue_impact, obj, validate
 from .design_library import BOARDS
 from .image_masks import mask_box
@@ -27,6 +28,7 @@ SCORED_REVIEW_SCHEMA = obj(
     notes=array(TEXT), prompt=TEXT, edit_instruction_en=TEXT, suspect_asset_id=TEXT,
     repair_scope={"type": "string", "enum": ["NONE", "MASK_INPAINT", "FULL_REGEN", "FIX_BASE_ASSET"]},
 )
+BODY_SCHEMA = anatomy.schema(SCORED_REVIEW_SCHEMA)
 REFERENCE_CHECKS = render_prompt("image-audit-reference")
 PLACE_WEIGHTS = dict(identity=25, story=20, space=15, period=15, depth=10, mood=10, continuity=5)
 PLACE_SCHEMA = obj(**SCORED_REVIEW_SCHEMA["properties"],
@@ -218,6 +220,10 @@ def review_input(run, plan, item):
               render_prompt(f"image-audit-{item['kind']}"), REVIEW_CODES]
     if plan.get("direction"):
         inputs.append(PERIOD_CHECKS)
+        if item.get("body_qa"):
+            scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
+            inputs.extend([item["body_qa"], BODY_SCHEMA, anatomy.CHECK, anatomy.actors(scene),
+                           anatomy.risk(scene), event_direction.CHECK, scene.get("event")])
         if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
             from .sequence_review import FOCUS
             inputs.append(FOCUS)
@@ -261,6 +267,13 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
         saved = read_json(path)
         if saved["revision"] == review_input(run, plan, item)[-1]:
             report = saved
+            if item.get("body_qa") and not saved.get("error"):
+                scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
+                rows = saved.get("anatomy", [])
+                if (sorted(r.get("actor","") for r in rows) != sorted(anatomy.actors(scene))
+                        or any(r.get(k) not in ("ok","hidden","error") for r in rows for k in anatomy.PARTS)
+                        or (anatomy.found(rows,"error") and not saved.get("issues"))):
+                    report = {"error":"Cần kiểm tra lại kết quả hình thể."}
     issues = []
     fixes = []
     size_notice = ""
@@ -281,6 +294,8 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
         fixes.append(report["prompt"])
     return {
         "size": [width, height], "target": list(target), "issues": issues, "notes": report.get("notes", []),
+        "anatomy": report.get("anatomy", []), "cropCount": report.get("crop_count", 0),
+        "secondOpinion": report.get("second_opinion", False),
         "locationScore": report.get("location_score"), "locationScores": report.get("scores"),
         "prompt": "\n\n".join(fixes), "suggestions": suggestions, "scored": report.get("scored", False),
         "editInstructionEn": report.get("edit_instruction_en", ""), "repairScope": report.get("repair_scope", ""),
@@ -370,10 +385,24 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     if scored and site and item["kind"]=="background":
         schema = PLACE_SCHEMA
     try:
-        turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
-                              schema=schema, images=paths, timeout=timeout)
-        result = json.loads(turn["text"])
-        validate(result, schema, "Kiểm tra ảnh")
+        if item.get("body_qa") and item["kind"]=="shot" and plan.get("direction"):
+            if scene.get("event"):
+                prompt += "\n" + event_direction.CHECK + json_text(scene["event"])
+            if scene.get("continuous") and scene.get("motion") and item.get("group"):
+                from .environment import predecessor
+                prior = predecessor(plan["scene_groups"][item["group"]], item["id"])
+                if prior:
+                    expected = run.job(plan,prior)
+                    if not expected["approved"] or not any(r["file"]==expected["file"] for r in references):
+                        raise StoryError("Thiếu ảnh liên tục đã duyệt cần đối chiếu · " + prior)
+            scored = True
+            result = anatomy.assess(job, provider, options, timeout, paths, prompt,
+                                    BODY_SCHEMA, scene, f"Kiểm tra {item['id']}")
+        else:
+            turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
+                                  schema=schema, images=paths, timeout=timeout)
+            result = json.loads(turn["text"])
+            validate(result, schema, "Kiểm tra ảnh")
         if schema is PLACE_SCHEMA and (mismatch := result["mismatch"].strip()):
             result["issues"].append(dict(code="background",message=mismatch,severity="error",impact=10,box=None))
             if result["repair_scope"] == "NONE":
@@ -407,6 +436,9 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
                 row["message"] for row in issues
             )
         report = {"issues": issues, "prompt": correction if issues else "", "scored": scored}
+        if "anatomy" in result:
+            report.update(anatomy=result["anatomy"], crop_count=result["crop_count"],
+                          second_opinion=result["second_opinion"])
         if schema is PLACE_SCHEMA:
             report.update(scores=result["scores"], location_score=round(sum(
                 result["scores"][k]*w for k,w in PLACE_WEIGHTS.items())/10,1))

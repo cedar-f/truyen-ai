@@ -162,3 +162,34 @@ def art_passages(run, identities, *, limit=10):
     finally:
         db.close()
     return result
+
+def parallel_passages(run, text):
+    """Conservative, chapter-local comparison. Never use an unrelated work as canon."""
+    from .world_bible import settings
+    cfg = settings(run)
+    path = folder(run) / "source.sqlite3"
+    if (not path.is_file() or cfg["mode"] not in ("retelling", "source", "adaptation")
+            or cfg["inheritance"] == "none" or cfg["policy"] == "incremental"):
+        return []
+    def pairs(s):
+        words = re.findall(r"\w+", unicodedata.normalize("NFC",s).casefold())
+        return set(zip(words,words[1:]))
+    keys = pairs(text)
+    if len(keys)<5:
+        return []
+    db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)
+    try:
+        chapters = db.execute("SELECT seq FROM chapters WHERE number=?",(run.number,)).fetchall()
+        if chapters != [(run.number,)]:
+            return []
+        matches = []
+        for line, excerpt in db.execute("SELECT line,text FROM passages WHERE seq=?", (run.number,)):
+            if len(excerpt)>2400:
+                continue
+            candidates = pairs(excerpt)
+            hits = len(candidates & keys)
+            if hits >= 5 and hits >= .16*len(candidates):
+                matches.append((hits,line,excerpt))
+        return [dict(chapter=run.number,line=n,text=s) for _,n,s in sorted(matches,reverse=True)[:4]]
+    finally:
+        db.close()

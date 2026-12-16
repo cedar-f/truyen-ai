@@ -128,6 +128,8 @@ class ChapterRun:
         excerpt = segments[index]
         continuity = self.store.continuity(self.story_id, self.number, excerpt, content_only=True)
         memory = world_bible.context(self, excerpt)
+        from .world_source import parallel_passages
+        parallels = parallel_passages(self, excerpt)
         if handoff_sources is not None:
             for record in continuity["sources"]:
                 if record["revision"] not in handoff_sources:
@@ -140,6 +142,7 @@ class ChapterRun:
             "chapter": self.chapter["title"],
             "segment_id": f"d{index + 1:03d}",
             "source": excerpt,
+            **({"source_comparison": parallels} if parallels else {}),
             "previous_context": adjacent_context(segments[index - 1], start=False) if index else "",
             "next_context": adjacent_context(segments[index + 1], start=True) if index + 1 < len(segments) else "",
             "continuity": focused_continuity(continuity["reports"], excerpt),
@@ -745,7 +748,7 @@ class ChapterRun:
                         approval = old["approved"] and same_style and old["prompt"] == job["prompt"]
                         if approval or same_script:
                             job.update(file=old["file"], origin=old["origin"], approved=approval)
-                            job.update({key: old[key] for key in ("image_basis", "base_file", "size", "needs_regeneration", "image_repair", "prompt_format")
+                            job.update({key: old[key] for key in ("image_basis", "base_file", "size", "needs_regeneration", "image_repair", "prompt_format", "body_qa")
                                         if key in old})
                     if same_script and old and old.get("layout_file"):
                         job["layout_file"] = old["layout_file"]
@@ -884,6 +887,8 @@ class ChapterRun:
                 inputs.extend([scene["environment"], scene.get("motion"), scene.get("performance")])
             if scene.get("combat"):
                 inputs.append(scene["combat"])
+            if scene.get("event"):
+                inputs.append(scene["event"])
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         if scene.get("world_cues"):
             inputs.append(scene["world_cues"])
@@ -1134,7 +1139,7 @@ class ChapterRun:
             return paths
 
     def image_request(self, plan: dict, job: dict, *, with_previous=True, for_review=False) -> dict:
-        compile_shot = job["kind"] == "shot" and (not for_review or job.get("prompt_format") == prompt_compiler.FORMAT)
+        compile_shot = job["kind"] == "shot" and (not for_review or job.get("prompt_format") in (3, prompt_compiler.FORMAT))
         return self._image_request(plan, job, with_previous, for_review, compile_shot)
 
     def _image_request(self, plan, job, with_previous, for_review, compile_shot):
@@ -1264,6 +1269,9 @@ class ChapterRun:
         if extra := chapter_prompt(self.path, f"image-{job['kind']}"):
             details.append(extra)
         if job["kind"] == "shot":
+            if scene and scene.get("cast") and (not for_review or job.get("prompt_format")==prompt_compiler.FORMAT or job.get("body_qa")):
+                from . import anatomy
+                details.append(anatomy.guide(scene))
             if frame and frame.guidance:
                 details.append("Khoảnh khắc cần vẽ\n" + "\n".join(prompt_compiler.distinct(frame.guidance)))
             elif not frame and scene and not job.get("custom_prompt") and not scene.get("shot_override") and scene.get("motion"):
@@ -1415,6 +1423,9 @@ class ChapterRun:
                 details.append(avoid)
             elif job.get("negative"):
                 details.append(job["negative"])
+            if scene and (not for_review or job.get("prompt_format")==prompt_compiler.FORMAT or job.get("body_qa")):
+                from . import anatomy
+                details.append(anatomy.NEGATIVE)
             if not frame and scene and scene.get("source_scene_id"):
                 details.append("Không xoắn cổ hay lưng, lệch khớp vai, thừa ngón, mọc tay hoặc dính người vào nền. "
                                "Không nhân đôi, đảo chủ đạo cụ, đổi phục trang, đảo trục hoặc để trống chỗ đang có người.")
@@ -1710,6 +1721,8 @@ class ChapterRun:
                     job["prompt_format"] = 2
                 if job["kind"] == "shot" and origin != "upscaled":
                     job["prompt_format"] = prompt_compiler.FORMAT
+                    if plan.get("direction"):
+                        job["body_qa"] = 1
                 if job["kind"] == "shot" and hasattr(self,"_frame_layout") and origin != "upscaled":
                     job["frame_composition"] = self._frame_layout
                 if guidance := chapter_prompt(self.path, f"image-{job['kind']}"):

@@ -22,6 +22,8 @@ Chỉ xử lý phần được đưa, không đoán phần tiếp theo. Trích 1
 subject = tên chính của người/vật/địa danh hoặc cặp quan hệ, detail = một câu tự đủ nghĩa, period = mốc
 thời gian trong truyện hoặc dòng hồi ức, known_by chỉ liệt kê người có bằng chứng đã biết, [] nếu chưa rõ.
 source bắt buộc là một mã có thật trong rows (chọn mốc đầu tiên khán giả biết từng ý).
+Với rule, ghi phạm vi, cơ chế, điều kiện và giới hạn có bằng chứng trong thế giới này. Tách hành động
+vô tình khỏi quyết định chủ động sau đó. Không biến cách dàn dựng, quy mô gợi ý hoặc phép ẩn dụ thành sự thật.
 Tách event, relationship, location, rule, secret, state (thân phận, biến đổi), item (chủ và trạng thái vật),
 character (gồm cả bí danh), design (chi tiết nhận diện, phong thái, trang phục, phụ kiện theo thời kỳ),
 ability (subject là tên riêng của vai, detail ghi năng lực đã thể hiện, trạng thái và giới hạn tại mốc).
@@ -421,6 +423,8 @@ def dashboard(run, q="", kind="", page=0):
         from . import environment, location_bible
         visuals = environment.snapshot(plan, {j["id"] for j in plan["jobs"] if j.get("approved")})
         visuals["places"] = location_bible.catalog(run,plan)
+        visuals["event_designs"] = list({s["event"]["beat"]:s["event"] for s in plan["scenes"]
+                                         if s.get("event")}.values())
     return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
                 visuals=visuals, abilities=plan["direction"].get("abilities", {}) if world else {},
                 count=count, facts=rows, page=page, migration=migration, design=design, catalog=catalog,

@@ -16,7 +16,7 @@ RULES = {
     "MISSING_BEAT_OR_EMOTION_TAG": 4,
     "STYLE_PREFERENCE": 3,
 }
-SOURCES = ["RAW_SOURCE", "READING_NOTES", "SERIES_PROFILE", "HANDOVER", "SCRIPT_LINE", "WORLD_BIBLE"]
+SOURCES = ["RAW_SOURCE", "READING_NOTES", "SERIES_PROFILE", "HANDOVER", "SCRIPT_LINE", "WORLD_BIBLE", "BOOK_EXCERPT"]
 FINDINGS = array(obj(scene={"type": "integer", "minimum": 0}, field=TEXT,
                      rule_id={"type": "string", "enum": list(RULES)},
                      evidence_source={"type": "string", "enum": SOURCES}, evidence_quote=TEXT,
@@ -65,7 +65,8 @@ def findings(rows, payload):
     canon = [row["detail"] for row in payload.get("world_bible",{}).get("facts",[])
              if (row.get("layer"),row.get("status")) in {("author","locked"),("approved","explicit")}]
     evidence = dict(zip(SOURCES, (payload["source"], payload["reading_notes"], payload["address_matrix_vi"],
-                                  payload["continuity"], payload["scenes"], canon), strict=True))
+                                  payload["continuity"], payload["scenes"], canon,
+                                  [r["text"] for r in payload.get("source_comparison", [])]), strict=True))
     result = {}
     for row in rows:
         scene, field, rule = row["scene"], row["field"].strip(), row["rule_id"]
@@ -90,6 +91,8 @@ def findings(rows, payload):
         elif not verified or not located:
             item["manual_reason"] = ("Chưa đối chiếu được trích dẫn của lỗi nặng." if not verified else
                                      "Cần xem cả cảnh hoặc thêm dữ liệu để sửa chính xác.")
+        if source == "BOOK_EXCERPT" and impact == 10 and verified:
+            item["manual_reason"] = "Nguồn truyện và EPUB khác ý. Xác nhận chủ ý chuyển thể trước khi sửa."
         saved = result.get(key)
         if saved is None or (saved.get("advisory", False), bool(saved.get("manual_reason"))) > (
             item.get("advisory", False), bool(item.get("manual_reason"))

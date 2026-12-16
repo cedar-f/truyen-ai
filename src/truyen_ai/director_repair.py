@@ -209,6 +209,9 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
         index = plan["scenes"].index(scene)
         setting, samples, forms, offscreen_only = _cast(plan, scene, findings)
         source = next(s for s in run.scenes(run.approved()) if s["scene_id"] == scene["source_scene_id"])
+        if scene.get("event"):
+            from . import event_direction
+            brief.update(event=scene["event"], event_policy=event_direction.BOARD)
         if scene.get("motion"):
             brief.update(environment=scene["environment"], motion=scene["motion"], performance=scene["performance"])
             if space := scene["environment"].get("space") or scene.get("retained_space",{}).get("space"):

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from . import combat, environment, scene_design, character_art, spatial
 from .visual_prompts import filter_positive
 
-FORMAT = 3
+FORMAT = 4
 PHASES = {
     "build": ("Lấy đà", "Giữ sức căng ở điểm tựa và hướng chuẩn bị.",
               "Không diễn trước lúc bứt tốc hay kết quả chưa có trong mô tả.", ("energy",)),
@@ -171,6 +171,12 @@ def compile_frame(scene, job, authored, *, local_template=False, time_cut=False)
         frame.exclusions.extend(character_art.cues(scene, job, negative=True))
         for look in scene["character_art"].values():
             frame.warnings.extend(look["conflicts"])
+    if scene.get("event"):
+        from .event_direction import brief, SCALES
+        frame.layers.append("Quy mô · " + SCALES[scene["event"]["scale"]-1])
+        frame.guidance.append(brief(scene))
+        if not scene.get("omit_hints") and scene["event"].get("avoid"):
+            frame.exclusions.append(scene["event"]["avoid"])
     if scene.get("omit_hints"):
         frame.notes.append("Kiểm định storyboard đã loại gợi ý nhịp không phù hợp. Giữ mô tả đã chốt.")
         return frame

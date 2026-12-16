@@ -32,3 +32,109 @@ class SafePlan(unittest.TestCase):
             self.assertEqual(frame.cut, index == 0)
             self.assertGreaterEqual(row["seconds"], 2)
         self.assertAlmostEqual(sum(row["seconds"] for row in rows), 9, places=5)
+
+from truyen_ai import anatomy, event_direction, image_review, script_quality, view_fallback, spatial
+from unittest.mock import Mock
+from PIL import Image
+
+
+class VisualQA(unittest.TestCase):
+    def setUp(self):
+        self.scene = dict(cast=[{"name":"An"}], kind="combat", shot="Giao tranh")
+        self.row = dict(actor="1",evidence="Nhìn thấy đường nối từ vai tới tay",**dict.fromkeys(anatomy.PARTS,"ok"))
+        self.report = dict(bodies=[self.row],issues=[],notes=[],prompt="",repair_scope="NONE",
+                           edit_instruction_en="",suspect_asset_id="")
+
+    def test_even_an_empty_issue_list_cannot_pass_a_broken_neck(self):
+        self.row["neck"]="error"
+        anatomy.enforce(self.report,self.scene,[self.row])
+        self.assertEqual(self.report["repair_scope"],"FULL_REGEN")
+        self.assertEqual(self.report["issues"][0]["impact"],10)
+        self.assertIn("cổ",self.report["prompt"])
+
+    def test_malformed_or_duplicate_review_is_not_approval(self):
+        for rows in ([],[self.row,self.row],[dict(self.row,actor="z")],[dict(self.row,evidence=" ")]):
+            with self.assertRaises(store.StoryError):
+                anatomy.bodies(dict(bodies=rows),self.scene)
+
+    def test_hidden_hand_is_not_an_error(self):
+        self.row["hands"]="hidden"
+        anatomy.enforce(self.report,self.scene,[self.row])
+        self.assertFalse(self.report["issues"])
+
+    def test_full_check_and_temporary_crops_are_independent(self):
+        job = Mock()
+        seen = []
+        def turn(provider, prompt, options, *,schema,images,**kwargs):
+            self.assertTrue(all(f.is_file() for f in images))
+            seen.append(images)
+            if schema==anatomy.SECOND:
+                self.assertNotIn("Phương án lỗi",prompt)
+                return dict(text=json.dumps(dict(bodies=[dict(self.row,left_arm="error")])))
+            return dict(text=json.dumps(self.report))
+        job.codex_turn.side_effect=turn
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/"scene.png"
+            Image.new("RGB",(900,500)).save(p)
+            self.scene["shot"]="Vật lộn"
+            result=anatomy.assess(job,None,{},15,[p],"Phương án lỗi",image_review.BODY_SCHEMA,self.scene,"v")
+            self.assertEqual([len(a) for a in seen],[5,5])
+            self.assertTrue(result["second_opinion"])
+            self.assertEqual(result["issues"][0]["code"],"anatomy")
+            self.assertTrue(p.is_file())
+            self.assertFalse(any(q.exists() for q in seen[0][1:]))
+
+    def test_ambiguous_cannot_pass_silently(self):
+        self.row["shoulders"]="uncertain"
+        with self.assertRaises(store.StoryError):
+            anatomy.enforce(self.report,self.scene,[self.row])
+
+    def test_severe_local_error_is_never_advisory(self):
+        self.report["issues"]=[dict(code="anatomy",impact=1,severity="warning",box=None,message="sai")]
+        anatomy.enforce(self.report,self.scene,[self.row])
+        self.assertEqual(self.report["issues"][0]["severity"],"error")
+
+    def test_ordinary_scene_is_one_turn(self):
+        job=Mock()
+        job.codex_turn.return_value=dict(text=json.dumps(self.report))
+        scene=dict(self.scene,kind="dialogue",shot="Hai người trò chuyện")
+        result=anatomy.assess(job,None,{},15,[Path("unused")],"",image_review.BODY_SCHEMA,scene,"v")
+        self.assertEqual(result["crop_count"],0)
+        self.assertEqual(job.codex_turn.call_count,1)
+
+
+class EventPlan(unittest.TestCase):
+    def test_grounding(self):
+        units=[dict(beat="b",text="bầu trời nứt vỡ")]
+        event = dict(beat="b",scale=5,quote="nứt vỡ",meaning="Vỡ",anchor="núi",
+                     response="Mây tách",cause="Đá rơi",framing="Ngang",avoid="nhầm với mây")
+        self.assertEqual(event_direction.validate([event],units)["b"],event)
+        for bad in ([],[event,event],[dict(event,quote="nứt đất")],[dict(event,anchor="")]):
+            with self.assertRaises(spatial.Invalid):
+                event_direction.validate(bad,units)
+
+    def test_event_limits_and_veto(self):
+        event=dict(type="tu bổ",scale=5,anchor="mốc núi",cause="Vá",response="liền trời",trace="vết liền")
+        s=dict(event=event,motion=dict(phase="build"))
+        self.assertNotIn("liền trời",event_direction.brief(s))
+        s["motion"]["phase"]="peak"
+        self.assertIn("liền trời",event_direction.brief(s))
+        s["omit_hints"]=True
+        self.assertNotIn("liền trời",event_direction.brief(s))
+
+    def test_source_ambiguity_requires_decision(self):
+        issue=dict(scene=1,field="lines.1.text",message="Chủ ý khác nghĩa",rule_id="SOURCE_FACT_MISMATCH",
+                   evidence_source="BOOK_EXCERPT",evidence_quote="đón lấy viên đá",fix_hint="xác nhận")
+        payload=dict(source="vô ý",source_comparison=[dict(text="đón lấy viên đá")],reading_notes={},
+                     address_matrix_vi={},continuity={},segment_id="d",scenes=[dict(lines=[dict(text="vô ý")])])
+        result=script_quality.findings([issue],payload)[0]
+        self.assertTrue(result["evidence_verified"])
+        self.assertTrue(result["manual_reason"])
+
+    def test_alternate_camera_must_keep_cast_and_frame_ids(self):
+        frame=dict(id="b",blocking=[dict(form="cat",pose="Ngồi")],action="x",camera="y",change="z")
+        data=[dict(id="b",cast=[dict(form="cat")])]
+        view_fallback.validate([frame],data)
+        for bad in ([],[dict(frame,blocking=[])],[dict(frame,id="another")]):
+            with self.assertRaises(spatial.Invalid):
+                view_fallback.validate(bad,data)

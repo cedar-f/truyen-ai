@@ -307,7 +307,7 @@ class Studio:
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
                 "duration", "source_scene_id", "change", "offscreen", "camera", "transition",
-                "motion", "environment", "performance", "combat",
+                "motion", "environment", "performance", "combat", "event",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
             "space": scene.get("environment",{}).get("space") or scene.get("retained_space",{}).get("space"),
@@ -2002,6 +2002,14 @@ class Studio:
                     holds[tag] = "Đã hết lượt Director cho lần chạy này. Xem lại trước khi tiếp tục."
                     continue
                 target = run.job(plan, tag)
+                from . import view_fallback
+                if not scoped and (affected := view_fallback.targets(run,plan,target)):
+                    job.update(stage="director",directorCurrent=tag,directorCalls=job.data.get("directorCalls",0)+1)
+                    with self.image_batches.stage(job,tag,"reviewing"):
+                        view_fallback.fallback(run,plan,target,affected,self._bible_agent(run,job),job)
+                    changed = True
+                    plan = run.plan()
+                    continue
                 insert = bool(director_repair.insert_anchor(run, plan, target, rows))
                 anchor = anchors.get(tag)
                 if not insert and (reason := director_repair.locked_reason(run, plan, target, alignment=bool(anchor))):

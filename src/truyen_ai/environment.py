@@ -118,10 +118,10 @@ def plan(run, agent, scenes, world, units):
     data = dict(memory=memory, guidance=agent.instructions, style=run.story["style"],
                 world={k:v for k,v in world.items() if k not in ("places", "character_art")},
                 locations=[{k: s[k] for k in ("scene_id", "location", "timeline")} for s in scenes],
-                beats=[{k: u[k] for k in ("beat", "parent", "text", "seconds", "combat") if k in u} for u in units])
+                beats=[{k: u[k] for k in ("beat", "parent", "text", "seconds", "combat", "event") if k in u} for u in units])
     if any(u.get("combat") for u in units):
         data["continuity"] = ("Các nhịp có combat đã được đạo diễn. Tách mốc nền ngay khi địa hình thay đổi, "
-            "dùng vfx.surroundings cho phản ứng tức thời, vfx.residue cho trạng thái kéo dài từ nhịp sau. "
+            "dùng event.anchor làm mốc tỷ lệ, phân biệt trạng thái trước và sau. Dùng vfx.surroundings cho phản ứng tức thời, vfx.residue cho trạng thái kéo dài từ nhịp sau. "
             "Không đặt hậu quả có sẵn trên nền trước khi xảy ra. Không cấm năng lực đã có căn cứ. "
             "Giữ đúng dấu hiệu và màu từng vai. Không đưa người hay hiệu ứng tức thời vào mẫu nền.")
     prompt = GUIDE + location_bible.BOARD + spatial.BOARD + json_text(data)

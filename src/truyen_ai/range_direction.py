@@ -68,6 +68,7 @@ def plan_passage(run, plan, first, last, agent, density):
     units = [dict(s["lines"][0], beat=s["scene_id"]) for s in rows]
     for unit in units:
         unit.pop("combat", None)
+        unit.pop("event", None)
         unit.pop("residue", None)
     start = plan["scenes"].index(rows[0])
     if start:
@@ -77,7 +78,7 @@ def plan_passage(run, plan, first, last, agent, density):
 
 def replace(run, before, first, last, direction):
     """Build a candidate in memory. Validate text coverage and external references before writing."""
-    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7"):
+    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7", "7.8"):
         raise StoryError("Bản phân cảnh không khớp kịch bản hoặc phiên bản.")
     plan = deepcopy(before)
     revision = run.image_plan_hash(before)
@@ -86,7 +87,12 @@ def replace(run, before, first, last, direction):
     updated = director.expand(source(run, rows), direction)
     ids = [row["scene_id"] for row in updated]
     outside = {j["id"] for j in plan["jobs"]} - old
-    if len(ids) != len(set(ids)) or set(ids) & outside or not old.issubset(ids):
+    # A re-timed line may need fewer subframes. Only retire undrawn beats, never
+    # remove an existing drawing or its external links. Full word coverage is checked below.
+    retired = old - set(ids)
+    protected = {run.job(plan,tag)["id"] for tag in retired if run.job(plan,tag).get("file")}
+    linked = {item.get("continuity_anchor",{}).get("id") for item in plan["jobs"] if item["id"] not in old}
+    if len(ids) != len(set(ids)) or set(ids) & outside or protected or retired & linked:
         raise StoryError("Mã khung trùng hoặc thiếu trong đoạn thay thế.")
     start = plan["scenes"].index(rows[0])
     jobs = {j["id"]: j for j in plan["jobs"]}
@@ -103,6 +109,8 @@ def replace(run, before, first, last, direction):
     director.configure_groups(groups, updated)
     for key, group in list(plan["scene_groups"].items()):
         group["shots"] = [tag for tag in group["shots"] if tag not in old]
+        for tag in old:
+            group.get("view_map",{}).pop(tag,None)
         if not group["shots"]:
             del plan["scene_groups"][key]
     if start:
@@ -110,6 +118,7 @@ def replace(run, before, first, last, direction):
         if jobs[prior["scene_id"]]["group"] == jobs[first]["group"]:
             groups["canh-" + first]["previous"] = prior["scene_id"]
             updated[0]["continuous"] = True
+            updated[0]["environment_reset"] = False
     library = scene_art.background_library(run)
     for group in groups.values():
         group.update(passage=revision)
