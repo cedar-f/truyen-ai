@@ -1,0 +1,144 @@
+import tempfile
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import Mock
+
+from truyen_ai import editorial as ed, world_bible as wb, script_quality as qa
+from truyen_ai.store import Store, StoryError, digest, json_text
+from truyen_ai.studio_script_quality import ScriptAuditor
+from truyen_ai.workflow import ChapterRun
+from test_workflow import LocalAgentFixture
+
+
+def outline():
+    return dict(arc="Mây chờ đợi.", voices=[], decisions=[], sections=[
+        dict(segment_id="d001", transition="Mở", beats=[dict(purpose="Chờ", picture="Bến sông", rhythm="Chậm")])])
+
+
+def edit(**fields):
+    return dict(dict(summary="Đủ", visual_review="Thấy bến", edits=[], holds=[], reported=[]), **fields)
+
+
+def cut(line=1, field="text", before="Tôi chờ bên bờ.", after="Tôi đợi ở bến."):
+    return dict(scene="s001", line=line, field=field, before=before, after=after, reason="Gọn hơn")
+
+
+class EditorialTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(Path(temp.name))
+        store.add_story("mot", "Một")
+        store.add_chapter("mot", 1, "Bến", "Mây chờ bên bờ.")
+        self.chapter = ChapterRun(store, "mot", 1, runner=LocalAgentFixture())
+        self.chapter.read_source()
+        self.agent = Mock(instructions="")
+        self.responses = [outline(), edit()]
+        def request(role, unit, schema, prompt, label, check):
+            result = self.responses.pop(0)
+            check(result)
+            return result
+        self.agent.request.side_effect = request
+
+    def test_outline_must_cover_real_source_in_order(self):
+        for tag, quote in [("d002", "Mây"), ("d001", "Mưa")]:
+            invalid = dict(outline(), decisions=[dict(segment_id=tag, handling="neutral", quote=quote,
+                                                      direction="Giữ", reason="Chờ")])
+            with self.assertRaises(StoryError):
+                ed.validate_outline(invalid, {"d001": "Mây"})
+        with self.assertRaises(StoryError):
+            ed.validate_outline(outline(), {"d001": "Mây", "d002": "Mưa"})
+        bad = dict(outline(), sections=[])
+        self.responses.insert(0, bad)
+        self.chapter.write_script(editor=self.agent)
+        self.assertEqual(3, self.agent.request.call_count)
+
+    def test_whole_chapter_once_metadata_bound_to_source_and_script(self):
+        self.responses[-1]["edits"] = [cut()]
+        script = self.chapter.write_script(editor=self.agent)
+        self.assertEqual([c.args[0] for c in self.agent.request.call_args_list], ["editor-plan", "editor-cut"])
+        revision = digest(json_text(script))
+        notes = ed.read(self.chapter, revision)
+        self.assertEqual(notes["after"]["comments"], 0)
+        self.assertEqual(script["sections"][0]["scenes"][0]["lines"][0]["text"], "Tôi đợi ở bến.")
+        self.assertIn("editorial", ScriptAuditor(self.chapter, Mock()).payload(script, 0))
+        script["sections"][0]["scenes"][0]["title"] = "Đổi"
+        self.chapter.save_script(script)
+        self.assertIsNone(ed.read(self.chapter, digest(json_text(script))))
+        (self.chapter.path / "source.txt").write_text("Mới", encoding="utf8")
+        self.assertIsNone(ed.read(self.chapter, revision))
+
+    def test_manual_preview_and_stale_edits_are_protected(self):
+        draft = self.chapter.write_script()
+        scene = draft["sections"][0]["scenes"][0]
+        self.responses[-1]["edits"] = [cut()]
+        manual = self.chapter.write_script(editor=self.agent, edits={"d001": dict(scenes=[scene], continuityChanged=True)})
+        self.assertEqual(manual, draft)
+        bad = [cut(before="Sai"), cut(line=99), cut(line=1, field="drop_comment", after=""), cut(after="")]
+        result, notes = ed.apply_edit(self.chapter, draft, edit(edits=bad), {})
+        self.assertEqual(result, draft)
+        self.assertEqual(4, len(notes["skipped"]))
+
+    def test_comment_deletion_remaps_line_but_never_deletes_last_line(self):
+        draft = self.chapter.write_script()
+        lines = draft["sections"][0]["scenes"][0]["lines"]
+        lines.insert(0, dict(lines[0], text="Thừa", kind="binh"))
+        report = dict(scene="s001", line=2, quote="chờ", reason="Có thể")
+        result, notes = ed.apply_edit(self.chapter, draft, edit(
+            edits=[cut(1, "drop_comment", "Thừa", "")], reported=[report]), {})
+        self.assertEqual(1, notes["reported"][0]["line"])
+        self.assertEqual(1, ed.metrics(result)["lines"])
+        self.assertEqual(2, len(lines))
+        with self.assertRaises(StoryError):
+            ed.apply_edit(self.chapter, draft, edit(reported=[dict(report, quote="Sai")]), {})
+
+    def test_unresolved_conflict_requires_a_person_but_not_for_a_mystery(self):
+        self.responses[0]["decisions"].append(dict(segment_id="d001", quote="Mây chờ",
+            handling="hold", direction="Xem nguồn", reason="Hai bản khác nhau"))
+        script = self.chapter.write_script(editor=self.agent)
+        reviewed = self.chapter.review()
+        self.assertTrue(qa.blockers(reviewed, 10)[0]["manual_reason"])
+        with self.assertRaises(StoryError):
+            self.chapter.approve(impact_limit=10)
+        auditor = ScriptAuditor(self.chapter, Mock())
+        auditor.agent.job.id = "test"
+        auditor.call = Mock(return_value=dict(issues=[], events=[], open_threads=["Còn bí mật"], revealed=[]))
+        auditor.audit(script, 4, Mock())
+        with self.assertRaises(StoryError):
+            self.chapter.approve(impact_limit=4)
+        self.assertEqual("manual", self.chapter.approve_manually(digest(json_text(script)))["approval_method"])
+        self.assertFalse(ed.holds(dict(outline=outline(), holds=[]), "d001"))
+
+    def test_reports_cannot_turn_into_explicit_events_or_change_scene_numbers(self):
+        self.responses[-1]["reported"] = [dict(scene="s001", line=1, quote="chờ", reason="Chỉ là lời kể")]
+        script = self.chapter.write_script(editor=self.agent)
+        self.chapter.approve_manually(digest(json_text(script)))
+        rows = wb.document(self.chapter)[1]
+        self.assertEqual(["s001-reported"], list(rows))
+        agent = Mock()
+        agent.request.return_value = dict(facts=[dict(subject="Mây", detail="Mây chờ.", kind="event",
+            source="s001-reported", known_by=[], period="nay", status="explicit")])
+        wb.build(self.chapter, agent)
+        fact = wb.retrieve(self.chapter, current=True, position=1)[0]
+        self.assertEqual(("reported", "s001"), (fact["status"], fact["source"]))
+        self.assertEqual([], wb.retrieve(self.chapter, current=True, position=0))
+
+    def test_same_name_is_not_proof_two_people_are_one(self):
+        scene = self.chapter.write_script()["sections"][0]["scenes"][0]
+        scene["lines"][0].update(speaker="Chi", listener="Cô")
+        voices = [dict(name="Châu Chi", aliases=["Chi", "Cô"]), dict(name="Lan", aliases=["Cô"])]
+        raw = deepcopy(scene["lines"][0])
+        ed.names([scene], dict(voices=voices))
+        self.assertEqual(scene["lines"][0], dict(raw, speaker="Châu Chi"))
+
+    def test_thoughts_and_comments_are_not_canonical(self):
+        script = self.chapter.write_script()
+        scene = script["sections"][0]["scenes"][0]
+        scene.update(narrative_mode="suy-nghi")
+        scene["lines"].append(dict(scene["lines"][0], kind="binh", text="Lời bình"))
+        self.chapter.save_script(script)
+        self.chapter.approve_manually(digest(json_text(script)))
+        rows = wb.document(self.chapter)[1]
+        self.assertNotIn("Lời bình", str(rows))
+        self.assertEqual("reported", rows["s001-reported"]["status"])

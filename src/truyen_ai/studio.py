@@ -9,12 +9,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import combat, design_library, environment, image_review, range_direction, scene_art, script_quality
+from . import combat, design_library, editorial, environment, image_review, range_direction, scene_art, script_quality
 from .style_reference import load_style
 from .contracts import EMOTIONS, LINE_KINDS, NARRATIVE_MODES, SCRIPT_IMPACT_LIMIT, issue_impact, needs_script_repair
 from .image_batches import ImageBatches
 from .image_masks import mask_box, repair_crop, stitch_crop
-from .prompt_library import image_prompt_file
+from .prompt_library import chapter_prompt, image_prompt_file
 from .media import (VIDEO_SIZES, VideoReviewError, export_vbee, import_audio, preview, render, synthesize,
                     verify_video, video_review_key, video_review_result)
 from .model_suggestions import MODEL_SUGGESTIONS
@@ -373,6 +373,7 @@ class Studio:
             "styleReference": media_url(style_reference["file"]) if style_reference else "",
             "source": source, "sourceRevision": revision,
             "script": snapshot.script, "scriptRevision": snapshot.script_hash, "review": snapshot.review,
+            "editorial": editorial.read(run, snapshot.script_hash),
             "scriptHistory": script_history(run.path, snapshot.review),
             "scriptReviewMaxRounds": script_quality.MAX_ROUNDS,
             "batchPreviews": batch_previews(run, revision, snapshot.script_hash),
@@ -1287,6 +1288,8 @@ class Studio:
                     preserve_previous_review(run.path)
                     write_json(report_path, verified)
                     try:
+                        if auditor.notes:
+                            editorial.record(run, candidate, dict(auditor.notes, after=editorial.metrics(candidate)))
                         self._save_script(run, candidate, state.script_hash, repair_ids=ids, repair_before=first,
                                           record_history=False)
                     except (OSError, StoryError):
@@ -1411,7 +1414,11 @@ class Studio:
                 workers = int(conf.get("readWorkers", "2" if getattr(self.provider, "supports_parallel_turns", False) else "1"))
                 run.read_source(on_section=batch.append, workers=workers, grouped=reading_with_gemini)
             elif action == "write":
-                run.write_script(on_section=batch.append, edits=batch.state["edits"], checkpoint=job.checkpoint)
+                editor = self._bible_agent(run, job) if self.router_config.enabled else None
+                if editor:
+                    editor.instructions = "\n".join(filter(None, (instruction, chapter_prompt(run.path, "write"))))
+                run.write_script(on_section=batch.append, edits=batch.state["edits"], checkpoint=job.checkpoint,
+                                 editor=editor)
             elif action == "review":
                 if job.data.get("autoAll"):
                     limit = job.data["automation"]["impactLimit"]

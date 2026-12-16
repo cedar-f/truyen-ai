@@ -97,7 +97,10 @@ Trả đúng một mục scenes theo thứ tự cho mỗi scene_id. layout chỉ
 độ sâu, ánh sáng, nhất quán cho cùng địa điểm. axis là trục nhìn và vị trí tương đối các vai.
 residents liệt kê ID FORM của mọi vai vật lý có mặt ở bất kỳ nhịp nào trong cảnh, cả đang khuất,
 kể cả vai bị bỏ sót trong cast khi vẫn đang cùng phòng. Không đưa người chỉ được nhắc đến vào phòng.
-Phải thiết lập trước người sắp lên tiếng hoặc có động tác đi vào, không cho ai tự biến mất.
+Thiết lập người sắp xuất hiện trong cùng lớp hình, không cho ai tự biến mất. Khi hồi tưởng hoặc minh họa
+chuyện kể, speaker và listener có thể ở ngoài lớp hình. Không đưa họ vào cảnh chỉ vì có tiếng. Lời có
+reported là lời thuật, suy đoán hoặc mệnh lệnh, không xác nhận hành động đã xảy ra. Khi trở về mạch
+chính, nối lại vị trí và trạng thái đã xác lập trước đoạn chuyển.
 transition mô tả vào/ra, hồi tưởng hay tiếp nối. state ghi diễn biến quan trọng cần minh họa,
 thời điểm, thứ tự giao nhận đồ, ai giữ gì. Lời kể và sự kiện có ưu tiên trên chỉ dẫn hình cũ bị sai.
 Không chép lại thoại, mỗi trường gọn tối đa 1-2 câu. Dữ liệu chương:
@@ -136,6 +139,9 @@ def validate_frames(frames, units, world):
 def direct(run, agent, profiles, *, density="normal"):
     approved = run.approved()
     scenes = run.scenes(approved)
+    for mark in approved.get("editorial", {}).get("reported", []):
+        if scene := next((row for row in scenes if row["scene_id"] == mark["scene"]), None):
+            scene["lines"][mark["line"] - 1]["reported"] = True
     units = beats(run, scenes)
     world = world_plan(run, agent, scenes, profiles)
     design = {}
@@ -188,7 +194,8 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
         prompt = event_direction.BOARD + action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + scene_design.BOARD + character_art.BOARD + spatial.BOARD + location_bible.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
-ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
+ẩn dụ, nhắc tên với hiện diện thật. Giữ người nói ngoài hình khi minh họa chuyện kể. Với reported,
+không vẽ suy đoán hay lệnh chưa thi hành như sự thật. Chuyển biến nhìn thấy được, tránh lặp pose.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
 visible liệt kê từng người thấy được, form là id mẫu đúng thời kỳ, blocking là vị trí, hướng thân, mắt,
 tay, tư thế khả thi. props ghi vật, chủ sở hữu, trạng thái theo thời kỳ, kể cả tháo/mất/ngoài khung.

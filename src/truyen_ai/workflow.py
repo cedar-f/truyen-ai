@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible, character_art, spatial
+from . import editorial
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -223,9 +224,9 @@ class ChapterRun:
         return segments
 
     def _write_sections(self, segments: list[str], facts_by_segment: list | None = None, *,
-                        on_section=None, edits=None, checkpoint=None, handoff_sources=None) -> dict:
+                        on_section=None, edits=None, checkpoint=None, handoff_sources=None, outline=None) -> dict:
         terms = self.script_terms()
-        scene_limit = read_json(self.path / "segments.json")["scene_limit"]
+        default_limit = read_json(self.path / "segments.json")["scene_limit"]
         sections = []
         previous_scene = {}
         canonical = [ref["name"] for ref in self.store.references(self.story_id).values()]
@@ -234,6 +235,8 @@ class ChapterRun:
                 checkpoint(between_sections=True)
             tag = f"d{index + 1:03d}"
             manual = (edits or {}).get(tag)
+            guide = editorial.direction(outline, index) if outline else {}
+            scene_limit = min(12, max(default_limit, len(guide["current"]["beats"]) + 2)) if guide else default_limit
             if manual is None:
                 base = self.segment_payload(segments, index, handoff_sources=handoff_sources)
                 facts = self.runner.run("read", tag, base) if facts_by_segment is None else facts_by_segment[index]
@@ -249,6 +252,7 @@ class ChapterRun:
                 relevant_names.extend(person["name"] for person in previous_scene.get("cast", []))
                 script = self.runner.run("write", tag, {
                     **base, "facts": facts, "previous_scene": previous_scene,
+                    **({"chapter_direction": guide} if guide else {}),
                     "visual_direction": ("Trong shot, phân biệt hội thoại, nội tâm, khám phá, truy đuổi, "
                                          "giao tranh, cao trào và hậu quả. Khi có hành động, ghi chuyển biến "
                                          "nhìn thấy được, khu vực, thời điểm và dấu tích còn lại. Giữ tên "
@@ -258,6 +262,9 @@ class ChapterRun:
                 }, check=check)
                 check(script)
                 scenes = script["scenes"]
+                if guide:
+                    editorial.names(scenes, outline)
+                    self.validate_scenes(scenes, tag)
             else:
                 scenes = manual["scenes"]
             terms.apply(scenes)
@@ -267,6 +274,10 @@ class ChapterRun:
                 key: scenes[-1][key] for key in ("title", "timeline", "location", "cast", "narrative_mode")
                 if key in scenes[-1]
             }
+            if guide:
+                previous_scene["last_lines"] = [{"speaker": line["speaker"], "text": line["text"][:240]}
+                                                for line in scenes[-1]["lines"][-2:]]
+                previous_scene["last_shot"] = scenes[-1]["shot"][:350]
             if manual and manual["continuityChanged"]:
                 previous_scene["edited_scenes"] = [
                     {"title": scene["title"], "shot": scene["shot"][:400],
@@ -335,7 +346,7 @@ class ChapterRun:
             write_json(self.path / "reading.json", record)
             return record
 
-    def write_script(self, *, on_section=None, edits=None, checkpoint=None) -> dict:
+    def write_script(self, *, on_section=None, edits=None, checkpoint=None, editor=None) -> dict:
         with self.store.lock(self.story_id):
             segments = self.segments()
             reading_path = self.path / "reading.json"
@@ -349,11 +360,17 @@ class ChapterRun:
             if edits and (self.path / "script.json").is_file():
                 inherited = [*inherited, *self.script_handoff_sources(digest(json_text(self.script())))]
             sources = {item["revision"]: item for item in inherited}
+            outline = editorial.plan(self, editor, reading, segments) if editor else None
             value = self._write_sections(segments, [section["facts"] for section in reading["sections"]],
                                          on_section=on_section, edits=edits, checkpoint=checkpoint,
-                                         handoff_sources=sources)
+                                         handoff_sources=sources, outline=outline)
             if checkpoint:
                 checkpoint(between_sections=True)
+            if editor:
+                value, notes = editorial.polish(self, editor, outline, segments, value, edits or {})
+                if checkpoint:
+                    checkpoint(between_sections=True)
+                editorial.record(self, value, notes)
             self.save_script(value, locked=True, handoff_sources=list(sources.values()))
             return value
 
@@ -437,8 +454,10 @@ class ChapterRun:
         sections = []
         segments = self.segments()
         sources = {}
+        notes = editorial.read(self, digest(json_text(script)))
         for i in range(len(script["sections"])):
-            part = self._review_section(segments, script["sections"], i, handoff_sources=sources)
+            part = self._review_section(segments, script["sections"], i, handoff_sources=sources, notes=notes)
+            part["issues"].extend(editorial.holds(notes, part["segment_id"]))
             sections.append(part)
             if on_section:
                 on_section(part, len(segments))
@@ -467,11 +486,13 @@ class ChapterRun:
         return {**self.segment_payload(segments, index, handoff_sources=handoff_sources),
                 "scenes": section["scenes"], **neighbors}
 
-    def _review_section(self, segments, sections, index, *, handoff_sources=None) -> dict:
+    def _review_section(self, segments, sections, index, *, handoff_sources=None, notes=None) -> dict:
         section = sections[index]
         tag = section["segment_id"]
-        result = self.runner.run("review", tag, self.review_payload(segments, sections, index,
-                                                                    handoff_sources=handoff_sources))
+        payload = self.review_payload(segments, sections, index, handoff_sources=handoff_sources)
+        if notes:
+            payload["editorial"] = editorial.section_notes(notes, tag)
+        result = self.runner.run("review", tag, payload)
         if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
             raise StoryError(f"Kiểm định trả sai số cảnh tại {tag}.")
         return {"segment_id": tag, **result,
@@ -544,6 +565,8 @@ class ChapterRun:
                 }
                 plan["references"][key] = {"name": name}
         plan["states"] = list(states.values())
+        if notes := editorial.read(self, approved["script_hash"]):
+            approved["editorial"] = {key: notes[key] for key in ("reported", "holds")}
         approved["narrative_handoff"] = self.handoff(plan, approved)
         approved.setdefault("approval_method", "reviewed")
         approved.setdefault("approved_at", time.time())

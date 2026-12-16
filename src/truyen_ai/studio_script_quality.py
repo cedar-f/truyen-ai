@@ -1,7 +1,7 @@
 """Run a full script audit, followed by scoped verification of candidate edits."""
 from copy import deepcopy
 
-from . import script_quality as qa
+from . import editorial, script_quality as qa
 from .contracts import needs_script_repair
 from .prompt_library import chapter_prompt, prompt
 from .script_history import preserve_previous_review, record_review
@@ -15,6 +15,7 @@ class ScriptAuditor:
         self.run, self.agent = run, agent
         self.handoff_sources = {}
         self.segments = run.segments()
+        self.notes = editorial.read(run, digest(json_text(run.script())))
         notes = load(run.path / "reading.json", {})
         self.reading = {row["segment_id"]: row["facts"] for row in notes.get("sections", [])} if (
             notes.get("segments_hash") == digest(json_text(self.segments))
@@ -24,6 +25,8 @@ class ScriptAuditor:
     def payload(self, script, index):
         body = self.run.review_payload(self.segments, script["sections"], index,
                                        handoff_sources=self.handoff_sources)
+        if self.notes:
+            body["editorial"] = editorial.section_notes(self.notes, body["segment_id"])
         context = qa.text_key(json_text((body["source"], body["scenes"], body["previous_scene"], body["next_scene"])))
         addresses = {pair: choice for pair, choice in self.addresses.items()
                      if all(qa.text_key(name) in context for name in pair.replace("->", "→").split("→"))}
@@ -40,6 +43,10 @@ class ScriptAuditor:
                        "phong hoặc cải biên có chủ ý. Không đưa thông tin ngoài đoạn vào lời kể.")
         if phase == "verify":
             policy = prompt("qa-script-audit") + "\n\n" + policy
+        if self.notes:
+            policy += "\n" + editorial.QA
+            if phase == "verify":
+                policy += "\nCập nhật đầy đủ events, open_threads và revealed cho đoạn sau khi sửa."
         guide = "\n".join(filter(None, (self.agent.instructions, chapter_prompt(self.run.path, "review"))))
         value = f"{policy}\n\nHướng dẫn biên tập\n{guide}\n\nDữ liệu\n{json_text(payload)}"
         label = {"audit": "Kiểm định có bằng chứng", "verify": "Xác minh bản sửa", "patch": "Vá đúng ô"}[phase]
@@ -56,6 +63,10 @@ class ScriptAuditor:
             payload = self.payload(script, i)
             response = self.call("audit", qa.AUDIT, payload)
             current = {**response, "segment_id": part["segment_id"], "issues": qa.findings(response["issues"], payload)}
+            current["issues"].extend(editorial.holds(self.notes, part["segment_id"]))
+            if self.notes and part["segment_id"] in self.notes["locked"]:
+                for issue in current["issues"]:
+                    issue["manual_reason"] = "Giữ nguyên đoạn đã biên tập thủ công."
             sections.append(current)
             on_section(current, len(self.segments))
         report = {"script_hash": digest(json_text(script)), "sections": sections,
@@ -114,7 +125,9 @@ class ScriptAuditor:
             history = [row for row in [*report["qa"]["ledger"], *patches] if row["unit"][0] == segment]
             payload = {**self.payload(candidate, i), "prior_findings": part["issues"],
                        "patched_issue_ids": patched_ids, "patch_history": history}
-            response = self.call("verify", qa.VERIFY, payload, mode=mode)
+            response = self.call("verify", qa.VERIFY_HANDOFF if self.notes else qa.VERIFY, payload, mode=mode)
+            if self.notes:
+                part.update({key: response[key] for key in ("events", "open_threads", "revealed")})
             part["issues"] = qa.verification(part["issues"], response, payload, set(patched_ids),
                                                hard_only=mode == "HARD_ERROR_ONLY")
             self.agent.job.progress("review", segment, done, len(touched))

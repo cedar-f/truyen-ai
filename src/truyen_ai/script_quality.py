@@ -23,6 +23,7 @@ FINDINGS = array(obj(scene={"type": "integer", "minimum": 0}, field=TEXT,
                      message=TEXT, fix_hint=TEXT))
 AUDIT = obj(issues=FINDINGS, events=array(TEXT), open_threads=array(TEXT), revealed=array(TEXT))
 VERIFY = obj(issues=FINDINGS, resolved=array(TEXT))
+VERIFY_HANDOFF = obj(**AUDIT["properties"], resolved=array(TEXT))
 VALUE = {"type": ["string", "integer", "null"]}
 PATCH = obj(patches=array(obj(issue_id=TEXT, edits=array(obj(field=TEXT, before=VALUE, after=VALUE)), decision=TEXT)))
 VERSION = 1

@@ -163,7 +163,7 @@ def art_passages(run, identities, *, limit=10):
         db.close()
     return result
 
-def parallel_passages(run, text):
+def parallel_passages(run, text, *, limit=4):
     """Conservative, chapter-local comparison. Never use an unrelated work as canon."""
     from .world_bible import settings
     cfg = settings(run)
@@ -190,6 +190,6 @@ def parallel_passages(run, text):
             hits = len(candidates & keys)
             if hits >= 5 and hits >= .16*len(candidates):
                 matches.append((hits,line,excerpt))
-        return [dict(chapter=run.number,line=n,text=s) for _,n,s in sorted(matches,reverse=True)[:4]]
+        return [dict(chapter=run.number,line=n,text=s) for _,n,s in sorted(matches,reverse=True)[:limit]]
     finally:
         db.close()

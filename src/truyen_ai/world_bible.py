@@ -27,7 +27,9 @@ vô tình khỏi quyết định chủ động sau đó. Không biến cách dà
 Tách event, relationship, location, rule, secret, state (thân phận, biến đổi), item (chủ và trạng thái vật),
 character (gồm cả bí danh), design (chi tiết nhận diện, phong thái, trang phục, phụ kiện theo thời kỳ),
 ability (subject là tên riêng của vai, detail ghi năng lực đã thể hiện, trạng thái và giới hạn tại mốc).
-Phân biệt lời kể thiếu tin cậy/giả thuyết (reported) với diễn biến xác định (explicit). Chỉ mô tả tình tiết
+Phân biệt lời kể thiếu tin cậy/giả thuyết (reported) với diễn biến xác định (explicit).
+Với dòng có status reported, ghi rõ ai nói, suy đoán hoặc ra lệnh gì. Giữ nguyên mã có đuôi -reported,
+không lấy ý ở đó làm bằng chứng cho một sự kiện explicit ở mã khác. Không suy diễn từ tiêu đề cảnh. Chỉ mô tả tình tiết
 đã thể hiện, không lấy tương lai của nguyên tác gán cho bản chuyển thể. Kịch bản duyệt quyết định tạo hình.
 Đề xuất tạo hình khi thiếu chỉ dùng kind design và status suggestion, không biến thành cốt truyện. Tôn trọng
 thiết lập tác giả, tham khảo nền nếu có, giữ bản sắc từng thời kỳ, không tự thêm biến cố, không suy diễn
@@ -102,10 +104,28 @@ def file_stamp(path):
 
 def document(run):
     if (run.path / "approved.json").exists():
-        scenes = run.scenes(run.approved())
-        return "approved", {s["scene_id"]: dict(title=s["title"], timeline=s["timeline"],
-                    mode=s.get("narrative_mode", ""), place=s["location"], cast=s["cast"],
-                    lines=[line["speaker"] + " · " + line["text"] for line in s["lines"]]) for s in scenes}
+        approved = run.approved()
+        notes = approved.get("editorial", {})
+        uncertain = {(mark["scene"], mark["line"]) for name in ("reported", "holds")
+                     for mark in notes.get(name, [])}
+        rows = {}
+        for scene in run.scenes(approved):
+            tag = scene["scene_id"]
+            imagined = scene.get("narrative_mode") == "suy-nghi"
+            lines, reports = [], []
+            for i, line in enumerate(scene["lines"], 1):
+                if line.get("kind") == "binh":
+                    continue
+                target = reports if imagined or (tag, i) in uncertain else lines
+                target.append(line["speaker"] + " · " + line["text"])
+            visual = dict(title=scene["title"], timeline=scene["timeline"],
+                          mode=scene.get("narrative_mode", ""), place=scene["location"], cast=scene["cast"])
+            if lines or not reports:
+                rows[tag] = dict(visual, lines=lines)
+            if reports:
+                rows[tag + "-reported"] = dict(lines=reports, status="reported",
+                                                timeline=scene["timeline"], mode=scene.get("narrative_mode", ""))
+        return "approved", rows
     text = run.source().strip()
     lines = [p.strip() for p in text.splitlines() if p.strip()]
     parts = [s[i:i+3500] for s in lines for i in range(0, len(s), 3500)]
@@ -168,7 +188,8 @@ def build(run, agent):
                     raise
                 prompt += "\nSửa mã nguồn, chỉ dùng " + ", ".join(batch)
         facts.extend(result["facts"])
-    positions = {key: i for i, key in enumerate(rows, 1)}
+    positions = {key: int(key[1:].split("-")[0]) if layer == "approved" else i
+                 for i, key in enumerate(rows, 1)}
     with database(run) as db:
         db.execute("BEGIN IMMEDIATE")
         if before != stamp(run) or settings(run) != config:
@@ -182,6 +203,8 @@ def build(run, agent):
             if fact["status"] == "suggestion":
                 fact["kind"] = "design"
             row = rows[src]
+            if src.endswith("-reported"):
+                fact = {**fact, "source": src.removesuffix("-reported"), "status": "reported"}
             evidence = row if isinstance(row, str) else " ".join(row["lines"])
             key = digest(json_text([run.number, layer, fact]))[:24]
             _save(db, key, run.number, fact, positions[src], evidence[:700], layer)
