@@ -142,3 +142,49 @@ class EditorialTests(unittest.TestCase):
         rows = wb.document(self.chapter)[1]
         self.assertNotIn("Lời bình", str(rows))
         self.assertEqual("reported", rows["s001-reported"]["status"])
+
+    def test_script_panel_shows_evidence_and_escapes_story_text(self):
+        from importlib.util import find_spec
+        from threading import Thread
+        from types import SimpleNamespace
+        from truyen_ai.studio import Studio
+        from truyen_ai.web import StudioHTTP
+        from test_studio import SampleCodex
+        if not find_spec("playwright"):
+            self.skipTest("Requires local browser")
+        from playwright.sync_api import sync_playwright, expect
+        self.responses[0]["decisions"] = [dict(segment_id="d001", quote="Mây chờ",
+            handling="neutral", direction="Đợi ở bến", reason="Giữ sự kiện")]
+        self.responses[1].update(summary="<b>Không phải mã</b>", edits=[cut()])
+        self.chapter.write_script(editor=self.agent)
+        studio = Studio(Store(Path(__file__).resolve().parents[1], self.chapter.store.data),
+                        SimpleNamespace(timeout=10, codex="codex"), provider=SampleCodex())
+        self.addCleanup(studio.jobs.shutdown)
+        server = StudioHTTP(studio, 0)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge", headless=True)
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(9000)
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                for path in ("account", "gemini/account"):
+                    page.route("**/api/"+path, lambda route: route.fulfill(json={"state": "signed-out"}))
+                page.goto(server.url, wait_until="domcontentloaded")
+                loc = page.locator
+                loc('[data-action="scope"][data-value="2"]').first.click()
+                loc('[data-action="node"][data-value="write"]').first.click()
+                loc('.editor-notes > summary').click()
+                expect(loc('.editor-notes')).to_contain_text("<b>Không phải mã</b>")
+                loc('[data-preview-part="editor-source"] summary').click()
+                expect(loc('[data-preview-part="editor-source"] article')).to_contain_text("Đợi ở bến")
+                loc('[data-preview-part="editor-cuts"] summary').click()
+                expect(loc('[data-preview-part="editor-cuts"] article')).to_contain_text("Tôi đợi ở bến.")
+                loc('[data-action="panel"][data-value="script"]').first.click()
+                expect(loc('#script-editor .editor-notes')).to_be_visible()
+                self.assertFalse(errors)
+            finally:
+                browser.close()

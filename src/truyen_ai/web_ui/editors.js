@@ -291,6 +291,33 @@ export function repairEditor(boot,data,draft,busy) {
     '<div class="stack">'+sceneFields(boot,pick.sceneValue,true)+'</div></details></form></section>';
 }
 
+export function editorialDetails(notes) {
+  if (!notes) return "";
+  const {outline,after,reported,edits,holds}=notes;
+  const labels={normalize:"Thống nhất",neutral:"Diễn đạt trung tính",reported:"Lời thuật",hold:"Chờ xác nhận"};
+  const labelEdit={shot:"Hình",text:"Lời đọc",drop_comment:"Bỏ lời bình"};
+  const group=(id,title,items)=>items.length?
+    '<details data-preview-part="editor-'+id+'"><summary>'+h(title)+' · '+items.length+'</summary>'+
+    '<div class="editor-notes-list">'+items.map(item=>'<article>'+item+'</article>').join("")+'</div></details>':"";
+  const mark=row=>'<strong>'+h(row.scene+" · Lời "+row.line)+'</strong> “'+h(row.quote)+'”<p>'+h(row.reason)+'</p>';
+  return '<details class="editor-notes" data-preview-part="editorial"><summary>Dàn ý và biên tập · '+
+    h(after.scenes+" cảnh · "+after.lines+" lượt lời · "+after.comments+" lời bình")+'</summary>'+
+    '<p><strong>Mạch truyện</strong> '+h(outline.arc)+'</p><p>'+h(notes.summary)+'</p>'+
+    '<p><strong>Khả năng minh họa</strong> '+h(notes.visual_review)+'</p>'+
+    group("holds","Cần xác nhận",holds.map(mark))+
+    group("plan","Dàn ý theo đoạn",outline.sections.map((part,i)=>
+      '<strong>'+h(part.segment_id+" · "+after.by_section[i]+" cảnh")+'</strong> '+h(part.transition)+
+      '<ol>'+part.beats.map(b=>'<li><b>'+h(b.purpose)+'</b><p>'+h(b.picture)+'</p><small>'+h(b.rhythm)+'</small></li>').join("")+'</ol>'))+
+    group("roles","Giọng và xưng hô",outline.voices.map(v=>'<strong>'+h(v.name)+'</strong> '+h(v.aliases.join(", "))+'<p>'+h(v.voice)+'</p>'))+
+    group("source","Đối chiếu nguồn",outline.decisions.map(d=>'<strong>'+h(d.segment_id+" · "+labels[d.handling])+'</strong>'+
+      '<p>“'+h(d.quote)+'”</p><p>'+h(d.direction)+'</p><small>'+h(d.reason)+'</small>'))+
+    group("reports","Lời thuật, phỏng đoán và mệnh lệnh",reported.map(mark))+
+    group("cuts","Thay đổi trước kiểm định",edits.map(d=>'<strong>'+h(d.scene+" · "+labelEdit[d.field]+(d.line?" "+d.line:""))+'</strong>'+
+      '<p><del>'+h(d.before)+'</del></p>'+(d.after?'<p>'+h(d.after)+'</p>':"")+'<small>'+h(d.reason)+'</small>'))+
+    (notes.skipped.length?'<p>'+h("Đã giữ nguyên "+notes.skipped.length+" đề xuất không khớp hoặc thuộc đoạn đã khóa.")+'</p>':"")+
+    '</details>';
+}
+
 export function scriptEditor(boot, data, ui, savedDraft, busy, previewDraft) {
   const partial=data.batchPreviews?.write;
   const showing=!!partial && (ui.scriptVersion!=="saved" || !data.script);
@@ -345,7 +372,8 @@ export function scriptEditor(boot, data, ui, savedDraft, busy, previewDraft) {
     (draft?"":manualApprovalButton(data));
   return editorHeader("Kịch bản chương",reviewPill+saveEditor("script-editor",showing?"Lưu đoạn đã sửa":"Lưu kịch bản",busy||changed))+
     '<form class="studio-body chapter-editor" id="script-editor" data-form="'+(showing?"script-preview-edit":"script-edit")+
-    '" data-revision="'+h(revision)+'">'+switcher+stop+info+views+
+    '" data-revision="'+h(revision)+'">'+switcher+stop+info+
+    (showing||draft?"":editorialDetails(data.editorial))+views+
     (changed ? callout("Có kịch bản mới hơn. Nạp bản hiện tại trước khi lưu.","error") : "")+
     picker+'<fieldset id="script-fields" class="stack"'+(busy?" disabled":"")+'>'+fields+'</fieldset>'+
     '<div class="actions editor-actions">'+actions+'</div></form>';

@@ -1,5 +1,14 @@
 # Truyện AI Studio v8.0
 
+## Dàn ý và biên tập trong Flow 2
+
+Trong Studio khi kết nối 9Router, bước **Biên kịch** lập dàn ý từ văn bản, kết quả Đọc hiểu, World Bible và những đoạn sách tham khảo đủ căn cứ của cùng chương. Sau đó Studio viết các đoạn theo thứ tự, mang theo cảnh cuối và lời trước đó. Nhịp kể quyết định số cảnh. Khi minh họa hồi tưởng, nhân vật đang nói có thể nằm ngoài hình. Lời bình là tùy chọn.
+
+Studio dùng thêm hai lượt AI chính cho cả chương để lập dàn ý và biên tập. Mỗi lượt có thể thử lại một lần nếu dữ liệu đối chiếu sai. Kết quả hợp lệ được lưu theo nội dung đầu vào. Lượt biên tập chỉ sửa đúng trường còn khớp với bản nháp hoặc bỏ lời bình dư. Các đoạn bạn đã sửa trong bản xem trước được giữ nguyên. Kiểm định xử lý bản sau biên tập. Nếu còn mâu thuẫn trọng yếu cần quyết định, Studio dừng tự duyệt. Bạn vẫn có thể duyệt tay.
+
+Mở **Flow 2 → Biên kịch → Dàn ý và biên tập** để xem nhịp cảnh, cách xưng hô, căn cứ, lời thuật và các thay đổi. Mục này chỉ hiện với bản đã lưu khớp phiên bản biên tập. Kịch bản đã duyệt trước đây vẫn dùng được. Để áp dụng cho một chương cũ, chạy lại từ Biên kịch và kiểm định trước khi chuyển sang Flow 3. Viết lại có thể làm hình và tiếng cũ không còn khớp.
+
+
 Studio dùng [ChatGPT qua 9Router](#chatgpt-và-model) để tạo và sửa ảnh. Ở bước đọc hiểu, bạn có thể chọn Gemini qua Antigravity. Bật kết nối 9Router trước khi chạy nhánh hình.
 
 Studio chạy trên máy Windows và dùng chung dữ liệu với app desktop, Flow 1 và Flow 2 PowerShell. Mở PowerShell tại thư mục repo sau khi [cài runtime](van-hanh.md#cài-đặt-và-khởi-chạy).

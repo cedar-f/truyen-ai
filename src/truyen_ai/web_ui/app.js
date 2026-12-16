@@ -3,7 +3,7 @@ import {h, statusIcon, button, option, field, empty, callout, live, modelFields,
   imageLocked, imageBatchApprovable, imageBatchLabels, imageRepairText, keepImageRepair,
   imageCreation, imageApproval, imagePager, chapterHandoff, narrativeDetails} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
-  appliedRepairEditor} from "/editors.js";
+  appliedRepairEditor, editorialDetails} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
 import {designLibrary, designProfileForm, shotBriefForm, landmarksForm, designBoardsForm} from "/visual_design.js";
 import {combatForm, directorLog, flowThree, productionBar, reportControls, visualTabs} from "/flow_three.js";
@@ -556,7 +556,9 @@ function presentFlow() {
       '<div class="studio-body">'+(logging?'<section id="step-log-detail" aria-label="Nhật ký của bước"></section>':
         configured?stepForm(currentData,app.models,app.geminiModels,draft?.value??node,storedScope(),editing,
           providerSuggestion(draft?.value??node),app.geminiAccount):
-        '<div id="step-summary"></div>'+summary+gatePrompt+stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id)+
+        '<div id="step-summary"></div>'+summary+gatePrompt+
+          (node.action==="write"&&!app.data.batchPreviews?.write?editorialDetails(app.data.editorial):"")+
+          stepStudio(app.boot,app.data,app.ui,node,repairs,draftRepair?.issue?.id)+
           (node.action==="approve-script"?chapterHandoff(app.data,{sources:true}):""))+'</div></section>';
   }
   const panel=editing?inspector:presentWorkbench(inspector,working);

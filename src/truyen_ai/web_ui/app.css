@@ -235,6 +235,14 @@ details>.stack{padding-top:7px}
 .editor-head .actions {justify-content:flex-end}
 .editor-actions {padding-top:3px}
 .chapter-editor>.muted {font-size:12px}
+.editor-notes {border:1px solid var(--soft);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+.editor-notes summary {color:var(--accent-deep)}
+.editor-notes details {margin-top:9px;border-top:1px solid var(--soft);padding-top:9px}
+.editor-notes p,.editor-notes ol {margin:6px 0}
+.editor-notes small,.editor-notes del {color:var(--muted)}
+.editor-notes-list {max-height:min(46vh,480px);overflow:auto;padding-right:8px;line-height:1.55}
+.editor-notes-list article {margin-top:10px;padding:10px;border-radius:8px;background:var(--page)}
+.editor-notes-list li+li {margin-top:10px}
 .chapter-editor #chapter-source {min-height:245px;height:clamp(245px,42vh,415px)}
 .chapter-editor .script-json-text {min-height:300px;height:clamp(300px,45vh,460px)}
 .file-button {cursor:pointer}
