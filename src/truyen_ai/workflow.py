@@ -238,6 +238,8 @@ class ChapterRun:
             guide = editorial.direction(outline, index) if outline else {}
             scene_limit = min(12, max(default_limit, len(guide["current"]["beats"]) + 2)) if guide else default_limit
             if manual is None:
+                if guide:
+                    guide.update(editorial.prior_visual(sections, segments[:index]))
                 base = self.segment_payload(segments, index, handoff_sources=handoff_sources)
                 facts = self.runner.run("read", tag, base) if facts_by_segment is None else facts_by_segment[index]
                 def check(value):
@@ -492,6 +494,7 @@ class ChapterRun:
         payload = self.review_payload(segments, sections, index, handoff_sources=handoff_sources)
         if notes:
             payload["editorial"] = editorial.section_notes(notes, tag)
+            payload.update(editorial.prior_visual(sections[:index], segments[:index], section))
         result = self.runner.run("review", tag, payload)
         if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):
             raise StoryError(f"Kiểm định trả sai số cảnh tại {tag}.")

@@ -65,7 +65,8 @@ def findings(rows, payload):
     """Match quoted evidence against the actual scoped input and attach stable issue IDs."""
     canon = [row["detail"] for row in payload.get("world_bible",{}).get("facts",[])
              if (row.get("layer"),row.get("status")) in {("author","locked"),("approved","explicit")}]
-    evidence = dict(zip(SOURCES, (payload["source"], payload["reading_notes"], payload["address_matrix_vi"],
+    sources = [payload["source"], *payload.get("prior_visual", {}).get("sources", {}).values()]
+    evidence = dict(zip(SOURCES, (sources, payload["reading_notes"], payload["address_matrix_vi"],
                                   payload["continuity"], payload["scenes"], canon,
                                   [r["text"] for r in payload.get("source_comparison", [])]), strict=True))
     result = {}

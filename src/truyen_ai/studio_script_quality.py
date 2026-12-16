@@ -27,6 +27,8 @@ class ScriptAuditor:
                                        handoff_sources=self.handoff_sources)
         if self.notes:
             body["editorial"] = editorial.section_notes(self.notes, body["segment_id"])
+            parts = script["sections"]
+            body.update(editorial.prior_visual(parts[:index], self.segments[:index], parts[index]))
         context = qa.text_key(json_text((body["source"], body["scenes"], body["previous_scene"], body["next_scene"])))
         addresses = {pair: choice for pair, choice in self.addresses.items()
                      if all(qa.text_key(name) in context for name in pair.replace("->", "→").split("→"))}

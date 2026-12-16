@@ -143,6 +143,29 @@ class EditorialTests(unittest.TestCase):
         self.assertNotIn("Lời bình", str(rows))
         self.assertEqual("reported", rows["s001-reported"]["status"])
 
+    def test_prior_change_survives_intervening_scene_but_not_as_an_invented_fact(self):
+        scene = self.chapter.write_script()["sections"][0]["scenes"][0]
+        scene["cast"][0]["props"] = "Mũ mới"
+        middle = deepcopy(scene)
+        middle.update(narrative_mode="hoi-tuong")
+        middle["cast"][0]["props"] = "Mũ cũ"
+        sections = [dict(segment_id=f"d{i:03d}", scenes=[s]) for i, s in enumerate([scene, middle], 1)]
+        current = dict(segment_id="d003", scenes=[scene])
+        context = ed.prior_visual(sections, ["Mây đội mũ.", "Nhớ năm xưa."], current)
+        self.assertEqual(context["prior_visual"]["sources"], {"d001": "Mây đội mũ."})
+        self.assertEqual(context["prior_visual"]["anchors"][0]["props"], "Mũ mới")
+        payload = dict(**context, **current, source="Ngày sau", reading_notes={}, address_matrix_vi={}, continuity={})
+        def verified(quote):
+            finding = dict(scene=1, field="cast.1.props", message="Sai mũ", rule_id="SOURCE_FACT_MISMATCH",
+                           evidence_source="RAW_SOURCE", evidence_quote=quote, fix_hint="Đổi")
+            return qa.findings([finding], payload)[0]["evidence_verified"]
+        self.assertTrue(verified("Mây đội mũ"))
+        self.assertFalse(verified("Mũ mới"))
+        self.assertFalse(verified("Nhớ năm xưa"))
+        other = deepcopy(current)
+        other["scenes"][0]["cast"][0]["name"] = "Mưa"
+        self.assertEqual({}, ed.prior_visual(sections, ["A", "B"], other))
+
     def test_script_panel_shows_evidence_and_escapes_story_text(self):
         from importlib.util import find_spec
         from threading import Thread

@@ -293,6 +293,13 @@ def polish(run, agent, outline, segments, draft, locked):
 
 def record(run, script, notes):
     revision = digest(json_text(script))
+    # Review can rephrase a line in place. Re-anchor the excerpt without changing its status.
+    scenes = {tag: scene for tag, _, scene in indexed(script)}
+    notes = deepcopy(notes)
+    for mark in notes["reported"]:
+        text = scenes[mark["scene"]]["lines"][mark["line"]-1]["text"]
+        if key(mark["quote"]) not in key(text):
+            mark["quote"] = text
     write_json(run.path / "versions" / "editorial" / (revision + ".json"),
                dict(notes, revision=revision, source=digest(run.source())))
 
@@ -307,6 +314,46 @@ def read(run, revision):
     if notes["revision"] == revision and notes["source"] == digest(run.source()):
         return notes
     return None
+
+
+def prior_visual(sections, sources, current=None):
+    """Carry attributed evidence of earlier visual changes across technical section breaks."""
+    needed = None if current is None else {
+        key(person["name"]) for scene in current["scenes"] for person in scene["cast"]
+        if person["props"].strip() or person["outfit"].strip()
+    }
+    if needed == set():
+        return {}
+    anchors, excerpts = [], {}
+    seen = set()
+    for part, source in reversed(list(zip(sections, sources, strict=True))):
+        tag = part["segment_id"]
+        for scene in reversed(part["scenes"]):
+            if scene.get("narrative_mode") in {"hoi-tuong", "suy-nghi"}:
+                continue
+            for person in scene["cast"]:
+                name = key(person["name"])
+                if needed is not None and name not in needed:
+                    continue
+                fields = {f: person[f] for f in ("outfit", "props")
+                          if person[f].strip() and (name, f) not in seen}
+                if not fields:
+                    continue
+                if tag not in excerpts and len(excerpts) >= 4:
+                    continue
+                seen.update((name, f) for f in fields)
+                anchors.append(dict(segment_id=tag, timeline=scene["timeline"], location=scene["location"],
+                                    name=person["name"], shot=scene["shot"][:320], **fields))
+                excerpts[tag] = source
+        if len(anchors) >= 12:
+            break
+    if not anchors:
+        return {}
+    return dict(prior_visual=dict(anchors=anchors[:12], sources=excerpts,
+                policy="Đối chiếu thay đổi của nhân vật trong chính chương này, kể cả cách nhiều đoạn. "
+                       "sources là nguồn gốc. anchors là chỉ dẫn hình, có thể sai. Tôn trọng sự thay đổi "
+                       "có bằng chứng sau mốc World Bible. Không mang trạng thái hiện tại vào hồi tưởng, "
+                       "không tự coi phụ kiện cũ còn nguyên hay đã biến mất khi đổi thời điểm, nơi chốn."))
 
 
 def section_notes(notes, tag):

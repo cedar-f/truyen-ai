@@ -295,7 +295,7 @@ export function editorialDetails(notes) {
   if (!notes) return "";
   const {outline,after,reported,edits,holds}=notes;
   const labels={normalize:"Thống nhất",neutral:"Diễn đạt trung tính",reported:"Lời thuật",hold:"Chờ xác nhận"};
-  const labelEdit={shot:"Hình",text:"Lời đọc",drop_comment:"Bỏ lời bình"};
+  const labelEdit={shot:"Hình",text:"Lời đọc",props:"Đạo cụ",drop_comment:"Bỏ lời bình"};
   const group=(id,title,items)=>items.length?
     '<details data-preview-part="editor-'+id+'"><summary>'+h(title)+' · '+items.length+'</summary>'+
     '<div class="editor-notes-list">'+items.map(item=>'<article>'+item+'</article>').join("")+'</div></details>':"";
@@ -312,7 +312,7 @@ export function editorialDetails(notes) {
     group("source","Đối chiếu nguồn",outline.decisions.map(d=>'<strong>'+h(d.segment_id+" · "+labels[d.handling])+'</strong>'+
       '<p>“'+h(d.quote)+'”</p><p>'+h(d.direction)+'</p><small>'+h(d.reason)+'</small>'))+
     group("reports","Lời thuật, phỏng đoán và mệnh lệnh",reported.map(mark))+
-    group("cuts","Thay đổi trước kiểm định",edits.map(d=>'<strong>'+h(d.scene+" · "+labelEdit[d.field]+(d.line?" "+d.line:""))+'</strong>'+
+    group("cuts","Thay đổi biên tập",edits.map(d=>'<strong>'+h(d.scene+" · "+labelEdit[d.field]+(d.line?" "+d.line:""))+'</strong>'+
       '<p><del>'+h(d.before)+'</del></p>'+(d.after?'<p>'+h(d.after)+'</p>':"")+'<small>'+h(d.reason)+'</small>'))+
     (notes.skipped.length?'<p>'+h("Đã giữ nguyên "+notes.skipped.length+" đề xuất không khớp hoặc thuộc đoạn đã khóa.")+'</p>':"")+
     '</details>';
