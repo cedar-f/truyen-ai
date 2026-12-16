@@ -1378,8 +1378,15 @@ class ChapterRun:
                 details.append("Ảnh gốc được chọn cho chính nhân vật này. Giữ đúng khuôn mặt, ngoại trang, "
                                "tỷ lệ, nét vẽ và bảng màu theo mẫu. Bỏ chữ và các ô phụ kiện đã tách riêng.")
             else:
-                references.append({"version": 1, **style_sample})
-                details.append(render_prompt("visual-background-style" if kind == "background" else "visual-style"))
+                if plan.get("continuity"):
+                    neutral = style_reference.swatches(self,style_sample)
+                    if neutral:
+                        references.append(neutral)
+                        details.append("Bảng chất liệu chỉ dùng cho nét mực, ánh sáng và bảng màu. Không vẽ ô mẫu, "
+                                       "đường lưới hay đưa nhân vật từ ảnh tham chiếu vào cảnh.")
+                else:
+                    references.append({"version": 1, **style_sample})
+                    details.append(render_prompt("visual-background-style" if kind == "background" else "visual-style"))
         if not legacy_sheet:
             # Exclusions apply to the descriptions only. Never rewrite attachment metadata.
             details[2:] = [text for part in details[2:] if (text := filter_positive(part, language)).strip()]
@@ -1422,6 +1429,12 @@ class ChapterRun:
             details.append("Xuất tranh nền liền mạch, chi tiết vật liệu rõ ở độ phân giải cao, không để nhiễu, nhòe hoặc dải màu gãy.")
         elif job.get("group"):
             details.append(render_prompt("visual-quality"))
+        policy = None
+        if scene and plan.get("continuity"):
+            from . import frame_policy
+            policy = frame_policy.brief(scene,job,manual=edited or (authored!=job["prompt"] and not frame) or
+                        plan["scene_groups"].get(job.get("group"),{}).get("edited"))
+            details.append(frame_policy.instructions(policy))
         boundary = len(details)
         if not legacy_sheet:
             details.append("NEGATIVE PROMPT · Chi tiết cần tránh\n" + render_prompt("visual-negative-" + kind))
@@ -1460,6 +1473,7 @@ class ChapterRun:
         return {
             "prompt": prompt, "references": references, "revision": revision, "keep": keep, "change": change,
             **({"compiler": frame.summary(job)} if frame else {}),
+            **({"framePolicy":policy} if policy else {}),
             "visualExtra": extra, "emptyDescription": not bool(filter_positive(authored, language).strip()),
         }
 

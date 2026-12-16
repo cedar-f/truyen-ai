@@ -347,6 +347,9 @@ class Studio:
         guidance = {kind: next((node["prompt"] for node in rows if node["action"] == create), "")
                     for kind, create in IMAGE_CREATES.items()}
         for image in snapshot.images:
+            if (snapshot.plan.get("continuity") and image["kind"]=="shot" and image.get("file")
+                    and not image["approved"] and image["status"] in {"Chờ duyệt","Cần tạo lại"}):
+                image["canSelectVersion"] = True
             if history := image.get("directorHistory"):
                 image["directorHistory"] = [{**row, "image": media_url(row["file"])} for row in history]
             if instruction := guidance[image["kind"]]:
@@ -2184,6 +2187,16 @@ class Studio:
                 notes = f" · {len(quality['notes'])} góp ý" if quality["notes"] else ""
                 job.log(f"Đã kiểm tra và duyệt ảnh · {tag}{notes}")
                 return ""
+            if director_issues is not None and item["kind"]=="shot" and not edit:
+                from . import frame_policy
+                history = item.get("directorHistory",[])
+                if frame_policy.blocked(item,quality["issues"]):
+                    return "Các lỗi lặp lại mà chưa cải thiện."
+                # After restaging, escalate an unchanged problem instead of starting two more local repairs.
+                if history and frame_policy.progress(history,quality["issues"]) and any(
+                        frame_policy.root(f) in {frame_policy.root(i) for i in quality["issues"]}
+                        for f in history[-1].get("findings",[])):
+                    return "Cần giản lược bố cục."
             if quality["repairScope"] == "FIX_BASE_ASSET":
                 if ((job.data.get("previewOnly") or job.data.get("passageOnly")) and (box := image_review.derivative_region(item,quality))
                         and not image_prompt_file(run.path,plan["script_hash"],tag).exists()):

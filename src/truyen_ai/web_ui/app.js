@@ -1874,6 +1874,24 @@ async function click(actionName, choice) {
       break;
     }
     case "director-log": showDialog("Nhật ký Director",directorLog(app.data)); break;
+    case "frame-versions": {
+      const key=chapterKey(), revision=app.data.artRevision;
+      const versions=await request("/api/frame-versions?"+query(context({id:choice})));
+      if (key!==chapterKey() || revision!==app.data.artRevision) break;
+      if (!versions.length) throw Error("Không còn tệp ảnh cho khung này.");
+      showDialog("So sánh phiên bản · "+choice,
+        '<form class="stack" data-form="frame-select" data-id="'+h(choice)+'" data-chapter-key="'+h(key)+'" data-revision="'+h(revision)+'">'+
+        '<p>Ưu tiên bản ít lỗi nghiêm trọng nhất trong các báo cáo đã lưu. Bấm vào ảnh để phóng to. '+
+        'Bạn có thể chọn bản cũ dù còn cảnh báo. Duyệt thủ công sẽ khóa ảnh đã chọn và giữ các bản còn lại.</p>'+
+        '<div class="reader-grid frame-versions">'+versions.map((v,i)=>
+          '<article><a href="'+h(v.image)+'" target="_blank" rel="noopener"><img loading="lazy" alt="Bản '+(i+1)+'" src="'+h(v.image)+'"></a>'+
+          '<label><span><input required type="radio" name="file" value="'+h(v.file)+'"> Bản '+(i+1)+
+          (v.current?" · Đang dùng":"")+(i===0&&v.score?" · Ưu tiên xem":"")+'</span>'+
+          '<small>'+h(v.source)+(v.score?" · "+v.issues.length+" nhận xét cần xem":"")+'</small></label>'+
+          (v.issues.length?'<details><summary>Nhận xét</summary>'+v.issues.map(t=>'<p>'+h(t)+'</p>').join("")+'</details>':"")+
+          '</article>').join("")+'</div><button type="submit" class="button primary">Duyệt thủ công và khóa bản đã chọn</button></form>');
+      break;
+    }
     case "director-compare":
       currentFlow3().before=choice;
       render();
@@ -2494,6 +2512,15 @@ async function submit(form, submitter) {
   const formData=new FormData(form);
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
+    case "frame-select": {
+      const {chapterKey:key,id,revision}=form.dataset;
+      if (key!==chapterKey()||revision!==app.data.artRevision) throw Error("Chương vừa thay đổi. Mở lại danh sách ảnh.");
+      await action("frame-select",{id,revision,file:values.file});
+      modal.close();
+      if (key===chapterKey()) await loadView();
+      notice("Đã khóa "+id+". Bấm Tiếp tục để xử lý phần còn lại.");
+      break;
+    }
     case "reader-editor": await applyReaderEdit(form,values,submitter?.value);break;
     case "wb-search": await openBible(0,values.q,values.kind);break;
     case "combat-settings": {

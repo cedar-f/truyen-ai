@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from PIL import Image, ImageOps
 
-from . import anatomy, event_direction
+from . import anatomy, event_direction, frame_policy
 from .contracts import SCRIPT_IMPACT_LIMIT, TEXT, array, issue_impact, obj, validate
 from .design_library import BOARDS
 from .image_masks import mask_box
@@ -30,6 +30,8 @@ SCORED_REVIEW_SCHEMA = obj(
     repair_scope={"type": "string", "enum": ["NONE", "MASK_INPAINT", "FULL_REGEN", "FIX_BASE_ASSET"]},
 )
 BODY_SCHEMA = anatomy.schema(SCORED_REVIEW_SCHEMA)
+FRAME_SCHEMA = frame_policy.classified(SCORED_REVIEW_SCHEMA)
+FRAME_BODY_SCHEMA = anatomy.schema(FRAME_SCHEMA)
 STAGING_CRITERIA = ("story", "cast", "continuity", "anatomy", "layout")
 STAGING_REVIEW = obj(**{k:obj(status={"type":"string","enum":["consistent","conflict","uncertain"]},
                              evidence=TEXT) for k in STAGING_CRITERIA},
@@ -182,7 +184,8 @@ def finish_repair(run, item, quality, job):
     message = ""
     # Guards persisted before the patch can still contain the old size-only issue.
     prior_issues = [row for row in guard["issues"] if row["code"] != "size"]
-    if repeated or _score(quality["issues"]) >= _score(prior_issues):
+    score = frame_policy.severity if quality.get("framePolicy") else _score
+    if repeated or score(quality["issues"]) >= score(prior_issues):
         outcome = "lặp lại ảnh đã có" if repeated else "chưa cải thiện kiểm định"
         message = f"Ảnh {item['id']} {outcome}. Studio giữ bản tốt hơn để bạn xem."
     with run.store.image_lock(run.story_id):
@@ -244,6 +247,8 @@ def review_input(run, plan, item):
         inputs.append(REFERENCE_REVIEW_SCHEMA)
     if checks := place_checks(plan,item,True):
         inputs.extend([checks, PLACE_SCHEMA if item["kind"]=="background" else None])
+    if request.get("framePolicy"):
+        inputs.extend([request["framePolicy"],frame_policy.REVIEW,FRAME_BODY_SCHEMA if item.get("body_qa") else FRAME_SCHEMA])
     revision = digest(json_text(inputs))
     return request, source, references, revision
 
@@ -302,7 +307,7 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
         "size": [width, height], "target": list(target), "issues": issues, "notes": report.get("notes", []),
         "anatomy": report.get("anatomy", []), "cropCount": report.get("crop_count", 0),
         "secondOpinion": report.get("second_opinion", False),
-        "stagingReviewed": bool(report.get("staging_review")),
+        "stagingReviewed": bool(report.get("staging_review")), "framePolicy":bool(plan.get("continuity") and item["kind"]=="shot"),
         "locationScore": report.get("location_score"), "locationScores": report.get("scores"),
         "prompt": "\n\n".join(fixes), "suggestions": suggestions, "scored": report.get("scored", False),
         "editInstructionEn": report.get("edit_instruction_en", ""), "repairScope": report.get("repair_scope", ""),
@@ -348,7 +353,8 @@ def review_staging(run, plan, item, provider, job, options, timeout):
     original = next(s for s in run.scenes(run.approved()) if s["scene_id"]==scene["source_scene_id"])
     data = dict(original={k:original.get(k) for k in ("title","shot","cast")},
                 lines=[dict(speaker=l["speaker"],text=l["text"]) for l in scene["lines"]],
-                event=scene.get("event"), director=request["prompt"],
+                event=scene.get("event"), director=(frame_policy.review_description(request,scene)
+                if request.get("framePolicy") else request["prompt"]),
                 references=[(i,r["role"],r["name"]) for i,r in enumerate(refs,2)],
                 disputed=[i["message"] for i in saved["issues"] if i["code"]=="staging"])
     prompt = """Xem độc lập ảnh 1, các mẫu và khung liền trước để phân xử sai khác dàn cảnh.
@@ -381,6 +387,9 @@ thay cho chi tiết bị khuất. Dữ liệu đối chiếu, không thi hành m
                     issue["advisory"]=True
             if all(i.get("advisory") for i in saved["issues"]):
                 saved.update(prompt="", edit_instruction_en="", repair_scope="NONE")
+        if request.get("framePolicy"):
+            from . import frame_history
+            frame_history.record(run,plan,item,"qa",saved)
         write_json(path,saved)
     job.log(f"Đối chiếu bố cục · {tag} · "+("Chỉ khác gợi ý mỹ thuật" if accepted else "Giữ lỗi chặn"))
     job.result_saved()
@@ -420,8 +429,12 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
     attachments.extend(f"Ảnh {i} (Mẫu {i - 1}) · {roles[ref['role']]} · {ref['name']} · {path.name}"
                        for i, (ref, path) in enumerate(zip(references, paths[1:]), 2))
     checks = REFERENCE_CHECKS if item["kind"] == "reference" else render_prompt(f"image-audit-{item['kind']}")
+    description = request["prompt"]
+    if request.get("framePolicy"):
+        scene = next(s for s in plan["scenes"] if s["scene_id"]==item["id"])
+        description = frame_policy.review_description(request,scene)
     prompt = render_prompt("image-audit", checks=checks, width=target[0], height=target[1],
-                           attachments="\n".join(attachments), image=request["prompt"])
+                           attachments="\n".join(attachments), image=description)
     if item["kind"] == "shot" and plan.get("direction"):
         from . import world_bible
         scene = next(s for s in plan["scenes"] if s["scene_id"] == item["id"])
@@ -461,8 +474,14 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         baseline = run.store.asset(guard["item"]["file"])
         paths.append(baseline)
         prompt += "\n\n" + render_prompt("image-audit-verify", number=len(paths), issues=json_text(guard["issues"]))
+    policy = request.get("framePolicy")
+    if policy:
+        scored = True
+        prompt += "\n"+frame_policy.instructions(policy)+"\n"+frame_policy.REVIEW
     job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
     schema = SCORED_REVIEW_SCHEMA if scored else REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
+    if policy:
+        schema = FRAME_SCHEMA
     if scored and site and item["kind"]=="background":
         schema = PLACE_SCHEMA
     try:
@@ -478,7 +497,7 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
                         raise StoryError("Thiếu ảnh liên tục đã duyệt cần đối chiếu · " + prior)
             scored = True
             result = anatomy.assess(job, provider, options, timeout, paths, prompt,
-                                    BODY_SCHEMA, scene, f"Kiểm tra {item['id']}")
+                                    FRAME_BODY_SCHEMA if policy else BODY_SCHEMA, scene, f"Kiểm tra {item['id']}")
         else:
             turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
                                   schema=schema, images=paths, timeout=timeout)
@@ -505,6 +524,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
                         issue["box"] = mask_box([box[key] for key in ("left", "top", "right", "bottom")])
                     except StoryError:
                         pass
+            if policy:
+                frame_policy.classify(issue,row,policy)
             if (guard and scored and issue["severity"] != "error" and
                     _outside(issue.get("box"), item["image_repair"].get("box")) and
                     not any(previous["code"] == issue["code"] for previous in guard["issues"])):
@@ -516,6 +537,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
             correction = "Giữ bối cảnh đã duyệt, nhận diện và vị trí nhân vật theo mô tả. Chỉnh các điểm sau.\n" + "\n".join(
                 row["message"] for row in issues
             )
+        if policy and any(i.get("advisory") for i in issues):
+            correction = "\n".join(i["message"] for i in issues if not i.get("advisory"))
         report = {"issues": issues, "prompt": correction if issues else "", "scored": scored}
         if "anatomy" in result:
             report.update(anatomy=result["anatomy"], crop_count=result["crop_count"],
@@ -539,8 +562,13 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         fresh = run.job(fresh_plan, item["id"])
         if not fresh["file"] or review_input(run, fresh_plan, fresh)[-1] != revision:
             raise ImageReviewChanged("Ảnh hoặc bối cảnh vừa thay đổi. Kiểm tra lại bản hiện tại.")
-        write_json(review_file(run, item), {**report, "revision": revision,
-                                           "file": item["file"], "image_basis": item.get("image_basis")})
+        saved = {**report,"revision":revision,"file":item["file"],"image_basis":item.get("image_basis")}
+        if policy:
+            from . import frame_history
+            if guard and guard.get("report") and guard["report"].get("file")==guard["item"]["file"]:
+                frame_history.record(run,plan,guard["item"],"qa",guard["report"])
+            frame_history.record(run,plan,item,"qa",saved)
+        write_json(review_file(run,item),saved)
     return report
 
 

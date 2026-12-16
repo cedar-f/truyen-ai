@@ -149,6 +149,7 @@ class ChapterState:
                 "extraReference": job["id"] in extra_jobs, "status": self.run.job_status(self.plan, job),
                 "image": media_url(job["file"]),
                 "directorLocked": director_locked(job),
+                "framePolicy":request.get("framePolicy"),
                 "detailedPrompt": request["prompt"], "imageRevision": request["revision"],
                 **({"compiler": request["compiler"]} if "compiler" in request else {}),
                 "keep": request["keep"], "change": request["change"],

@@ -177,7 +177,11 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _get(self, route: str, query: dict) -> None:
         studio = self.server.studio
-        if route == "/api/reader-versions":
+        if route == "/api/frame-versions":
+            from . import frame_history
+            run = self._run(query)
+            self._json(frame_history.table(run,run.plan(),query.get("id","")))
+        elif route == "/api/reader-versions":
             from .reader import versions
             from .studio_state import media_url
             run = self._run(query)
@@ -327,6 +331,10 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _apply(self, route, body):
         studio = self.server.studio
         story = text(body.get("story", ""), 60, "Mã bộ")
+        if route=="/api/frame-select":
+            from . import frame_history
+            with studio.jobs.while_idle(story,all_jobs=True):
+                return frame_history.choose(self._run(body),body)
         if route in ("/api/reader-edit","/api/reader-ai"):
             from . import reader
             run = self._run(body)

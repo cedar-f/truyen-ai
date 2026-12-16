@@ -199,6 +199,11 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
     if anchor:
         attach("MỐC TƯ THẾ VÀ KHÔNG GIAN · "+anchor["id"], anchor["file"])
     attach("Khung hoặc mẫu cần sửa", item["file"])
+    if plan.get("continuity") and item["kind"]=="shot" and item.get("directorHistory"):
+        from . import frame_history
+        versions = frame_history.table(run,plan,tag)
+        if versions and versions[0]["score"] is not None:
+            attach("Bản có ít lỗi nghiêm trọng nhất qua các vòng, tham khảo phần đã đúng",versions[0]["file"])
     repair = item.get("image_repair", {})
     attach("Lần sửa bị loại", repair.get("rejected"))
     attach("Trước sửa", repair.get("before"))
@@ -302,6 +307,13 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
             "Khi đó bỏ mã cũ khỏi offscreen, giữ các vai còn lại ở offscreen nếu cần. Chọn destination "
             "là mã sets cho đúng bối cảnh mới đã có, axis là trục nhìn MỚI. Nếu cùng địa điểm và thời kỳ, "
             "destination rỗng, axis rỗng. Chỉ dùng restage hoặc hold. Không ghép thời điểm.")
+    if plan.get("continuity") and item["kind"]=="shot" and not (anchor or insert or migration):
+        from . import frame_policy
+        brief["priorities"] = run.image_request(plan,item)["framePolicy"]
+        brief["next_strategy"] = frame_policy.strategy(item,findings)
+        brief["history"] = [dict(reason=h["reason"],decision=h["decision"]) for h in brief["history"][-3:]]
+        if brief["priorities"]["grouped"]:
+            brief["allow_split"] = False
     result = job.codex_turn(provider, GUIDE + director.compact(brief), options, schema=schema,
                             images=files, label="Director · " + tag, timeout=timeout)
     reply = json.loads(result["text"])

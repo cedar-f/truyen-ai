@@ -71,3 +71,31 @@ def set_style_reference(run, source, *, character=""):
         write_bytes(destination, data)
         write_json(path, {**({"identity": character} if character else {}), "role": "style", "name": "Phong cách nét vẽ",
                           "file": run.store.relative(destination), "version": version})
+
+def swatches(run, sample):
+    """Derive local ink and colour swatches without preserving any human silhouette."""
+    from io import BytesIO
+    from random import Random
+    from PIL import ImageOps
+
+    if not sample or not run.store.asset(sample["file"]).is_file():
+        return None
+    key = sha256(("swatches-1/"+sample["version"]).encode()).hexdigest()
+    target = _record(run).parent.parent/"design-assets"/("swatches-"+key[:20]+".png")
+    if not target.exists():
+        rng = Random(key)
+        with Image.open(run.store.asset(sample["file"])) as raw:
+            source = ImageOps.exif_transpose(raw).convert("RGB")
+        # Each square spans at most 2% of the shorter side, randomly dispersed.
+        side = max(1,min(32,min(source.size)//50))
+        result = Image.new("RGB",(512,512))
+        for x in range(0,512,32):
+            for y in range(0,512,32):
+                a = rng.randrange(source.width-side+1)
+                b = rng.randrange(source.height-side+1)
+                patch = source.crop((a,b,a+side,b+side))
+                result.paste(patch.resize((32,32)),(x,y))
+        data = BytesIO()
+        result.save(data,"PNG")
+        write_bytes(target,data.getvalue())
+    return dict(file=run.store.relative(target),name="Bảng chất liệu, nét mực và màu",role="style",version=key)

@@ -340,6 +340,11 @@ function sceneDetails(row,data,frames,state,rows) {
     button("Đọc từ đây","reader-start","small",scene.scene_id)+'</div>'+
     '<header><h3>'+h(scene.scene_id+" · "+scene.title)+'</h3><p class="media-title">'+
     statusIcon(statuses[status]||"waiting",status,true)+' '+h(status)+'</p></header>'+
+    (photo?.canSelectVersion?'<div class="actions">'+button("So sánh phiên bản","frame-versions","primary",photo.id,
+      live(data.flowJob)||live(data.imageJob))+'<small>Chọn và khóa ảnh khi đã dừng</small></div>':"")+
+    (photo?.framePolicy?'<details class="reader-notes"><summary>Vai trò và yêu cầu của khung</summary>'+
+      photo.framePolicy.required.cast.map(a=>'<p><strong>'+h(a.name)+'</strong> · '+h(a.role)+'</p>').join("")+
+      '<p class="prose">'+h(photo.framePolicy.guide)+'</p></details>':"")+
     anchorList(scene)+directorLock(data,photo)+(frames?reviewHistory(photo,state):"")+
     (frames&&photo?.image&&!photo.directorHistory?.length?'<div class="gallery-models">'+image(photo.image,"Ảnh hiện tại")+
       image(photo.repairBefore,"Trước khi sửa")+image(photo.repairRejected,"Bản thử bị loại")+'</div>':"")+

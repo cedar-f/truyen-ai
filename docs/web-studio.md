@@ -109,6 +109,12 @@ Sau khi duyệt kịch bản ở Flow 2, mở Flow 3. **Dừng ở Đọc truy�
 3. Khi gặp lỗi, Studio thử sửa có đối chiếu, rồi có thể đổi bố cục. Nếu các lỗi lặp lại mà không giảm mức độ hoặc cần đổi chỉ dẫn thủ công, chương dừng để bạn quyết định. Mở khóa là thao tác chủ động của người biên tập.
 4. Báo cáo liên kết cuối chương đưa ra góp ý cho ảnh gốc. Các nhận xét này không mở khóa hoặc vẽ lại ảnh. Nếu mất kết nối lúc lập báo cáo, Đọc truyện hiển thị cảnh báo.
 
+### Khi một khung khó vẽ
+
+**Khung và kiểm định → Vai trò và yêu cầu của khung** ghi rõ ai là vai chính, vai phụ, quần chúng hoặc nhân vật nền tại nhịp này. Kiểm định giữ dữ kiện truyện và yêu cầu tác giả. Với đám đông có thể khuất tự nhiên, số người chia từng hàng và hướng mặt của từng vai vô danh chỉ là gợi ý trừ khi có yêu cầu cụ thể. Nhân vật lạ, nhầm vai và lỗi hình thể vẫn chặn. Studio tách màu và nét từ ảnh phong cách để hạn chế việc đưa nhân vật trong ảnh đó vào cảnh khác.
+
+Nếu việc đổi góc rồi giản lược bố cục vẫn không làm giảm lỗi, Studio lưu các phương án và dừng ở khung đang xử lý. Mở **So sánh phiên bản**, bấm ảnh để xem lớn và đọc nhận xét. Bản ít lỗi nghiêm trọng theo báo cáo có sẵn được đưa lên đầu. Ảnh cũ không còn báo cáo riêng sẽ được ghi rõ. Chọn **Duyệt thủ công và khóa bản đã chọn** nếu bạn chấp nhận cả các cảnh báo còn lại, rồi bấm **Tiếp tục**. Bạn cũng có thể sửa chỉ dẫn của khung. Bấm **Tiếp tục** khi chưa thay đổi gì sẽ không cấp lại lượt sửa cho cùng lỗi đã bế tắc.
+
 ### Biên tập ở Đọc truyện
 
 - Dùng phím ← →, nút chuyển khung hoặc dải ảnh để đọc theo thứ tự dựng. Mở ảnh lớn bằng cách bấm vào ảnh. Trước khi tạo giọng, thời lượng là ước tính. Khi đã có âm thanh, Studio tính theo số mẫu âm thanh và tốc độ khung hình.

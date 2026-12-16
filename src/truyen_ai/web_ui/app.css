@@ -587,3 +587,9 @@ dialog:has(#world-bible){width:min(820px,calc(100vw - 24px))}
 .reader-grid label:has(:checked){border-color:var(--accent-deep);background:var(--accent-bg)}
 .reader-grid img{width:100%;height:150px;background:#141523;object-fit:contain;border-radius:5px}
 @media(max-width:550px){.reader-strip{padding:6px;gap:1px}.reader-strip img{aspect-ratio:1}.reader-tools .actions{flex-wrap:wrap}}
+
+.frame-versions{grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))}
+.frame-versions article{min-width:0;overflow-wrap:anywhere}
+.frame-versions img{object-fit:contain;height:auto;aspect-ratio:16/9}
+.frame-versions details{margin-top:6px;font-size:14px}
+.frame-versions summary{cursor:pointer;color:var(--accent-deep)}

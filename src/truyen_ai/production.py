@@ -1,7 +1,7 @@
 """Serial Flow 3. A completed QA and a director decision are independent checkpoints."""
 from __future__ import annotations
 import json
-from collections import Counter
+from . import frame_policy
 from graphlib import TopologicalSorter, CycleError
 
 from . import continuity, director_repair, image_review, sequence_review, view_fallback
@@ -21,7 +21,9 @@ hướng di chuyển, đổi chủ, người vào/ra hoặc bị khuất, vết 
 evidence ghi bằng chứng thấy trên ảnh. issues chỉ ghi mâu thuẫn rõ làm đổi nghĩa, có vị trí,
 cách khắc phục ở chính ảnh 1 và impact 1–10. Không yêu cầu sửa ảnh đã chốt. Gợi ý mỹ thuật,
 chênh cỡ hình, khác góc máy hợp lý hoặc vị trí tự đặt mà không ảnh hưởng diễn biến chỉ vào notes.
-Không suy đoán lỗi từ phần bị khuất. Nếu đạt, issues rỗng."""
+Ưu tiên lời tại nhịp này, mốc thật, yêu cầu tác giả và quy tắc priorities. Khi approvedScene bao quát nhiều
+nhịp, không ép lặp tất cả trong một ảnh. Không chặn chỉ vì lệch phương án dàn cảnh tự sinh hoặc không
+đếm được người khuất. Không suy đoán lỗi từ phần bị khuất. Nếu đạt, issues rỗng."""
 
 
 def ordered(run,plan):
@@ -58,6 +60,12 @@ def check(studio,run,job,plan,item):
                 dialogue=[l["text"] for l in scene["lines"]],offscreen=scene.get("offscreen"),
                 seconds=scene.get("duration"),anchors=links,
                 next=[s["shot"][:280] for s in scenes[index+1:index+3]])
+    policy = run.image_request(plan,item).get("framePolicy")
+    if policy:
+        data["priorities"] = policy
+        data["approvedScene"] = next((s["shot"] for s in run.scenes(run.approved())
+            if s["scene_id"]==scene["source_scene_id"] and s.get("shot")), "")
+        data["shot"] = frame_policy.review_description(dict(prompt=data["shot"],framePolicy=policy),scene)
     files = [item["file"],*[r["file"] for r in links]]
     revision = digest(json_text([data,files,GUIDE,DECISION,QA_MODEL,QA_EFFORT]))
     path = run.path/"studio"/"director"/(tag+".json")
@@ -78,7 +86,10 @@ def check(studio,run,job,plan,item):
         if not result["evidence"].strip() or any(not i["evidence"].strip() or not i["fix"].strip()
                                                   or not 1<=i["impact"]<=10 for i in result["issues"]):
             raise StoryError("Thiếu bằng chứng Director cho "+tag)
-        write_json(path,dict(revision=revision,file=files[0],result=result))
+        from . import frame_history
+        with run.store.image_lock(run.story_id):
+            frame_history.record(run,plan,item,"director",result)
+            write_json(path,dict(revision=revision,file=files[0],result=result))
         job.result_saved()
     job.checkpoint(between_sections=True)
     return [i for i in result["issues"] if i["impact"]>=7]
@@ -86,19 +97,7 @@ def check(studio,run,job,plan,item):
 
 def stagnating(item,findings):
     """No lifetime draw count. Stop on repeated defects without measurable progress."""
-    def signature(rows):
-        return Counter(i.get("cause") for i in rows)
-    def score(rows):
-        return sum(f.get("impact") or 10 for f in rows)
-    history = [h.get("findings",[]) for h in item.get("directorHistory",[])] + [findings]
-    # Detect A-A-A and longer recurring patterns such as A-B-A-B-A.
-    # A lower score on any recurring step is progress, so keep working.
-    for period in range(1,(len(history)-1)//2+1):
-        tail = history[-(period*2+1):]
-        if all(signature(a)==signature(b) and score(a)<=score(b)
-               for a,b in zip(tail,tail[period:])):
-            return True
-    return False
+    return frame_policy.blocked(item,findings)
 
 
 def decide(studio,run,job,plan,item,rows,instruction):
@@ -108,7 +107,11 @@ def decide(studio,run,job,plan,item,rows,instruction):
     if why := director_repair.locked_reason(run,plan,item):
         return why
     if stagnating(item,rows):
-        return "Các lỗi lặp lại mà chưa cải thiện. Giữ ảnh để bạn xử lý."
+        if item["kind"]=="shot":
+            return "Các lỗi lặp lại mà chưa cải thiện. Mở So sánh phiên bản để chọn và khóa ảnh."
+        return "Các lỗi lặp lại mà chưa cải thiện. Mở tài sản để xem các phương án."
+    if item["kind"]=="shot":
+        job.log("Director · "+frame_policy.strategy(item,rows))
     job.update(directorCalls=job.data.get("directorCalls",0)+1)
     with studio.image_batches.stage(job,tag,"reviewing"):
         if changed := view_fallback.targets(run,plan,item):
@@ -169,7 +172,8 @@ def drive(studio,run,job,flow,instruction="",edits=None):
                 quality = image_review.summary(run,plan,item,target,
                     impact_limit=job.data["automation"]["impactLimit"]) or {}
                 if quality.get("checked") and quality.get("scored"):
-                    failures = [dict(cause=i["code"],evidence=i["message"],fix=quality["prompt"],
+                    failures = [dict(cause=i["code"],root=i.get("root"),origin=i.get("origin"),
+                                     evidence=i["message"],fix=quality["prompt"],
                                      impact=i.get("impact") or 10,scope=quality["repairScope"],
                                      suspect=quality["suspectAsset"]) for i in quality["issues"]]
             if failures:

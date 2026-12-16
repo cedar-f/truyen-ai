@@ -41,6 +41,9 @@ class Provider(test_studio.SampleCodex):
     def status(self, **kwargs):
         return {"state": "connected"}
 
+    def account(self, **kwargs):
+        return self.status()
+
     def generate_image(self, prompt, options, references, **kwargs):
         self.draws.append(prompt)
         if self.on_generate:
@@ -110,13 +113,21 @@ class Provider(test_studio.SampleCodex):
             self.checks.append("image")
             result = dict(issues=[], notes=[], prompt="", edit_instruction_en="", suspect_asset_id="",
                           repair_scope="NONE",scores=dict.fromkeys(image_review.PLACE_WEIGHTS,9), mismatch="")
-        elif schema == image_review.BODY_SCHEMA:
+        elif schema in (image_review.BODY_SCHEMA,image_review.FRAME_BODY_SCHEMA):
             from truyen_ai import anatomy
             data = self.turn(prompt,options,schema=image_review.SCORED_REVIEW_SCHEMA,emit=emit,**kwargs)
             result = json.loads(data["text"])
             who, _ = json.JSONDecoder().raw_decode(prompt.split(anatomy.CHECK)[-1])
             result["bodies"] = [dict(actor=key,evidence="Trục vai đúng",**dict.fromkeys(anatomy.PARTS,"ok"))
                                 for key in who]
+            if schema==image_review.FRAME_BODY_SCHEMA:
+                for issue in result["issues"]:
+                    issue.update(root="pose",origin="technical")
+        elif schema == image_review.FRAME_SCHEMA:
+            data=self.turn(prompt,options,schema=image_review.SCORED_REVIEW_SCHEMA,emit=emit,**kwargs)
+            result=json.loads(data["text"])
+            for issue in result["issues"]:
+                issue.update(root="pose",origin="technical")
         elif schema == image_review.SCORED_REVIEW_SCHEMA:
             self.checks.append("image")
             if self.bad and "Mã việc s001-b01" in prompt and not self.calls:
