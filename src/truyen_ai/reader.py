@@ -310,7 +310,7 @@ def suggest(studio,run,body):
         def perform(job):
             options = studio.provider.options(QA_MODEL,QA_EFFORT)
             with studio.image_batches.stage(job,tag,"generating"):
-                result = job.model_call(studio.provider,dict(model=studio.provider.image_model),
+                result = job.model_call(studio.provider,dict(model=getattr(studio.provider,"image_model",options.get("model"))),
                     "Biên tập "+tag,lambda emit:studio.provider.generate_image(
                     prompt,options,[run.store.asset(f) for f in files],size=target,emit=emit,
                     timeout=studio._ai_timeout(run,job),cancel=job.cancel))

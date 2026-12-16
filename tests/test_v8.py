@@ -113,3 +113,67 @@ class Production(unittest.TestCase):
         with self.assertRaises(StoryError):
             reader.apply(run,dict(action="replace",id=tag,revision=other["revision"],file="../x.png"))
         self.assertEqual(fx.synth.call_count,1)
+
+    def test_ai_candidate_keeps_sealed_image(self):
+        from truyen_ai import reader
+        fx=self.fx
+        fx.wait("waiting")
+        run=fx.run
+        plan=run.plan()
+        row=reader.timeline(plan)[0]
+        request=dict(action="replace",id=row["id"],revision=run.image_plan_hash(plan),
+                     instruction="Giữ bờ sông, thêm gợn nước",patch=True)
+        done=fx.fx.wait_job(reader.suggest(fx.studio,run,request))
+        self.assertEqual(done["state"],"done",done["message"])
+        self.assertEqual(plan,run.plan())
+        self.assertIn(done["value"]["variant"],reader.versions(run,row["base"]))
+        reader.apply(run,dict(request,file=done["value"]["variant"],anchor=True))
+        self.assertEqual(c.timeline(run.plan(),1)[0]["file"],done["value"]["variant"])
+
+    def test_editor_ui(self):
+        from importlib.util import find_spec
+        if not find_spec("playwright"):
+            self.skipTest("Requires local browser")
+        from playwright.sync_api import sync_playwright, expect
+        from threading import Thread
+        from truyen_ai.web import StudioHTTP
+        from truyen_ai import reader
+        fx=self.fx
+        fx.wait("waiting")
+        fx.studio.router_config=SimpleNamespace(enabled=True,has_key=True,url="")
+        original=fx.run.plan()
+        row=reader.timeline(original)[0]
+        server=StudioHTTP(fx.studio,0)
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(channel="msedge",headless=True)
+            try:
+                page=browser.new_page()
+                page.set_default_timeout(7000)
+                errors=[]
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                for path in ("account","gemini/account"):
+                    page.route("**/api/"+path,lambda route:route.fulfill(json={"state":"signed-out"}))
+                page.goto(server.url,wait_until="domcontentloaded")
+                loc=page.locator
+                loc('[data-action="scope"][data-value="3"]').first.click()
+                loc('.flow3-tabs [data-value="reader"]').click()
+                expect(loc('#director-progress [data-action="flow3-preview"]')).to_have_text("Tiếp tục")
+                loc('[data-action="reader-edit"][data-value^="insert"]').click()
+                loc('[data-form="reader-editor"] [name=file]').set_input_files(str(fx.run.store.asset(row["file"])))
+                loc('button[value="upload"]').click()
+                expect(loc("#reader-choice option")).to_have_count(2)
+                loc('[data-action="reader-edit"][data-value^="delete"]').click()
+                loc('button[value="delete"]').click()
+                expect(loc("#reader-choice option")).to_have_count(1)
+                loc('[data-action="reader-undo"]').click()
+                expect(loc("#reader-choice option")).to_have_count(2)
+                loc('[data-action="reader-undo"]').click()
+                expect(loc("#reader-choice option")).to_have_count(1)
+                self.assertEqual(original,fx.run.plan())
+                self.assertFalse(errors)
+                self.assertEqual(fx.synth.call_count,0)
+            finally:
+                browser.close()

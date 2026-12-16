@@ -13,6 +13,11 @@ from truyen_ai.web import StudioHTTP
 
 class DesignProvider(preview.Provider):
     def turn(self,prompt,options,*,schema=None,emit,**kwargs):
+        from truyen_ai import continuity, production
+        if schema==continuity.PREFLIGHT:
+            return dict(text=json.dumps(dict(summary="OK",links=[],problems=[])))
+        if schema==production.DECISION:
+            return dict(text=json.dumps(dict(evidence="Cô đợi đò",notes=[],issues=[])))
         if schema==world_bible.SCHEMA:
             return dict(text=json.dumps(dict(facts=[dict(subject="Mây",detail="Cô đợi đò.",source="s001",
                         kind="character",known_by=[],period="nay",status="explicit")])))
@@ -42,7 +47,7 @@ class Migration(unittest.TestCase):
         self.studio.provider=self.fixture.provider=DesignProvider()
         from types import SimpleNamespace
         self.studio.router_config=SimpleNamespace(enabled=True)
-        self.fixture.wait()
+        self.fixture.wait(stopAtReader=False)
         self.fixture.assert_preview()
         self.assertEqual(self.run.plan()["direction"]["version"],7)
         self.assertEqual(world_bible.dashboard(self.run)["docs"],1)

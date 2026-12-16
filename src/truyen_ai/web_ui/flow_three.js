@@ -6,7 +6,7 @@ const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ 
   "Director đang sửa":"running","Cần bạn xử lý":"waiting"};
 const workspaces={storyboard:"Storyboard",assets:"Tài sản",frames:"Khung và kiểm định",reader:"Đọc truyện",output:"Bản dựng",work:"Các bước sản xuất"};
 
-export function productionBar(data, job, busy, tab, passage) {
+export function productionBar(data, job, busy, tab, passage, stopAtReader=true) {
   if (!data?.narrativeHandoff || !data.directorLimits) return "";
   if (live(passage) && passage.imageBatch==="passage") {
     const p=passage.value;
@@ -24,7 +24,7 @@ export function productionBar(data, job, busy, tab, passage) {
   const complete=checked("render") && !active;
   const sequence=data.sequenceReview;
   const stages=[["Storyboard",checked("art")],["Tài sản",checked("approve-characters")&&checked("approve-sets")],
-    ["Khung truyện",checked("gemini")],["Liên kết",!!sequence?.frames&&!sequence.issues.length],
+    ["Khung truyện",checked("gemini")],["Liên kết",!!sequence?.frames||!!sequence?.error],
     ["Giọng đọc",checked("voice")],["Dựng video",complete]];
   const pending=stages.findIndex(([,done])=>!done);
   const stage=active?({art:0,sequence:3,voice:4,render:5})[auto.stage]??pending:pending;
@@ -38,16 +38,20 @@ export function productionBar(data, job, busy, tab, passage) {
   const held=resume?Object.entries(auto.directorHolds||{}).filter(([tag])=>
     !all.some(item=>item.id===tag&&item.directorLocked&&item.status==="Đã duyệt")):[];
   const need=active&&auto.stopRequested;
+  const reading=resume&&auto.readerReady;
+  const mode=!complete&&!active&&!resume?'<select id="reader-mode" aria-label="Điểm dừng tự động">'+
+    option("reader","Dừng ở Đọc truyện",stopAtReader?"reader":"preview")+option("preview","Đến bản xem thử",stopAtReader?"reader":"preview")+'</select>':"";
   const main=active?button(need?"Đang dừng…":"Tạm dừng","pause-job","",auto.id,!!need):
     complete?(tab==="output"?"":button("Xem bản dựng","flow3-tab","primary","output")):
-    button(resume?"Tiếp tục":"Chạy tự động đến bản xem thử","flow3-preview","primary",resume?auto.id:"",busy);
+    button(resume?"Tiếp tục":stopAtReader?"Chạy đến Đọc truyện":"Chạy tự động đến bản xem thử","flow3-preview","primary",resume?auto.id:"",busy);
   const count=all.length?("Đã duyệt "+approved+"/"+all.length+" khung"):"Kịch bản đã duyệt";
   const title=complete?(checked("approve-video")?"Đã bàn giao video":"Đã dựng video · Chờ bạn duyệt"):
-    held.length?"Cần bạn xử lý · "+held.length+" ảnh":resume?({paused:"Đã tạm dừng",error:"Có lỗi",waiting:"Đang chờ",cancelled:"Đã hủy"})[auto.state]:count;
-  let status=complete||resume?count:"Tự tạo ảnh, kiểm định, sửa lỗi, tạo giọng và dựng video";
+    reading?"Đọc truyện · Chờ bạn biên tập":held.length?"Cần bạn xử lý · "+held.length+" ảnh":resume?({paused:"Đã tạm dừng",error:"Có lỗi",waiting:"Đang chờ",cancelled:"Đã hủy"})[auto.state]:count;
+  let status=reading?"Bấm Tiếp tục để tạo giọng và dựng bản xem thử":complete||resume?count:
+    stopAtReader?"Chốt từng ảnh và dừng trước khi tạo giọng":"Tạo ảnh, kiểm định, tạo giọng và dựng video";
   if (active) {
     status=need?"Đợi tác vụ đang chạy kết thúc an toàn":auto.stage==="director"&&auto.directorCurrent?
-      "Director đang xử lý "+auto.directorCurrent:progress?.type==="image"?
+      "Director · "+auto.directorCurrent:progress?.type==="image"?
       "Đang tạo "+progress.generating.length+" · Đang kiểm định "+progress.reviewing.length:
       auto.stage==="sequence"?"Đang kiểm tra liên kết giữa các khung":
       (auto.stepTitle||"Đang khởi động")+(progress?.total?" · "+progress.completed+"/"+progress.total:"");
@@ -55,15 +59,13 @@ export function productionBar(data, job, busy, tab, passage) {
   const changes=data.images.filter(item=>item.directorHistory?.length);
   const links=changes.length?button("Director đã sửa "+changes.length+" ảnh","director-log","small"):"";
   return '<div class="director-top"><div><strong>'+h(title)+'</strong><p class="muted">'+h(status)+'</p></div>'+
-    '<div class="actions">'+links+main+'</div></div>'+
+    '<div class="actions">'+links+mode+(reading&&tab!=="reader"?button("Mở Đọc truyện","flow3-tab","","reader"):"")+main+'</div></div>'+
     (all.length?'<progress aria-label="Khung đã duyệt" value="'+approved+'" max="'+all.length+'"></progress>':'')+
     '<div class="director-rail">'+rail+'</div>'+
     (held.length?'<div class="director-hold">'+held.map(([tag,note])=>'<div>'+
       button(tag,"director-open","small",tag)+'<span>'+h(note)+'</span></div>').join("")+'</div>':
       resume&&auto.message?'<p class="director-hold">'+h(auto.message)+'</p>':"")+
-    (!active&&!complete&&!resume?'<p class="muted director-note">ChatGPT qua 9Router · Director đổi phương án tối đa '+
-      h(data.directorLimits.perImage)+' lần mỗi ảnh, thêm 1 lần cho toàn cảnh lỗi bố cục lặp lại hoặc để khớp tư thế với ảnh đã khóa. Tối đa '+
-      h(data.directorLimits.perRun)+' lượt mỗi lần chạy. Bạn duyệt video cuối.</p>':"");
+    (!active&&!complete&&!resume?'<p class="muted director-note">ChatGPT qua 9Router · Từng khung được kiểm định, kiểm tra mạch truyện rồi khóa trước khi tạo khung tiếp theo. Bạn duyệt video cuối.</p>':"");
 }
 
 export function directorLog(data) {
@@ -132,24 +134,55 @@ function openStep(label, action, tag="", extra="small") {
 
 // The server builds storyboard in render order. Its narration contains the exact
 // slice spoken over each frame, including lines split across multiple shots.
+function anchorList(scene) {
+  if (!scene.links?.length) return "";
+  return '<details class="reader-notes"><summary>Mốc liên kết · '+scene.links.length+'</summary>'+
+    scene.links.map(link=>'<div class="reader-anchor">'+(link.image?'<a href="'+h(link.image)+'" target="_blank" rel="noopener">'+
+      '<img loading="lazy" src="'+h(link.image)+'" alt=""></a>':"")+'<div><strong>Chương '+h(link.chapter)+' · '+h(link.id)+'</strong>'+
+      (link.keep?'<p>Giữ '+h(link.keep)+'</p>':"")+(link.change?'<p>Thay đổi '+h(link.change)+'</p>':"")+'</div></div>').join("")+'</details>';
+}
 function chapterReader(data,state) {
-  const frames=data.storyboard||[];
+  const originals=new Map((data.storyboard||[]).map(s=>[s.scene_id,s]));
+  const reader=data.reader;
+  const frames=reader?.frames?.length?reader.frames.map(r=>({...originals.get(r.base),scene_id:r.id,narration:r.text,row:r})):data.storyboard||[];
   if (!frames.length) return empty("Chưa có khung truyện","Mở lại sau khi chương có storyboard.");
-  const scene=frames.find(row=>row.scene_id===state.reading)||frames[0];
-  const id=scene.scene_id;
-  const photo=data.images.find(item=>item.kind==="shot"&&item.id===id);
-  const art=photo?.image&&!photo.needs_regeneration&&photo.status!=="Cần tạo lại";
-  const choices=frames.map(row=>option(row.scene_id,row.scene_id+" · "+row.title,id)).join("");
+  const scene=frames.find(s=>s.scene_id===state.reading)||frames[0];
+  const id=scene.scene_id, row=scene.row, base=row?.base||id;
+  const photo=data.images.find(item=>item.kind==="shot"&&item.id===base);
+  const art=row?.edited?row.image:photo?.image&&!photo.needs_regeneration&&photo.status!=="Cần tạo lại"?photo.image:"";
+  const report=data.sequenceReview||{};
+  const notes=[...(report.suggestions||[]),...(report.issues||[])];
+  const flagged=new Set(notes.map(n=>n.frame));
+  const choices=frames.map((s,i)=>option(s.scene_id,(i+1)+". "+s.scene_id+" · "+s.title+(flagged.has(s.row?.base||s.scene_id)?" · Góp ý":""),id)).join("");
+  const decision=reader?.decisions?.[base];
   const text=scene.narration?.trim();
+  const editing=row&&data.readerEnabled&&!live(data.flowJob)&&!live(data.imageJob);
+  const i=frames.indexOf(scene);
+  const strip=row?'<div class="reader-strip" aria-label="Các khung lân cận">'+frames.slice(Math.max(0,i-3),i+4).map(s=>
+    '<button type="button" data-action="read-frame" data-value="'+h(s.scene_id)+'" aria-pressed="'+(id===s.scene_id)+'" title="'+h(s.scene_id)+'">'+
+    (s.row.image?'<img loading="lazy" alt="'+h(s.scene_id)+'" src="'+h(s.row.image)+'">':h(s.scene_id))+'</button>').join("")+'</div>':"";
+  const tools=editing?'<div class="reader-tools"><div class="actions">'+
+    button("Thay ảnh","reader-edit","primary","replace|"+id)+button("Chèn ảnh","reader-edit","","insert|"+id,!row.cut)+
+    button("Xóa ảnh","reader-edit","","delete|"+id,!row.previous&&!row.following)+
+    button("Hoàn tác"+(reader.history.length?" ("+reader.history.length+")":""),"reader-undo","",id,!reader.history.length)+'</div>'+
+    '<small>'+(row.edited?"Đã biên tập · ":"")+(row.previous||row.following?"Giữ nguyên lời khi xóa":"Ảnh duy nhất của cảnh · Chỉ thay hoặc chèn")+'</small></div>':"";
+  const summary=notes.length?'<details class="reader-notes"><summary>Góp ý toàn chương · '+notes.length+(reader?.history.length?' · Trước biên tập':'')+'</summary>'+
+    notes.map(n=>'<div class="reader-anchor">'+button(n.frame,"read-frame","small",n.frame,!frames.some(f=>f.scene_id===n.frame))+
+      '<div>'+h(n.evidence)+' '+h(n.fix)+'</div></div>').join("")+'</details>':"";
   return '<section class="panel chapter-reader" aria-label="Đọc truyện theo thứ tự video">'+
     '<header class="reader-tools"><select id="reader-choice" aria-label="Chọn khung để đọc">'+choices+'</select>'+
-      imagePager(frames.map(row=>row.scene_id),id,"read-frame","Lật trang truyện")+'</header>'+
+      imagePager(frames.map(s=>s.scene_id),id,"read-frame","Lật trang truyện")+'</header>'+
     '<figure class="reader-page" aria-live="polite" aria-atomic="true">'+
-      (art?'<a class="reader-picture" href="'+h(photo.image)+'" target="_blank" rel="noopener">'+
-          '<img alt="'+h(id+" · "+scene.title)+'" src="'+h(photo.image)+'"></a>':
+      (art?'<a class="reader-picture" href="'+h(art)+'" target="_blank" rel="noopener">'+
+          '<img alt="'+h(id+" · "+scene.title)+'" src="'+h(art)+'"></a>':
         '<div class="reader-picture reader-missing">'+h(photo?.image?"Đang chờ ảnh thay thế":"Chưa có ảnh cho khung này")+'</div>')+
       '<figcaption>'+(text?h(text):'<span class="muted">Khung không lời</span>')+'</figcaption></figure>'+
-    '<footer><small>Dùng phím ← → để chuyển khung</small><small>Chỉ xem · Không cần duyệt</small></footer></section>';
+    '<footer><small>Dùng phím ← → để chuyển khung</small><small>'+(row?(row.exact?"Theo giọng đọc":"Ước tính")+" · "+row.seconds.toFixed(2)+" giây":"Chỉ xem · Không cần duyệt")+'</small></footer>'+
+    tools+strip+(report.error?'<p class="reader-notes">Báo cáo chưa hoàn tất · '+h(report.error)+'</p>':"")+
+    notes.filter(n=>n.frame===base).map(n=>'<p class="reader-notes"><strong>Góp ý ảnh gốc</strong> '+h(n.evidence)+' '+h(n.fix)+'</p>').join("")+
+    (decision&&!row?.edited?'<details class="reader-notes"><summary>Director · Lý do chốt</summary><p>'+h(decision.evidence)+'</p>'+
+      [...decision.notes,...decision.issues.map(n=>n.evidence)].map(n=>'<p>'+h(n)+'</p>').join("")+'</details>':"")+
+    anchorList(scene)+summary+'</section>';
 }
 function storyboardList(rows, selected, filter) {
   return field("Trạng thái khung",'<select id="flow3-filter">'+option("","Tất cả",filter)+
@@ -307,7 +340,7 @@ function sceneDetails(row,data,frames,state,rows) {
     button("Đọc từ đây","reader-start","small",scene.scene_id)+'</div>'+
     '<header><h3>'+h(scene.scene_id+" · "+scene.title)+'</h3><p class="media-title">'+
     statusIcon(statuses[status]||"waiting",status,true)+' '+h(status)+'</p></header>'+
-    directorLock(data,photo)+(frames?reviewHistory(photo,state):"")+
+    anchorList(scene)+directorLock(data,photo)+(frames?reviewHistory(photo,state):"")+
     (frames&&photo?.image&&!photo.directorHistory?.length?'<div class="gallery-models">'+image(photo.image,"Ảnh hiện tại")+
       image(photo.repairBefore,"Trước khi sửa")+image(photo.repairRejected,"Bản thử bị loại")+'</div>':"")+
     '<p class="muted">'+h([scene.location,scene.timeline,scene.segment_id].filter(Boolean).join(" · "))+'</p>'+

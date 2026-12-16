@@ -1644,7 +1644,8 @@ class ChapterRun:
         current = self.job(fresh, job_id)
         if self.store.asset(current["file"]) != saved or self.job_status(fresh, current) != "Chờ duyệt":
             raise StoryError("Ảnh hồi tưởng vừa thay đổi. Mở khung để chọn lại nguồn.")
-        self.approve_image(job_id, expected_revision=self.image_request(fresh, current)["revision"])
+        if not fresh.get("continuity"):
+            self.approve_image(job_id, expected_revision=self.image_request(fresh, current)["revision"])
         return True
 
     def save_landmarks(self, tag, revision, lines):

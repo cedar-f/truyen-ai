@@ -2102,6 +2102,8 @@ class Studio:
             if item["kind"] == "shot" and run.reuse_recall(tag):
                 job.cache_hit()
                 job.log(f"Dùng lại khung hồi tưởng đã duyệt · {tag}")
+                if plan.get("continuity"):
+                    return self._auto_image(run,job,tag,options,target,guidance,edit,director_issues=director_issues)
                 return ""
             revision = run.image_request(plan, item)["revision"]
             request, references = self._image_inputs(run, plan, item, revision)

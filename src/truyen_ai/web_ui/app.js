@@ -949,6 +949,70 @@ function showReader(id) {
   }
 }
 
+async function openReaderEdit(choice, draft={}) {
+  const [op,id]=choice.split("|"), key=chapterKey(), rev=app.data.artRevision;
+  const row=app.data.reader?.frames?.find(r=>r.id===id);
+  if (!row || !app.data.readerEnabled) throw Error("Chờ chốt xong ảnh của chương.");
+  const versions=op==="delete"?[]:await request("/api/reader-versions?"+query(context({id:row.base})));
+  if (key!==chapterKey()||app.data.artRevision!==rev) return;
+  const title={replace:"Thay ảnh",insert:"Chèn ảnh",delete:"Xóa ảnh"}[op];
+  const tokens=row.text.trim().split(/\s+/);
+  const split=op==="insert"?field("Vị trí ảnh mới",'<select name="place">'+option("after","Sau ảnh này",draft.before?"before":"after")+
+    option("before","Trước ảnh này",draft.before?"before":"after")+'</select>')+
+    field("Điểm chuyển giữa hai ảnh",'<select name="cut">'+tokens.slice(1).map((_,i)=>option(i+1,
+      tokens.slice(Math.max(0,i-3),i+1).join(" ")+"  |  "+tokens.slice(i+1,i+5).join(" "),draft.cut||row.cut)).join("")+'</select>'):"";
+  const pick=versions.length?'<details class="reader-versions"'+(draft.variant?" open":"")+'><summary>Phiên bản đã lưu · '+versions.length+'</summary>'+
+    '<div class="reader-grid">'+versions.map((v,i)=>'<label><img src="'+h(v.image)+'" loading="lazy" alt="">'+
+    '<span><input type="radio" name="variant" value="'+h(v.file)+'"'+(draft.variant===v.file?' checked':'')+'>'+
+    (v.image===row.image?"Đang dùng":draft.variant===v.file?"AI vừa tạo":"Bản "+(versions.length-i))+'</span></label>').join("")+'</div>'+
+    '<button class="button primary" type="submit" value="version">Áp dụng phiên bản</button></details>':"";
+  const source=op==="delete"?field("Chuyển nguyên lời và thời lượng sang",'<select name="receive">'+
+    (row.previous?option("previous","Ảnh trước","previous"):"")+(row.following?option("next","Ảnh sau",row.previous?"":"next"):"")+
+    '</select>')+'<button class="button primary" type="submit" value="delete">Xóa khỏi bản dựng</button>':
+    '<label><input name="anchor" type="checkbox"'+(draft.anchor?" checked":"")+'> Dùng ảnh mới làm mốc cho chương sau</label>'+
+    pick+'<div class="reader-input">'+field("Ảnh từ máy",'<input type="file" name="file" accept=".png,.jpg,.jpeg,.webp">')+
+      '<button type="submit" value="upload" class="button">Áp dụng tệp</button></div>'+
+    field("Yêu cầu cho ChatGPT qua 9Router",'<textarea name="instruction" rows="3" maxlength="8000" placeholder="Mô tả phần cần sửa hoặc khoảnh khắc cần chèn">'+h(draft.instruction||"")+'</textarea>')+
+    '<div class="actions">'+(op==="replace"?'<button class="button" value="patch" type="submit">AI sửa ảnh</button>':"")+
+    '<button class="button" value="generate" type="submit">AI tạo ảnh mới</button></div>'+
+    '<small>AI lưu ảnh đề xuất trong Phiên bản. Bạn chọn áp dụng sau khi xem. Ảnh tự chọn sẽ vào bản dựng ngay, không kiểm định lại.</small>';
+  showDialog(title+" · "+id,'<form class="stack" data-form="reader-editor" data-id="'+h(id)+'" data-op="'+op+
+    '" data-chapter-key="'+h(key)+'" data-revision="'+h(rev)+'">'+
+    '<div class="reader-anchor"><img alt="" src="'+h(row.image)+'"><div>'+h(row.text)+'</div></div>'+
+    (row.affected.length?'<small>Các khung dùng mốc gốc vẫn được giữ nguyên · '+h(row.affected.join(", "))+'</small>':"")+
+    split+source+'</form>');
+}
+
+async function applyReaderEdit(form,values,method) {
+  const key=chapterKey(), {id,op,revision}=form.dataset;
+  if (form.dataset.chapterKey!==key || revision!==app.data.artRevision) throw Error("Bản dựng đã đổi. Mở lại ảnh cần sửa.");
+  const body={id,action:op,revision,before:values.place==="before",anchor:!!values.anchor,
+    toNext:values.receive==="next",cut:Number(values.cut||0)};
+  let result;
+  if (method==="upload") {
+    if (!values.file?.size || values.file.size>48*1024*1024) throw Error("Chọn một tệp ảnh tối đa 48 MB.");
+    result=await request("/api/upload?"+query(context({...body,kind:"reader",name:values.file.name,
+      before:body.before?"1":"0",anchor:body.anchor?"1":"0"})),{body:values.file,raw:true});
+  } else if (method==="generate"||method==="patch") {
+    const proposal={...body,patch:method==="patch",instruction:values.instruction.trim()};
+    if (!proposal.instruction) throw Error("Nhập yêu cầu cho AI.");
+    const job=await action("reader-ai",proposal);
+    if (chapterKey()!==key) return;
+    currentFlow3().proposal={...proposal,job:job.id};
+    modal.close();
+    applyJob(job);
+    notice("Đang tạo đề xuất. Bản dựng vẫn giữ nguyên.");
+    return;
+  } else {
+    if (method!=="delete"&&!values.variant) throw Error("Chọn phiên bản cần áp dụng.");
+    result=await action("reader-edit",{...body,file:values.variant});
+  }
+  if (chapterKey()!==key) return;
+  modal.close();
+  await loadView();
+  if (chapterKey()===key) showReader(result.id);
+}
+
 function browseAssets(url) {
   const images=new Map();
   for (const img of document.querySelectorAll("#asset-list .gallery-sample img")) {
@@ -1064,7 +1128,7 @@ function refreshActivity() {
   const director=$("#director-progress");
   if (director) {
     const busy=[app.flowJob,app.imageJob,app.repairJob,app.researchJob,app.voiceJob].some(live)||app.ui.startingPreview;
-    const markup=productionBar(app.data,app.flowJob,busy,currentFlow3().tab,app.imageJob);
+    const markup=productionBar(app.data,app.flowJob,busy,currentFlow3().tab,app.imageJob,currentFlow3().stopAtReader!==false);
     if (director.lastMarkup!==markup) {
       director.innerHTML=markup;
       director.lastMarkup=markup;
@@ -1306,7 +1370,7 @@ async function startPreview(resumeId="") {
   ui.startingPreview=true;
   refreshActivity();
   try {
-    await startFlow("",{resume:!!resumeId,automation:{scriptRevision:app.data.scriptRevision}});
+    await startFlow("",{resume:!!resumeId,automation:{scriptRevision:app.data.scriptRevision,stopAtReader:currentFlow3().stopAtReader!==false}});
   } finally {
     ui.startingPreview=false;
     refreshActivity();
@@ -1447,6 +1511,14 @@ function applyJob(job, auditionRequested=false) {
     return;
   }
   if (!live(job)) {
+    if (job.kind==="image" && currentFlow3().proposal?.job===job.id) {
+      const {proposal}=currentFlow3();
+      delete currentFlow3().proposal;
+      if (job.state==="done" && job.value?.variant && !modal.open && app.scope==="3" &&
+          currentFlow3().tab==="reader" && proposal.revision===app.data.artRevision) {
+        openReaderEdit(proposal.action+"|"+proposal.id,{...proposal,variant:job.value.variant}).catch(e=>notice(e.message,true));
+      } else notice(job.message,job.state==="error");
+    }
     if (job.kind==="research" && previous?.id===job.id && live(previous)) {
       notice(job.message||"Đã lưu hồ sơ tạo hình.",job.state==="error");
     }
@@ -1821,6 +1893,14 @@ async function click(actionName, choice) {
       break;
     }
     case "asset-browse": browseAssets(choice); break;
+    case "reader-edit": await openReaderEdit(choice); break;
+    case "reader-undo": {
+      const origin=chapterKey();
+      const changed=await action("reader-edit",{action:"undo",revision:app.data.artRevision});
+      if (origin===chapterKey()) await loadView();
+      if (origin===chapterKey()) showReader(changed.id);
+      break;
+    }
     case "reader-start":
     case "read-frame": showReader(choice); break;
     case "flow3-tab":
@@ -2414,6 +2494,7 @@ async function submit(form, submitter) {
   const formData=new FormData(form);
   const values=Object.fromEntries(formData);
   switch(form.dataset.form) {
+    case "reader-editor": await applyReaderEdit(form,values,submitter?.value);break;
     case "wb-search": await openBible(0,values.q,values.kind);break;
     case "combat-settings": {
       const key=chapterKey();
@@ -2907,6 +2988,10 @@ document.addEventListener("change",async event=>{
   if (field.id==="source-file" && field.files[0]) {
     try {$("#source-text").value=await field.files[0].text();}
     catch(error){notice(error.message,true);}
+  }
+  if (field.id==="reader-mode") {
+    currentFlow3().stopAtReader=field.value==="reader";
+    refreshActivity();
   }
   if (field.id==="reader-choice") showReader(field.value);
   if (field.id==="image-choice") {

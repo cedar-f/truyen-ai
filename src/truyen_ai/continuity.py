@@ -189,7 +189,7 @@ def install(run,agent=None):
 
 
 def links(plan,tag):
-    c = plan.get("continuity",{})
+    c = (plan or {}).get("continuity",{})
     if not c:
         return []
     local = {i["id"]:i for i in plan["jobs"]}
