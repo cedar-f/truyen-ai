@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.7
+# Truyện AI Studio v7.8
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,13 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Quy mô và hình thể 7.8
+
+- World Bible → Quy mô sự kiện và thần thông hiển thị trích đoạn, ý nghĩa, mốc tỷ lệ, cơ chế, phản ứng và dấu vết. Flow 3 → Storyboard cũng hiển thị các quyết định này theo khung. Sáu mức quy mô mô tả ảnh hưởng của hành động, tách riêng khỏi cấp năng lực.
+- Khi có EPUB cùng chương, cùng vị trí và đủ trùng khớp, Studio dùng các đoạn liên quan để kiểm tra chủ ý và hệ quả ở bước kịch bản. Xung đột nghiêm trọng giữa hai nguồn cần người dùng quyết định. Truyện sáng tác mới và chế độ không kế thừa bỏ qua đối chiếu này.
+- Flow 3 → Khung và kiểm định → Kiểm tra hình thể hiển thị từng vai cho ảnh Director tạo mới. Cảnh động dùng bốn vùng cắt từ ảnh gốc. Tư thế khó hoặc có nghi vấn được đối chiếu độc lập nếu cần. Không duyệt khi còn lỗi giải phẫu hoặc báo cáo thiếu. Ảnh cũ giữ nguyên kết quả đã duyệt.
+- Khung con chỉ kế thừa chuyển bối cảnh ở nhịp đầu. Nếu đã đổi phương án góc phụ mà vẫn lỗi, Director có thể dàn lại các khung chưa duyệt từ nền chính. Giữ nguyên các ảnh và chỉ dẫn đã khóa. Mọi khung thay thế cần được vẽ và duyệt lại trước khi dựng.
 
 ### Đạo diễn không gian 7.7
 

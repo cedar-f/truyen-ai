@@ -28,7 +28,8 @@ phát động, tích tụ, tác động và kết quả theo lời, gộp nếu 
 BOARD = """Dữ liệu event là thiết kế chung. Chỉ đưa vào action phần xảy ra đúng khoảnh khắc.
 Giữ chủ ý của nhân vật, phân biệt sự cố với hành động cứu nguy. Khi quy mô lớn, ít nhất một đại cảnh
 có mốc so sánh, phạm vi tác động, phản ứng và dấu vết đúng lúc. Cho phép người nhỏ trong khung rộng.
-Đặc tả vẫn cần liên kết ánh sáng, chuyển động với đại cảnh. Không dùng nền có sẵn kết quả trước lúc xảy ra.
+Đặc tả vẫn cần liên kết ánh sáng, chuyển động với đại cảnh. Khi lời đã xác nhận kết quả cuối,
+đối chiếu khung kết với nguyên nhân, sửa chỉ dẫn cấm thể hiện kết quả đã xảy ra kể cả trong lời bình. Không dùng nền có sẵn kết quả trước lúc xảy ra.
 Kiểm tra tư thế riêng từng vai trước khi vẽ. Trong blocking nêu hướng đầu-vai-hông, đường đi hai tay,
 điểm tựa, trọng tâm và phần khuất khi liên quan. Không ép thấy đủ chi. Chọn lại góc máy hoặc xoay cả thân
 nếu không thể thực hiện. Phân biệt vật đeo với khớp thật. Tôn trọng cấu tạo phi nhân đã duyệt.

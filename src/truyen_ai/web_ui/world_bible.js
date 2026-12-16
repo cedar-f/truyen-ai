@@ -1,4 +1,4 @@
-import {h, button, option, field, callout} from "/panels.js";
+import {eventNotes, h, button, option, field, callout} from "/panels.js";
 
 const names={character:"Nhân vật",relationship:"Quan hệ",event:"Sự kiện",location:"Địa điểm",rule:"Quy luật",
   ability:"Năng lực",script:"Lời đã duyệt",
@@ -140,7 +140,9 @@ export function bibleView(data,chapter,term,kind) {
     button("Sau","wb-page","small",String(data.page+1),data.count<=(data.page+1)*40)+'</div>';
   return '<div id="world-bible" class="stack"><div class="wb-summary"><strong>'+data.docs+' chương đã đọc</strong><span>'+
     data.approved+' kịch bản đã duyệt</span><span>'+data.count+' dữ kiện phù hợp đến chương '+chapter+'</span></div>'+
-    characters(data)+locations(data.visuals?.places)+abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
+    characters(data)+locations(data.visuals?.places)+abilities(data)+
+    (data.visuals?.event_designs?.length?'<details><summary>Quy mô sự kiện và thần thông</summary><p class="muted">Gợi ý dàn dựng theo từng nhịp, tách riêng với dữ kiện đã xác nhận.</p>'+
+      data.visuals.event_designs.map(eventNotes).join("")+'</details>':"")+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
     '<form class="stack" data-form="wb-config"><div class="field-row">'+field("Loại truyện",select("mode",data.modes,s.mode))+
     field("Tác phẩm nền",'<input name="base" maxlength="300" value="'+h(s.base)+'">')+'</div><div class="field-row">'+
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+

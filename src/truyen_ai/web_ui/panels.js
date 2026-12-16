@@ -2,6 +2,30 @@ export const h = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
 
+export function anatomyNotes(quality) {
+  if(!quality?.anatomy?.length) return "";
+  const parts={head:"Đầu và mặt", neck:"Cổ và cột sống", shoulders:"Vai và ngực", left_arm:"Tay trái",
+    right_arm:"Tay phải", hands:"Bàn tay và ngón", pelvis:"Hông và trọng tâm", left_leg:"Chân trái",
+    right_leg:"Chân phải",feet:"Bàn chân",contact:"Điểm tiếp xúc"};
+  const groups={error:"Cần sửa",uncertain:"Cần xem",hidden:"Khuất hoặc không áp dụng",ok:"Đạt"};
+  return '<details class="stage-notes"><summary>Kiểm tra hình thể · '+quality.anatomy.length+' vai'+
+    (quality.cropCount?' · '+h(quality.cropCount)+' vùng cắt':'')+(quality.secondOpinion?' · Đã đối chiếu độc lập':'')+'</summary>'+
+    quality.anatomy.map(r=>'<p><b>'+h(r.name)+'</b> · '+h(r.evidence)+'</p>'+
+      Object.entries(groups).map(([state,title])=>{
+        const names=Object.keys(parts).filter(k=>r[k]===state).map(k=>parts[k]);
+        return names.length?'<p class="'+(state==="error"?"image-issues":"muted")+'"><b>'+title+'</b> · '+names.join(", ")+'</p>':"";
+      }).join("")).join("")+'</details>';
+}
+
+export function eventNotes(e) {
+  if(!e) return "";
+  const levels=["Cá nhân","Khu vực","Chiến trường","Sơn hà","Thiên địa","Vũ trụ"];
+  const fields={quote:"Lời kể",meaning:"Ý nghĩa",anchor:"Mốc tỷ lệ",cause:"Cơ chế",response:"Phản ứng",
+    trace:"Dấu vết",framing:"Gợi ý góc máy",avoid:"Tránh"};
+  return '<details class="stage-notes"><summary>'+h(e.beat)+' · Quy mô '+h(e.scale)+'/6 · '+h(levels[e.scale-1])+' · '+h(e.type)+'</summary>'+
+    Object.entries(fields).filter(([k])=>e[k]).map(([k,title])=>'<p><b>'+title+'</b> · '+h(e[k])+'</p>').join("")+'</details>';
+}
+
 const effortNames = {none:"Không", minimal:"Tối thiểu", low:"Thấp", medium:"Vừa", high:"Cao", xhigh:"Rất cao (xhigh)", max:"Tối đa", ultra:"Ultra"};
 export const states = {done:"Hoàn tất", skipped:"Đã bỏ qua", ready:"Sẵn sàng", waiting:"Cần bạn", blocked:"Chờ đầu vào", running:"Đang chạy", error:"Có lỗi", paused:"Đã dừng để sửa", cancelled:"Đã hủy", published:"Đã duyệt", preview:"Bản xem", history:"Bản trước"};
 export const live = job => !!job && (job.ended === null || ["queued","running"].includes(job.state));
@@ -378,7 +402,7 @@ function qualityPanel(data, ui, job) {
     callout("Kiểm tra lại ảnh tham chiếu đã duyệt · "+quality.suspectAsset,"info"):"";
   return '<section class="image-quality stack'+(issues?" flagged":"")+'"><div class="media-title"><h3>'+h(title)+'</h3>'+
     inspectionStatus+'</div><p class="muted">'+h(size)+'</p>'+
-    (quality.sizeNotice?callout(quality.sizeNotice,"info"):"")+issues+suggestions+notes+comparison+repairSource+
+    (quality.sizeNotice?callout(quality.sizeNotice,"info"):"")+issues+anatomyNotes(quality)+suggestions+notes+comparison+repairSource+
     (current && quality.error?'<p class="muted">'+h(quality.error)+'</p>':"")+correction+
     (current?'<div class="actions">'+button(quality.checked?"Kiểm tra lại bằng ChatGPT":"Kiểm tra bằng ChatGPT","image-audit","small",job.id)+
       button("Chỉ định vùng sửa","edit-image-mask","small",job.id)+
@@ -633,7 +657,7 @@ export function stepForm(data, models, geminiModels, node, scope, editing, sugge
   const executionFirst=!editing && (read || imageAI);
   return '<form class="stack" data-form="step-config">'+
     (executionFirst?"":description)+
-    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.7 · Phân cảnh qua 9Router",settings.artMode||"director")+
+    (art ? field("Cách chuẩn bị prompt",'<select name="artMode">'+option("director","Studio v7.8 · Phân cảnh qua 9Router",settings.artMode||"director")+
       option("offline","Ngoại tuyến · Mỗi cảnh một khung",settings.artMode)+'</select><input type="hidden" name="researchMode" value="saved">')+
       (data.combatSettings&&!editing?'<div class="actions">'+button("Combat Director · Chương "+data.chapter.number,"combat-settings","small")+'</div>':"")+
       field("Mật độ cảnh hành động",'<select name="actionDensity">'+option("normal","Vừa phải · khoảng 2,5–3,5 giây mỗi ảnh",settings.actionDensity||"normal")+

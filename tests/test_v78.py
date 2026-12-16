@@ -113,6 +113,16 @@ class EventPlan(unittest.TestCase):
             with self.assertRaises(spatial.Invalid):
                 event_direction.validate(bad,units)
 
+    def test_change_of_light_does_not_sever_a_continuous_event(self):
+        from truyen_ai import environment
+        rows = [dict(scene_id=k, combat=dict(encounter="same"), continuous=True, timeline="day",
+                     motion=dict(phase=v), environment=dict(light=k))
+                for k,v in [("b1","pause"),("b2","build")]]
+        groups={k:dict(shots=[k]) for k in ("b1","b2")}
+        environment.connect(groups,rows)
+        self.assertEqual(groups["b2"]["previous"],"b1")
+        self.assertTrue(rows[1]["continuous"])
+
     def test_event_limits_and_veto(self):
         event=dict(type="tu bổ",scale=5,anchor="mốc núi",cause="Vá",response="liền trời",trace="vết liền")
         s=dict(event=event,motion=dict(phase="build"))

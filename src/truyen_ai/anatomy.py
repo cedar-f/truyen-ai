@@ -152,6 +152,10 @@ def assess(job, provider, options, timeout, paths, prompt, schema, scene, label)
             # No initial verdict or repair instructions in the second opinion.
             second = job.codex_turn(provider,guide_text+"""
 Phản biện độc lập như họa sĩ chỉnh hình, không biết ý đồ cảnh, vẽ lại bộ xương tưởng tượng từ các mốc người xem thấy.
+Xem trước toàn bộ bóng dáng như độc giả. Nếu nhìn thấy vùng cổ dài gượng hoặc tay như mọc từ ngực,
+kiểm tra xem đường nối đó có thực sự khả thi với vai, giáp và tay áo hay chỉ suy đoán từ phần khuất.
+Giáp bảo vệ vai phải nằm trên chính đầu vai. Nếu một mảng giáp trượt ra trước thân như vòng cổ, che
+khuyết điểm thay vì gắn lên khớp vai thì đánh dấu shoulders=error kể cả khi cổ vẫn nối liền.
 Đo tỉ lệ phần cổ lộ so chiều cao đầu và khoảng từ gáy đến vai thật, bỏ lớp giáp khỏi suy luận. Có phải
 giáp trượt lên dưới hàm thay vai, vai đặt quá xa tai, cổ dài gượng? So độ dài hai bên xương cánh tay,
 phía ngón cái, số ngón và đường nối ống tay. Kiểm từng bàn chân có bị xoắn trên cẳng chân.

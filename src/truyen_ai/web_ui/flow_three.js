@@ -1,4 +1,4 @@
-import {button, chapterHandoff, chapterImageControls, compilerDetails, directorLock, empty, field, h, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
+import {anatomyNotes, eventNotes, button, chapterHandoff, chapterImageControls, compilerDetails, directorLock, empty, field, h, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
 const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
   "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
@@ -286,7 +286,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    directionNotes(scene)+spaceNotes(scene)+characterNotes(scene,photo)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
+    eventNotes(scene.event)+directionNotes(scene)+spaceNotes(scene)+characterNotes(scene,photo)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{
@@ -297,7 +297,7 @@ function sceneDetails(row,data,frames,state) {
         '</p></div>'+button(profile?"Ảnh phụ kiện":"Tạo hồ sơ",profile?"design-boards":"edit-design-profile","small",person.id)+'</li>';
     }).join("")+'</ul>':'<p class="muted">Khung bối cảnh.</p>')+
     referenceList(photo)+
-    (frames?'<h3>Kết quả và kiểm định</h3>'+
+    (frames?'<h3>Kết quả và kiểm định</h3>'+anatomyNotes(quality)+
       (photo?.image&&!photo.directorHistory?.length?'<div class="gallery-models">'+image(photo.image,"Ảnh hiện tại")+image(photo.repairBefore,"Trước khi sửa")+
         image(photo.repairRejected,"Bản thử bị loại")+'</div>':photo?.image?"":'<p class="muted">Chưa có ảnh cho khung này.</p>')+
       (quality?.issues?.length?'<ul class="image-issues">'+quality.issues.map(issue=>'<li>'+h(issue.message)+'</li>').join("")+'</ul>':

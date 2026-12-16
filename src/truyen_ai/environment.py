@@ -27,6 +27,8 @@ thời gian, giữ nhịp lắng cho nội tâm. Không biến lời bình hoặ
 setting trỏ đến id trong sets. Mỗi set cho MỘT khu vực và trạng thái. area là vùng vật lý trong địa
 danh, landmarks là mốc cố định, chất liệu, chiều sâu. light ghi thời điểm và ánh sáng, weather khí
 quyển. state là toàn bộ dấu tích lâu dài sau thay đổi, rỗng để kế thừa cùng khu vực và thời kỳ.
+Khi lời kể xác nhận hành động đã hoàn tất, dành riêng trạng thái kết thúc đúng lúc kể cả khi
+lời bình hoặc hậu quả không có combat. Không kéo dài hư hại đã được khắc phục đến cuối câu chuyện.
 reset chỉ khi có căn cứ rõ ràng trở lại quá khứ, khôi phục hay bắt đầu trạng thái khác hẳn. Không
 xóa dấu vết chỉ vì đổi góc máy. Phân biệt dấu tích với bụi bay, ánh chớp nhất thời. Đổi set khi
 thời điểm, khu vực hoặc hiện trạng đổi đáng kể, dùng lại cùng id cho cùng nền. Giữ nguyên từ ngữ
@@ -174,7 +176,12 @@ def connect(groups, scenes):
         if group and scene.get("continuous") and previous["scene_id"] in endings:
             # A fresh establishing view after an explicit time cut uses its own
             # approved set. Don't import the resting pose or lighting from a past day.
-            if (scene.get("motion", {}).get("phase") == "build"
+            # A change in reflected light during one continuous action is not a time cut.
+            encounter = scene.get("combat", {}).get("encounter")
+            same_event = bool(encounter and encounter == previous.get("combat", {}).get("encounter")
+                              and not scene.get("environment_reset")
+                              and scene.get("timeline")==previous.get("timeline"))
+            if (not same_event and scene.get("motion", {}).get("phase") == "build"
                     and previous.get("motion", {}).get("phase") == "pause"
                     and scene["environment"]["light"] != previous["environment"]["light"]):
                 scene["continuous"] = False
