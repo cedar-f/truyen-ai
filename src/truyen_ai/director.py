@@ -7,7 +7,7 @@ import math
 import wave
 
 from .contracts import TEXT, array, obj
-from . import action_direction, combat, world_bible, character_design, environment, prompt_compiler
+from . import action_direction, combat, world_bible, character_design, environment, prompt_compiler, scene_design
 from .store import StoryError, digest, json_text
 
 FORM = obj(id=TEXT, identity=TEXT, period=TEXT, body=TEXT, wardrobe=TEXT, forbidden=TEXT)
@@ -138,10 +138,12 @@ def direct(run, agent, profiles, *, density="normal"):
     scenes = run.scenes(approved)
     units = beats(run, scenes)
     world = world_plan(run, agent, scenes, profiles)
+    design = {}
     if (world_bible.folder(run) / "memory.sqlite3").exists():
         design = character_design.analyze(run, agent, world, profiles=profiles)
         for row in world["scenes"]:
             row["design"] = character_design.at(design, world, row["id"], row["residents"])
+    scene_design.prepare(run, agent, world, scenes, profiles, design)
     return stage(run, agent, approved, scenes, world, units, density)
 
 
@@ -179,13 +181,13 @@ def stage(run, agent, approved, scenes, world, units, density="normal"):
         context = [{"direction": by_scene[k], "script": scene_map[k]} for k in ids]
         start = units.index(rows[0])
         nearby = [by_scene[units[i]["parent"]] for i in (start-1, start+len(rows)) if 0 <= i < len(units)]
-        prompt = action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
+        prompt = action_direction.GUIDE + combat.CHECK + prompt_compiler.BOARD + scene_design.BOARD + """Đạo diễn storyboard tiếng Việt. Trả đúng một frame cho từng beat, id = beat, đúng thứ tự.
 Chỉ một khoảnh khắc mỗi ảnh ngang 16:9, không ghép, không chữ. Bám vế lời đọc cụ thể, phân biệt kể lại,
 ẩn dụ, nhắc tên với hiện diện thật. Chuyển biến phải nhìn thấy được, tránh lặp pose hoặc cùng cỡ máy.
 camera gồm cỡ, hướng, trục, tiền/hậu cảnh. action mô tả cụ thể đúng hình thể, thần thái, ánh sáng, thời tiết.
 visible liệt kê từng người thấy được, form là id mẫu đúng thời kỳ, blocking là vị trí, hướng thân, mắt,
 tay, tư thế khả thi. props ghi vật, chủ sở hữu, trạng thái theo thời kỳ, kể cả tháo/mất/ngoài khung.
-Khi chưa có dữ kiện ghi 'chưa rõ', không tự buộc tay trống. Minh họa sự kiện kể lại có ý nghĩa thay vì
+Nếu thiếu dữ kiện thì để trống props, không tự buộc tay trống. Minh họa sự kiện kể lại có ý nghĩa thay vì
 dùng nhiều ảnh ánh sáng trừu tượng. Mỗi residents của cảnh BẮT BUỘC hoặc visible hoặc offscreen (mảng ID form khuất/ngoài khung/chưa vào).
 Nếu chỗ của một vai đang ở đó lọt vào khung thì bắt buộc vẽ cả vai, không để ghế trống. Chỉ dùng form có trong
 danh mục. Thiết lập nhân vật trước khi hành động. change ghi thay đổi so với nhịp trước, vào/ra, chuyển cảnh,
@@ -204,7 +206,7 @@ cho tư thế bất khả thi. Gọn, viết như prompt trực tiếp cho họa
         previous = proposals[index-1][-2:] if index else []
         following = proposals[index+1][:2] if index+1 < len(batches) else []
         frames = proposals[index]
-        prompt = action_direction.CHECK + combat.CHECK + prompt_compiler.CHECK + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
+        prompt = action_direction.CHECK + combat.CHECK + prompt_compiler.CHECK + scene_design.BOARD + """Kiểm định storyboard và prompt TRƯỚC khi sinh ảnh. So từng nhịp với lời kể, chuyển tiếp hai đầu,
 trục nhìn và tỷ lệ nhân vật, tuổi/hình thể/quân phục đúng thời điểm, đạo cụ đúng chủ, tư thế tự nhiên.
 Kiểm tra avoid không loại bỏ trọng tâm lời kể, không gán tay trống do thiếu thông tin. Đối chiếu World Bible.
 Mỗi beat phải có một frame cùng id. Mọi residents của cảnh phải có đúng một trạng thái visible (form)
@@ -242,7 +244,7 @@ lặp ảnh vô nghĩa, chỉ dẫn mơ hồ hay sai giải phẫu. Trả correc
     if len(checked) > 1:
         frames, bridges = reconcile(agent, checked, units, world, scene_map)
         checks.extend(bridges)
-    return dict(version=7, edition="7.3", density=density, script_hash=approved["script_hash"], world=world,
+    return dict(version=7, edition="7.4", density=density, script_hash=approved["script_hash"], world=world,
                 units=units, frames=frames, checks=checks, abilities=profiles, combat_options=options)
 
 
@@ -260,7 +262,7 @@ def reconcile(agent, checked, units, world, scene_map):
                     scenes=[{k: scene_map[s][k] for k in ("scene_id", "shot", "location", "timeline")} for s in parents],
                     states=[s for s in world["scenes"] if s["id"] in parents],
                     beats=[units[i] for i in involved], frames=[frames[i] for i in involved])
-        prompt = action_direction.CHECK + combat.CHECK + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
+        prompt = action_direction.CHECK + combat.CHECK + scene_design.BOARD + """Kiểm tra lần cuối các điểm nối cuts SAU khi từng nhóm đã sửa. So cả hai phía theo
 kịch bản gốc, vị trí, tư thế đứng/ngồi/quỳ, người ngoài khung, vật cầm, góc và ánh sáng. Nếu hai phía tự
 đổi tư thế trái nhau, giữ tư thế đã xác lập. Không tự dựng thêm chuyển động để giải thích chỉ dẫn
 tự sinh. Khi chuyển thời gian, tôn trọng thời kỳ mới. Chỉ sửa mâu thuẫn thật ở ID trong cuts, xuất
@@ -295,7 +297,7 @@ def expand(scenes, direction):
         cast, avoid = [], [combat.frame_avoid(frame["avoid"], unit.get("combat"))]
         for actor in frame["visible"]:
             form = forms[actor["form"]]
-            cast.append(dict(name=form["identity"], outfit=form["wardrobe"], props=actor["props"] or "Không",
+            cast.append(dict(name=form["identity"], outfit=form["wardrobe"], props=actor["props"],
                              form=form["id"], blocking=actor["blocking"], body=form["body"]))
             avoid.append(form["forbidden"])
         outside = [forms[k]["identity"] for k in frame["offscreen"]]
@@ -316,6 +318,7 @@ def expand(scenes, direction):
                            layout=setting["layout"], axis=axis, transition=setting["transition"]))
         if unit["beat"] in suppressed:
             result[-1]["omit_hints"] = True
+        scene_design.bind(result[-1], setting)
         if unit.get("environment"):
             result[-1].update({k: unit[k] for k in ("environment", "kind", "intent", "continuous", "performance")})
             result[-1]["motion"] = action_direction.cue(unit)

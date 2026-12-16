@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_director_preview as preview
-from truyen_ai import character_design, director, world_bible, world_migration
+from truyen_ai import character_design, director, world_bible, world_migration, scene_design
 from truyen_ai.store import read_json, StoryError
 from truyen_ai.web import StudioHTTP
 
@@ -19,6 +19,10 @@ class DesignProvider(preview.Provider):
         if schema==character_design.DESIGN:
             return dict(text=json.dumps(dict(forms=[dict(form="A",signature="Áo xanh",accessory="Khăn",
                     effects="Nắng",avoid="Tóc tím",confidence="story")],changes=[],issues=[])))
+        if schema==scene_design.SCHEMA:
+            return dict(text=json.dumps(dict(scenes=[dict(scene="s001",context="journey",intent="Chờ đò")],
+                        looks=[dict(form="A",scenes=["s001"],wardrobe="",accent="Khăn",status="visible",
+                                    source="approved",reason="Theo mẫu")])))
         if schema==director.WORLD:
             assert 'Cô đợi đò.' in prompt
         if schema==director.BOARD:
@@ -43,6 +47,8 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.run.plan()["direction"]["version"],7)
         self.assertEqual(world_bible.dashboard(self.run)["docs"],1)
         self.assertIn("Áo xanh",self.run.plan()["scenes"][0]["world_cues"][0])
+        self.assertEqual(self.run.plan()["scenes"][0]["occasion"]["context"], "journey")
+        self.assertIn("Mây · Chỉ khi lọt hình · Khăn", self.fixture.provider.draws[-1])
         self.assertTrue(list((world_bible.folder(self.run)/"art").glob("*.json")))
 
     def test_world_focused_preview_rechecks_chain_without_redrawing(self):

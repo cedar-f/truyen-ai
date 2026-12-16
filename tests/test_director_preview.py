@@ -9,7 +9,7 @@ import wave
 from PIL import Image
 import test_studio
 from test_workflow import LocalAgentFixture
-from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review
+from truyen_ai import combat, director, director_repair, environment, image_review, media, sequence_review, scene_design
 from truyen_ai.model_suggestions import QA_MODEL, QA_EFFORT
 from truyen_ai.store import StoryError
 from truyen_ai.studio import Studio
@@ -55,6 +55,8 @@ class Provider(test_studio.SampleCodex):
                                       wardrobe="áo xanh", forbidden="áo đỏ")],
                           scenes=[dict(id="s001", layout="bến", axis="trái", transition="vào",
                                        residents=["A"], state="ngồi")])
+        elif schema == scene_design.SCHEMA:
+            result = dict(scenes=[dict(scene="s001", context="journey", intent="Bến đò")], looks=[])
         elif schema == combat.SCHEMA:
             result = dict(profiles=[], encounters=[])
         elif schema == environment.SCRIPT:

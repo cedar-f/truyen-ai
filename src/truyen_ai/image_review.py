@@ -58,6 +58,7 @@ def narrative_checks(run, plan, item):
     if scene.get("motion") and not item.get("custom_prompt"):
         original.pop("shot")
     frame = ""
+    from . import scene_design
     layout = item.get("frame_composition")
     if not layout and item["id"] in plan.get("world_migration",{}).get("changed",[]):
         from .studio_flow import load_flow
@@ -76,6 +77,8 @@ def narrative_checks(run, plan, item):
                   "Trong lịch sử sửa, các con số chỉ là gợi ý, kiểm tra hình ảnh bằng mắt. "
                   "Chặn sai trục, hành động, tỷ lệ kể chuyện, hướng, địa điểm hoặc vật mốc rõ ràng. "
                   "Giữ nguyên tiêu chuẩn giải phẫu và nhận diện.\n")
+    if occasion := scene_design.cues(scene, item):
+        frame += scene_design.REVIEW + "\n".join(occasion) + "\n"
     return frame + """Kiểm tra bằng mắt theo thứ tự ưu tiên sau. Điều bắt buộc là hành động, mạch lời, nội dung gốc,
 phục trang và hình thể đúng thời kỳ, nhân vật và đạo cụ đúng chủ, không gian liên tục với khung trước,
 khớp xương và điểm tựa tự nhiên. Sai các điều này là lỗi chặn. Các mô tả đạo diễn chi tiết bổ sung

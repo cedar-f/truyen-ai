@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import combat, environment
+from . import combat, environment, scene_design
 from .visual_prompts import filter_positive
 
 FORMAT = 3
@@ -84,6 +84,8 @@ class Frame:
                 return "nhân vật và ngoại trang"
         required.extend(("hồ sơ tạo hình", cue) for cue in design)
         required.extend(("World Bible", cue) for cue in scene.get("world_cues", []))
+        if not self.manual:
+            required.extend(("tạo hình theo hoàn cảnh", cue) for cue in scene_design.cues(scene, job))
         for label, value in required:
             if value and (expected := filter_positive(value, language).strip()) and expected not in positive:
                 return label

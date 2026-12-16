@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, style_reference, visual_locks, world_bible
+from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -632,7 +632,8 @@ class ChapterRun:
                     state = {
                         "character_id": key, "name": name, "timeline": timeline, "location": scene["location"],
                         "outfit": cast["outfit"].strip() or before.get("outfit", ""),
-                        "props": cast["props"].strip() or visual_locks.inherited_props(before.get("props", "")),
+                        "props": cast["props"].strip() if direction else (
+                            cast["props"].strip() or visual_locks.inherited_props(before.get("props", ""))),
                     }
                     cast.update(state)
                     states[(key, timeline)] = state
@@ -882,6 +883,8 @@ class ChapterRun:
             inputs.extend([scene.get("negative"), next((j["file"] for j in plan["jobs"] if j["id"] == earlier), "")])
         if scene.get("world_cues"):
             inputs.append(scene["world_cues"])
+        if occasion := scene_design.cues(scene, job):
+            inputs.append(occasion)
         profiles = plan.get("character_designs", {})
         if scene.get("design_active") and (cues := visual_locks.design_cues(scene, profiles)):
             inputs.append(cues)
@@ -1261,6 +1264,8 @@ class ChapterRun:
                     ))))
                 if cast:
                     details.append("Vai trong khung\n" + "\n".join(cast))
+                if not (frame and frame.manual) and (occasion := scene_design.cues(scene, job)):
+                    details.append("Tạo hình theo hoàn cảnh\n" + "\n".join(occasion))
                 if scene.get("world_cues"):
                     details.append("Nét nhận diện theo thời kỳ, chỉ áp dụng cho vai trong khung. "
                                    "Ưu tiên trạng thái ở nhịp hiện tại.\n" + "\n".join(scene["world_cues"]))

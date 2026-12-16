@@ -219,6 +219,9 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
                                                     [scene["source_scene_id"]], director.compact(source))
         brief["design"] = character_design.at(character_design.saved(run,plan), plan["direction"]["world"],
                                               scene["source_scene_id"], [f["id"] for f in forms])
+        if scene.get("occasion"):
+            from . import scene_design
+            brief.update(occasion=scene["occasion"], design_policy=scene_design.BOARD + scene_design.REVIEW)
         if any(i["cause"] == "coverage" for i in findings):
             brief["coverage_policy"] = ("Nếu chỉ dẫn cũ mâu thuẫn với lời kể, ưu tiên lời kể. "
                  "Cho phép dùng bóng dáng quần chúng vô danh ở xa trong hồi ức, không thêm vai có tên. "
@@ -382,8 +385,8 @@ def _restage(run, plan, item, reply, findings):
         original = {a["form"] for a in row["cast"]}
         if "equipment_boards" in row and set(form_ids) != original:
             raise StoryError("Thay đổi vai ảnh hưởng bộ phụ kiện đã chọn.")
-        if any(not actor["blocking"].strip() or not actor["props"].strip() for actor in frame["visible"]):
-            raise StoryError("Director thiếu vị trí hoặc trạng thái đạo cụ của nhân vật.")
+        if any(not actor["blocking"].strip() for actor in frame["visible"]):
+            raise StoryError("Director thiếu vị trí nhân vật.")
         unit = row["lines"][0]
         local = dict(world, scenes=[dict(setting, residents=residents)])
         direction = dict(world=local, frames=[dict(frame, id=target["id"])], units=[unit])
@@ -398,6 +401,8 @@ def _restage(run, plan, item, reply, findings):
             row["frame_setting"] = dict(setting, residents=residents)
         if "world_cues" in revised:
             row["world_cues"] = revised["world_cues"]
+        if "occasion" in revised:
+            row["occasion"] = revised["occasion"]
         target.update(prompt=row["shot"], negative=row["negative"],
                       references=list(dict.fromkeys(a["sample"] for a in row["cast"])))
     # Recompute the handoff from the last occurrence of each identity in each era.
@@ -452,7 +457,7 @@ def insert_coverage(run, plan, tag, findings, reply):
     for field in ("motion", "environment", "performance", "continuous", "kind", "intent", "combat", "residue"):
         extra.pop(field, None)
         extra["lines"][0].pop(field, None)
-    for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues"):
+    for field in ("shot_override", "landmarks", "equipment_boards", "recall", "world_cues", "occasion"):
         extra.pop(field, None)
     extra.update(scene_id=key, director_split=True, title=scene["title"]+" · tiếp")
     extra["lines"][0]["beat"] = key
