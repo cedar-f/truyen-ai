@@ -83,6 +83,16 @@ export const imageApproval = ["approve-characters","approve-sets","gemini"];
 export const option = (value, label, picked) => '<option value="'+h(value)+'"'+(String(value)===String(picked)?" selected":"")+'>'+h(label)+'</option>';
 export const button = (label, action, extra = "", value = "", disabled = false) =>
   '<button type="button" class="button '+h(extra)+'" data-action="'+h(action)+'" data-value="'+h(value)+'"'+(disabled?" disabled":"")+'>'+h(label)+'</button>';
+
+// A page is identified by its id, even when live updates insert another frame.
+export function imagePager(ids, selected, action, label) {
+  const index=ids.indexOf(selected);
+  if (index<0) return "";
+  return '<nav class="image-pager" aria-label="'+h(label)+'">'+
+    button("← Trước",action,"pager-prev",ids[index-1],index===0)+
+    '<span aria-live="polite">'+(index+1)+' / '+ids.length+'</span>'+
+    button("Tiếp →",action,"primary pager-next",ids[index+1],index===ids.length-1)+'</nav>';
+}
 export function stopButtons(job) {
   if (!live(job)) return "";
   return '<div class="actions job-controls">'+
@@ -487,11 +497,13 @@ function imageStudio(data, ui, kind, creation=false) {
   const internal='<div class="actions">'+button((job.image?"Tạo lại bằng ":"Tạo ảnh bằng ")+creator,"generate-image","primary",job.id,locked)+'</div>'+
     (compilerDetails(job)||collapsible("Xem prompt đầy đủ",'<p class="prose">'+h(job.detailedPrompt)+'</p>'));
   const sets=backgrounds?new Map(jobs.map(item=>[item.id,item])):null;
-  const choice=backgrounds?field("Cụm cảnh",'<select id="scene-group-choice">'+data.sceneGroups.map(item=>
-    option(item.id,[item.shots[0],imageReviewLabel(sets.get(item.background)),item.location,item.variant].filter(Boolean).join(" · "),group?.id)).join("")+'</select>'):
-    field(label,'<select id="image-choice" aria-label="'+h(label)+'" data-image-kind="'+h(kind)+'">'+
-      jobs.map(item=>option(item.id,[samples?item.title:item.id,imageReviewLabel(item),item.directorLocked?"Đã khóa":"",samples?"":item.title,
-        item.extraReference?"Mẫu bổ sung":""].filter(Boolean).join(" · "),job.id)).join("")+'</select>');
+  const choice=field(label,'<select id="image-choice" aria-label="'+h(label)+'" data-image-kind="'+h(kind)+'">'+
+    jobs.map(item=>option(item.id,[samples?item.title:item.id,imageReviewLabel(item),item.directorLocked?"Đã khóa":"",
+      item.view?"Góc phụ":"",samples?"":item.title,item.extraReference?"Mẫu bổ sung":""].filter(Boolean).join(" · "),job.id)).join("")+'</select>');
+  const groupChoice=backgrounds&&data.sceneGroups.length?field("Cụm cảnh",'<select id="scene-group-choice">'+
+    (!group?'<option value="" disabled selected>Chọn cụm để xem nền chính</option>':"")+
+    data.sceneGroups.map(item=>option(item.id,[item.shots[0],imageReviewLabel(sets.get(item.background)),item.location,
+      item.variant].filter(Boolean).join(" · "),group?.id)).join("")+'</select>'):"";
   const flags=jobs.filter(item=>item.status==="Chờ duyệt" && !imageBatchApprovable(item));
   const openSet=data.steps["2"].some(row=>row.action==="approve-sets");
   const continuity=group&&!backgrounds?'<div class="media-title"><strong>'+h(group.location+(group.variant?" · "+group.variant:""))+
@@ -512,14 +524,15 @@ function imageStudio(data, ui, kind, creation=false) {
       backgrounds?button("Vật mốc mặt bằng","background-landmarks","small",job.id):
         job.group?button("Storyboard và khung nguồn","shot-brief","small",job.id):"")+
     (flags.length?button((samples?"Mẫu":backgrounds?"Bối cảnh":"Khung")+" cần xem ("+flags.length+")","next-flagged-image","small",kind):"")+'</div>'+
-    choice+
+    choice+groupChoice+
     (backgrounds&&group?sceneSetup(data,ui,group,job):continuity)+
     (addSample?'<div class="actions">'+addSample+'</div>':"")+
     (job.extraReference?'<p class="muted">Mẫu bổ sung. Duyệt ảnh để lưu vào hồ sơ bộ truyện.</p>':"")+
     (replacingSample?callout("Chương vẫn dùng mẫu đã duyệt. Duyệt mẫu mới sẽ mở lại các khung có nhân vật này.","info"):"")+
     gallery+(locked?callout(lockMessage[job.status]):"")+
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
-    preview+directorLock(data,job)+qualityPanel(data,ui,job)+
+    '<div class="stack image-browse">'+imagePager(jobs.map(item=>item.id),job.id,"browse-image","Chuyển ảnh · "+label)+
+    preview+directorLock(data,job)+qualityPanel(data,ui,job)+'</div>'+
     (job.status==="Chờ duyệt" && !imageBatchApprovable(job)?'<p class="muted">Cần kiểm định thành công và xử lý hết lỗi trước khi duyệt.</p>':"")+
     (job.image&&canApprove&&!creation?'<div class="actions">'+
     button("Duyệt ảnh","approve-image","small primary",job.id,!imageBatchApprovable(job))+'</div>':"")+

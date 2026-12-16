@@ -1,7 +1,7 @@
 import {h, statusIcon, button, option, field, empty, callout, live, modelFields, videoPlayer, videoButtons, stopButtons,
   localDate, durationText, stepLog, stepStudio, stepForm, stepSuggestion, usageHTML, reviewIssues, reviewIssueList,
   imageLocked, imageBatchApprovable, imageBatchLabels, imageRepairText, keepImageRepair,
-  imageCreation, imageApproval, chapterHandoff, narrativeDetails} from "/panels.js";
+  imageCreation, imageApproval, imagePager, chapterHandoff, narrativeDetails} from "/panels.js";
 import {sourceEditor, scriptEditor, sceneRows, repairEditor, repairRows, repairIssueScenes, repairComparison,
   appliedRepairEditor} from "/editors.js";
 import {usagePage, usageCalls} from "/usage.js";
@@ -497,7 +497,12 @@ function presentFlow() {
     const suggestion=providerSuggestion(row);
     const after=row.after.length && (row.after.length>1 || band.length>1 || editing)
       ? "Sau "+row.after.map(id=>app.data.steps[storedScope()].find(item=>item.id===id)?.title||id).join(", ") : "";
-    return '<li class="flow-entry"><button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
+    // Reading is a shortcut in the diagram, never a production dependency.
+    const reader=visual&&!editing&&row.action==="voice"?
+      '<button type="button" class="node reader-node" data-action="flow3-tab" data-value="reader">'+
+      '<span class="node-icon" aria-hidden="true">◫</span><span><span class="node-title">Đọc truyện</span>'+
+      '<span class="node-detail">Xem ảnh và lời thoại · Không cần duyệt</span></span><span aria-hidden="true">→</span></button>':"";
+    return '<li class="flow-entry'+(reader?' with-reader':'')+'">'+reader+'<button type="button" class="node '+h(view)+(row.id===app.node?" selected":"")+
       '" data-action="node" data-value="'+h(row.id)+'"><span class="node-icon '+h(kind)+'" aria-hidden="true">'+h(nodeIcons[row.action]||"·")+
       '</span><span><span class="node-title">'+h(row.title)+'</span>'+
       (provider?'<span class="node-provider">'+h(provider)+
@@ -929,6 +934,33 @@ function selectImage(item) {
     if (!groups.some(group=>group.id===app.ui.sceneGroup)) app.ui.sceneGroup=groups[0]?.id;
   }
   render();
+}
+
+function showReader(id) {
+  const state=currentFlow3();
+  const opening=state.tab!=="reader";
+  state.tab="reader";
+  if (id) state.reading=id;
+  render();
+  const reader=$(".chapter-reader");
+  if (reader && (opening || reader.getBoundingClientRect().bottom>innerHeight ||
+      reader.getBoundingClientRect().top<$(".studio-header").offsetHeight)) {
+    reader.scrollIntoView({block:"start"});
+  }
+}
+
+function browseAssets(url) {
+  const images=new Map();
+  for (const img of document.querySelectorAll("#asset-list .gallery-sample img")) {
+    const title=img.closest("article")?.querySelector("h4,strong,b")?.textContent;
+    if (!images.has(img.src)) images.set(img.src,[title,img.alt].filter(Boolean).join(" · "));
+  }
+  if (!images.size) return notice("Chưa có ảnh tài sản để xem.");
+  const current=images.has(url)?url:images.keys().next().value;
+  showDialog("Tài sản của chương",'<section class="asset-viewer">'+
+    imagePager([...images.keys()],current,"asset-browse","Chuyển ảnh tài sản")+
+    '<figure><a href="'+h(current)+'" target="_blank" rel="noopener"><img src="'+h(current)+'" alt="'+h(images.get(current))+'"></a>'+
+    '<figcaption>'+h(images.get(current))+'</figcaption></figure></section>');
 }
 function hasImagePromptDraft(item) {
   const draft=app.ui.imagePrompts?.get(item.id);
@@ -1788,7 +1820,11 @@ async function click(actionName, choice) {
       }
       break;
     }
+    case "asset-browse": browseAssets(choice); break;
+    case "reader-start":
+    case "read-frame": showReader(choice); break;
     case "flow3-tab":
+      if (choice==="reader") {showReader(); break;}
       currentFlow3().tab=choice;
       if (choice==="work") {app.panel="step";app.tab="studio";}
       render();
@@ -1797,6 +1833,8 @@ async function click(actionName, choice) {
       currentFlow3().scene=choice;
       currentFlow3().before="";
       render();
+      $(".flow3-scenes .selected")?.scrollIntoView({block:"nearest"});
+      $(".flow3-layout article")?.scrollIntoView({block:"start"});
       break;
     case "flow3-step": {
       const [action,tag]=choice.split("|");
@@ -2216,6 +2254,16 @@ async function click(actionName, choice) {
       app.ui.sceneGroup=choice;
       openJobStep({scope:"2",step:node.id});
       render();
+      break;
+    }
+    case "browse-image": {
+      selectImage(app.data.images.find(item=>item.id===choice));
+      const browse=$("#image-workbench .image-browse");
+      if (!browse) break;
+      const pane=browse.closest(".workbench-inner");
+      if (pane && getComputedStyle(pane).overflowY==="auto") {
+        pane.scrollTop+=browse.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+      } else browse.scrollIntoView({block:"start"});
       break;
     }
     case "next-flagged-image": {
@@ -2754,6 +2802,16 @@ async function submit(form, submitter) {
     }
   }
 }
+document.addEventListener("keydown",event=>{
+  if (event.defaultPrevented||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.isComposing||
+      event.target.closest("input,textarea,select,[contenteditable],audio,video")) return;
+  if (event.key!=="ArrowLeft"&&event.key!=="ArrowRight") return;
+  const root=modal.open?modal:$("#workspace");
+  const control=root.querySelector(".image-pager "+(event.key==="ArrowLeft"?".pager-prev":".pager-next"));
+  if (!control) return;
+  event.preventDefault();
+  control.click();
+});
 document.addEventListener("click",async event=>{
   const target=event.target.closest("[data-action]");
   if(!target||target.disabled||target.hasAttribute("data-loading")) return;
@@ -2850,6 +2908,7 @@ document.addEventListener("change",async event=>{
     try {$("#source-text").value=await field.files[0].text();}
     catch(error){notice(error.message,true);}
   }
+  if (field.id==="reader-choice") showReader(field.value);
   if (field.id==="image-choice") {
     selectImage(app.data.images.find(item=>item.id===field.value));
   }
