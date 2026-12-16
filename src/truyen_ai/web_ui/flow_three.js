@@ -234,6 +234,17 @@ function ratings(data) {
     '<p><b>'+h([row.title,row.first+" → "+row.last,row.total+"/10"].filter(Boolean).join(" · "))+'</b><br>'+h(Object.entries(row.scores).map(([key,score])=>
     labels[key]+" "+score).join(" · "))+(row.evidence?'<br><small>'+h([row.weakest,row.evidence,row.fix].filter(Boolean).join(" · "))+'</small>':"")+'</p>').join("")+'</details>';
 }
+function occasionNotes(info) {
+  if (!info) return "";
+  if (info.retained) return '<p class="muted">'+h(info.label)+' · Giữ ảnh hoặc chỉ dẫn từ bản trước.</p>';
+  return '<details class="stage-notes occasion-notes"><summary>Tạo hình theo hoàn cảnh · '+h(info.label)+'</summary>'+
+    '<p>'+h(info.intent)+'</p>'+Object.values(info.looks).map(look=>
+      '<p><strong>'+h(look.name)+'</strong> · '+h(look.period)+'</p>'+
+      (look.wardrobe?'<p>Phục trang · '+h(look.wardrobe)+'</p>':"")+
+      '<p>'+h([look.accent,look.status_label].filter(Boolean).join(" · "))+'</p>'+
+      '<p class="muted">'+h([look.source_label,look.confidence,look.reason].filter(Boolean).join(" · "))+'</p>'+
+      (look.warning?'<p>'+h(look.warning)+'</p>':"")).join("")+'</details>';
+}
 function sceneDetails(row,data,frames,state) {
   if (!row) return "";
   const {scene,photo,status}=row;
@@ -248,7 +259,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    directionNotes(scene)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
+    directionNotes(scene)+occasionNotes(scene.occasion)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{

@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.3
+# Truyện AI Studio v7.4
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,12 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Tạo hình theo hoàn cảnh 7.4
+
+Ở **Flow 3 → Storyboard**, chọn khung rồi mở **Tạo hình theo hoàn cảnh** để xem dịp xuất hiện, thời kỳ, phục trang, điểm nhận diện và căn cứ của từng vai. Hai cảnh cùng có lời thoại vẫn có thể là sinh hoạt riêng hoặc nghi lễ. Director lập kế hoạch chung trước khi chia khung. Khi vẽ và kiểm định, Studio chỉ dùng các vai trong hình và phân biệt chi tiết hiện diện, ngoài khung, vắng mặt hoặc chưa rõ. Các gợi ý mỹ thuật có thể bỏ qua nếu không phù hợp với góc máy.
+
+Khi tiếp tục tự động một chương v7 đang dựng dở, Studio giữ nguyên ảnh đã tạo, các prompt tự chỉnh và lời đọc. Phần chuyển đổi chỉ áp dụng cho khung chưa vẽ còn dùng mẫu tự động. Studio sao lưu storyboard cũ vào thư mục `versions` của chương và không chuyển các chương đã có bản dựng hoặc đã bàn giao.
 
 ### Prompt Compiler 7.3
 

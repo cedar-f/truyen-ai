@@ -35,7 +35,7 @@ from .studio_script_quality import ScriptAuditor
 from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
-from . import director, director_repair, sequence_review, world_bible, world_migration, character_design
+from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -297,6 +297,8 @@ class Studio:
             source_records = [*source_records, *snapshot.review.get("handoff_sources", [])]
         used_handoffs = {item["revision"]: item for item in source_records}
         aliases = design_library.character_aliases(design_library.profiles(run)) if narrative else {}
+        occasions = {s["id"]: s["occasion"] for s in
+                     (snapshot.plan or {}).get("direction", {}).get("world", {}).get("scenes", []) if "occasion" in s}
         storyboard = [{
             **{field: scene.get(field, "") for field in (
                 "scene_id", "segment_id", "title", "timeline", "narrative_mode", "location", "shot",
@@ -304,6 +306,9 @@ class Studio:
                 "motion", "environment", "performance", "combat",
             )},
             "narration": " ".join(line["text"] for line in scene["lines"]),
+            "occasion": scene.get("occasion") or (
+                dict(label=occasions[scene["source_scene_id"]]["label"], retained=True)
+                if scene.get("source_scene_id") in occasions else None),
             "cast": [{**person, "id": aliases.get(key, key)}
                      for person in scene["cast"] if (key := character_key(person["name"]))],
         } for scene in (snapshot.plan["scenes"] if snapshot.plan and snapshot.plan.get("direction") else
@@ -759,6 +764,10 @@ class Studio:
                         world_migration.migrate(run,job,self.provider,agent.options,self.image_batches,
                                                 self._ai_timeout(run,job))
                         world_bible.remember_art(run,run.plan())
+                        old = run.plan()
+                    if scene_upgrade.eligible(run, old):
+                        job.update(stage="art")
+                        scene_upgrade.migrate(run, old, self._bible_agent(run, job), job)
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)
