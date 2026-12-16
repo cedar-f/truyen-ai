@@ -234,6 +234,22 @@ function ratings(data) {
     '<p><b>'+h([row.title,row.first+" → "+row.last,row.total+"/10"].filter(Boolean).join(" · "))+'</b><br>'+h(Object.entries(row.scores).map(([key,score])=>
     labels[key]+" "+score).join(" · "))+(row.evidence?'<br><small>'+h([row.weakest,row.evidence,row.fix].filter(Boolean).join(" · "))+'</small>':"")+'</p>').join("")+'</details>';
 }
+function characterNotes(scene,photo) {
+  const rows=Object.values(scene.characterArt||{}), audit=scene.artDecision;
+  if (!rows.length && !audit) return occasionNotes(scene.occasion);
+  const actions={keep:"Giữ ảnh",replace:"Sửa cục bộ",new:"Vẽ mới"};
+  return '<details class="stage-notes occasion-notes"><summary>Hồ sơ nhân vật · '+
+    h([scene.occasion?.label,audit?actions[audit.action]:""].filter(Boolean).join(" · ")||"Theo thời kỳ")+'</summary>'+
+    (audit?'<p><b>Đối chiếu khi nâng cấp</b> · '+h([audit.evidence,audit.held||(
+      audit.action==="replace"?audit.fix:"")].filter(Boolean).join(" "))+'</p>':"")+
+    rows.map(look=>'<p><strong>'+h(look.name)+'</strong> · '+h(look.role)+'</p><p>'+
+      h(look.outfit)+'</p><p class="muted">'+h(look.reason)+'</p><ul>'+
+      look.parts.map(p=>'<li><b>'+h(p.name)+'</b> · '+h(p.visual)+'<br><small>'+
+        h([p.label,p.confidence,p.source==="book"?"Tư liệu nền":p.origin==="script"?p.source:""].filter(Boolean).join(" · "))+
+        '</small></li>').join("")+'</ul>'+look.conflicts.map(t=>'<p class="muted">'+h(t)+'</p>').join("")).join("")+
+    (photo?.referenceImages?.length?'<p>Mẫu tham chiếu · '+h(photo.referenceImages.map(r=>r.name).join(", "))+'</p>':"")+
+    '</details>';
+}
 function occasionNotes(info) {
   if (!info) return "";
   if (info.retained) return '<p class="muted">'+h(info.label)+' · Giữ ảnh hoặc chỉ dẫn từ bản trước.</p>';
@@ -259,7 +275,7 @@ function sceneDetails(row,data,frames,state) {
     (scene.duration?'<p><strong>'+h(scene.source_scene_id)+' · '+h(scene.duration)+' giây</strong></p>'+
       '<blockquote>'+h(scene.narration)+'</blockquote><p>'+h(scene.transition)+'</p>'+
       (scene.offscreen.length?'<p class="muted">Ngoài khung · '+h(scene.offscreen.join(", "))+'</p>':""):"")+
-    directionNotes(scene)+occasionNotes(scene.occasion)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
+    directionNotes(scene)+characterNotes(scene,photo)+compilerDetails(photo)+'<p class="prose">'+h(scene.shot)+'</p>'+
     (controls?'<div class="actions">'+controls+'</div>':'<p class="muted">Chạy bước Chuẩn bị tạo hình để tạo prompt và chọn ảnh tham chiếu cho từng khung.</p>')+
     '<h3>Nhân vật và phụ kiện trong kịch bản</h3>'+
     (scene.cast.length?'<ul class="flow3-cast">'+scene.cast.map(person=>{

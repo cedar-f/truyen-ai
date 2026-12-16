@@ -21,6 +21,36 @@ function facts(rows) {
     button("Ẩn khỏi bộ nhớ","wb-hide","small",r.id)+'</details></article>').join("");
 }
 
+function characters(data) {
+  const cast=Object.values(data.catalog||{}).filter(row=>row.art);
+  if (!cast.length) return "";
+  const states={required:"Bắt buộc nếu thấy",default:"Mặc định",contextual:"Theo hoàn cảnh",
+    offscreen:"Ngoài khung",occluded:"Bị che",removed:"Đã tháo",lost:"Đã mất",transferred:"Đã chuyển chủ",
+    not_yet:"Chưa có",unknown:"Chưa xác định"};
+  return '<details class="wb-wardrobe"><summary>Nhân vật · '+cast.length+' hình thái theo thời kỳ</summary>'+
+    '<p class="muted">Hồ sơ đã qua bước duyệt thiết kế. Xem phần lọt hình và ảnh tham chiếu trong Storyboard. '+
+    'Để khóa một chi tiết, dùng mục khóa dữ kiện với đúng tên và thời kỳ.</p>'+
+    cast.map(({art:a,frames})=>{
+      const groups=new Map();
+      for (const [scene,look] of Object.entries(a.looks)) {
+        const key=JSON.stringify(look);
+        if (!groups.has(key)) groups.set(key,{look,scenes:[]});
+        groups.get(key).scenes.push(scene);
+      }
+      return '<details class="wb-actor"><summary>'+h(a.name)+' · '+h(a.period)+' · '+frames.length+' khung</summary>'+
+        '<p>'+h(a.body)+'</p>'+(a.face!==a.body?'<p>'+h(a.face)+'</p>':"")+
+        (a.effects?'<p>Dấu hiệu thị giác · '+h(a.effects)+'</p>':"")+
+        '<p class="muted">Duyệt thiết kế · '+h(a.review)+'</p>'+
+        Array.from(groups.values(),({look,scenes})=>'<article class="wb-row"><b>'+h(look.role)+' · '+h(scenes.join(", "))+
+          '</b><p>'+h(look.outfit)+'</p><p>'+h(look.reason)+'</p>'+
+          (look.change?'<small>Đổi trang phục từ '+h(look.change)+'</small>':"")+
+          '<ul>'+look.parts.map(p=>'<li><b>'+h(p.name)+'</b> · '+h(p.visual)+'<br><small>'+
+            h([states[p.state],p.confidence,p.source==="book"?"Tư liệu nền":p.origin==="script"?p.source:""].filter(Boolean).join(" · "))+
+            '</small></li>').join("")+'</ul>'+
+          look.conflicts.map(text=>'<p class="muted">'+h(text)+'</p>').join("")+'</article>').join("")+'</details>';
+    }).join("")+'</details>';
+}
+
 function wardrobe(data) {
   const groups=new Map(), changes=data.design.changes||[], catalog=Object.entries(data.catalog||{});
   if(!catalog.length) return "";
@@ -95,7 +125,7 @@ export function bibleView(data,chapter,term,kind) {
     button("Sau","wb-page","small",String(data.page+1),data.count<=(data.page+1)*40)+'</div>';
   return '<div id="world-bible" class="stack"><div class="wb-summary"><strong>'+data.docs+' chương đã đọc</strong><span>'+
     data.approved+' kịch bản đã duyệt</span><span>'+data.count+' dữ kiện phù hợp đến chương '+chapter+'</span></div>'+
-    locations(data.visuals?.places)+abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
+    characters(data)+locations(data.visuals?.places)+abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
     '<form class="stack" data-form="wb-config"><div class="field-row">'+field("Loại truyện",select("mode",data.modes,s.mode))+
     field("Tác phẩm nền",'<input name="base" maxlength="300" value="'+h(s.base)+'">')+'</div><div class="field-row">'+
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+
