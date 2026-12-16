@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import json
 import re
 import sqlite3
 
-from . import world_bible, world_source
+from . import world_bible
 from .contracts import TEXT, array, obj
 from .store import StoryError, digest, json_text, read_json, write_json
 
@@ -267,6 +266,7 @@ def snapshot(plan, approved):
 def catalog(run, plan):
     places = plan.get("direction",{}).get("world",{}).get("places",{})
     edits = instructions(run)
+    history = list(world_bible.history(run)) if places else []
     items = []
     for k,p in places.items():
         groups = [g for g in plan["scene_groups"].values() if key(g["location"],g["timeline"]) == k]
@@ -277,7 +277,7 @@ def catalog(run, plan):
                                             state=b.get("environment",{}).get("state","")) for b in backgrounds],
                           edit=edits.get(k,{}), history=[
                               dict(chapter=ch["chapter"],period=old["period"],state=old["fields"]["history"]["text"])
-                              for ch in world_bible.history(run) for old in ch.get("places",[])
+                              for ch in history for old in ch.get("places",[])
                               if old["location"]==p["location"]][:8]))
     return items
 

@@ -36,6 +36,7 @@ from .studio_state import ChapterState, ChapterView, load, media_url
 from .studio_usage import UsageLedger
 from .voices import AUDITION_TEXT, VBEE_ORIGIN, available_voices, set_voice, voice_label
 from . import director, director_repair, sequence_review, world_bible, world_migration, character_design, scene_upgrade
+from . import location_upgrade
 from .model_suggestions import QA_EFFORT, QA_MODEL
 from .video_trash import update_trash
 from .web_auth import ChatGPTLogin
@@ -373,6 +374,8 @@ class Studio:
                                       self._manual_approval_step(snapshot, flows["2"], defaults)),
             "reading": snapshot.reading, "images": snapshot.images, "sceneGroups": snapshot.scene_groups(),
             "storyboard": storyboard,
+            "places": (snapshot.plan or {}).get("direction", {}).get("world", {}).get("places", {}),
+            "placeUpgrade": (snapshot.plan or {}).get("location_upgrade", {}),
             "combatSettings": combat.settings(run, snapshot.script_hash) if snapshot.script_ok else None,
             "combatLevels": combat.LEVELS,
             "combatScenes": [s["scene_id"] for s in run.scenes(snapshot.approval)] if narrative else [],
@@ -768,6 +771,10 @@ class Studio:
                     if scene_upgrade.eligible(run, old):
                         job.update(stage="art")
                         scene_upgrade.migrate(run, old, self._bible_agent(run, job), job)
+                        old = run.plan()
+                    if location_upgrade.eligible(run,old):
+                        job.update(stage="art")
+                        location_upgrade.migrate(run,old,self._bible_agent(run,job),job)
             self._execute(run, job, scope, target, instruction, requested,
                           auto_repair=auto_repair, repair_mode=repair_mode, review_revision=review_revision,
                           auto_all=auto_all, phase=phase)
@@ -2034,7 +2041,16 @@ class Studio:
             request, references = self._image_inputs(run, plan, item, revision)
             if guidance:
                 request["prompt"] += "\n\n" + guidance
-            self._generate_image(run, job, tag, request, references, options, target, audit=False)
+            repair = ""
+            original = item.get("replace_background_of")
+            if (original and not item["file"] and not item.get("custom_prompt")
+                    and run.store.asset(original).is_file()):
+                references.insert(0,run.store.asset(original))
+                repair = ("Thay toàn bộ phông nền theo mẫu bối cảnh mới và mô tả địa danh. "
+                          "Ảnh 1 chỉ khóa nhân vật, biểu cảm, tư thế và cỡ hình. "
+                          "Giữ tỉ lệ và hướng nhìn. Nối lại điểm tiếp đất, bóng đổ, ánh viền và phần bị che. "
+                          "Không sao chép địa hình cũ hoặc tự thêm nhân vật.")
+            self._generate_image(run, job, tag, request, references, options, target, repair=repair, audit=False)
         limit = job.data.get("automation", {}).get("impactLimit", SCRIPT_IMPACT_LIMIT)
         # QA of a restored frame does not consume a drawing attempt.
         for attempt in range(image_review.MAX_REPAIRS + 3):
