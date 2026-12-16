@@ -440,6 +440,8 @@ export function flowThree(data,state) {
         storyboardList(rows,selected?.scene.scene_id,state.filter)+'</section>'+sceneDetails(selected,data,frames,state,rows)+'</div>';
   return '<section class="panel gallery-card stack">'+
     ((frames||active==="storyboard")?combatOverview(data)+passageControls(data,selected?.scene.scene_id)+ratings(data):"")+
+    (data.reader?.preflight?.summary?'<details class="reader-notes"><summary>Director · Liên kết trước khi tạo ảnh</summary><p>'+
+      h(data.reader.preflight.summary)+'</p>'+data.reader.preflight.problems.map(n=>'<p>'+h(n.target+" · "+n.evidence)+'</p>').join("")+'</details>':"")+
     [data.sequenceReview,data.passageReview].filter(r=>r?.frames).map(r=>
       '<details '+(r.issues.length?"open":"")+'><summary>Kiểm tra liên kết '+(r.selection?"đoạn":"chương")+' · '+
       r.frames+' khung · '+r.lines+' câu · '+r.issues.length+' lỗi · '+(r.suggestions?.length||0)+' góp ý</summary>'+

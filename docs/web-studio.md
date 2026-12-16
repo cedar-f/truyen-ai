@@ -1,4 +1,4 @@
-# Truyện AI Studio v5
+# Truyện AI Studio v8.0
 
 Studio dùng [ChatGPT qua 9Router](#chatgpt-và-model) để tạo và sửa ảnh. Ở bước đọc hiểu, bạn có thể chọn Gemini qua Antigravity. Bật kết nối 9Router trước khi chạy nhánh hình.
 
@@ -100,17 +100,21 @@ Studio chờ mặc định **60 phút cho mỗi lượt AI**, ví dụ mỗi đo
 - Khi chưa có bản sửa cho mục đang chọn, **Hướng dẫn AI sửa** hiện nội dung đang lưu cạnh gợi ý từ kiểm định. Để trống **Hướng dẫn bổ sung** và bấm **AI sửa theo hướng dẫn** để Codex dùng lỗi hoặc góp ý đang chọn và đối chiếu truyện nguồn. Điền ô này nếu muốn bổ sung yêu cầu. Codex dùng bản nháp bạn đang soạn nếu có. Studio vẫn tự tạo đề xuất cho các cảnh có lỗi. Bạn có thể yêu cầu AI sửa lại một mục đã xử lý.
 - **Trước khi sửa** và **Sau khi sửa** chỉ hiển thị những trường thay đổi. Bấm tên trường trong bản so sánh để tới ô sửa. Dùng **Áp dụng cảnh này** để lưu bản đang xem, hoặc đánh dấu các cảnh và bấm **Áp dụng nhóm**. Mục **Bản sửa đã áp dụng** giữ phần đối chiếu cho phiên bản hiện tại, kể cả khi tải lại trang. Bấm **Chạy Kiểm định lại** để kiểm tra bản mới. Nếu đã đọc lỗi và muốn duyệt bản hiện tại, chọn **Duyệt với lỗi còn lại** rồi xác nhận.
 
-## Tự động đến bản xem thử
+## Flow 3 trong Studio v8
 
-Chọn chương đã duyệt kịch bản rồi bấm **Flow 3 → Chạy tự động đến bản xem thử**. Lượt này dùng kết nối ChatGPT qua 9Router và giữ các kết quả còn hợp lệ. Nếu chương chưa có storyboard, Studio tự lập storyboard. Chương dùng storyboard ngoại tuyến cần chạy **Chuẩn bị tạo hình** với Director trước. Khi dùng giọng đọc thủ công, cần cung cấp đủ các tệp âm thanh. Khi dùng giọng tự động, Studio dùng giọng đã chọn cho bộ truyện và từng vai.
+Sau khi duyệt kịch bản ở Flow 2, mở Flow 3. **Dừng ở Đọc truyện** là lựa chọn mặc định cho chương mới. Bấm **Chạy đến Đọc truyện** để tạo hình qua 9Router. Nếu muốn tạo giọng và dựng luôn, chọn **Đến bản xem thử** trước khi chạy. Cả hai chế độ đều chờ bạn duyệt video.
 
-Kiểm định viên xem từng ảnh và chỉ dẫn sửa. Khi cách sửa thông thường thất bại, ảnh có vấn đề ở mẫu gốc hoặc kiểm định chuỗi phát hiện lỗi, Director đọc báo cáo cùng kịch bản, ảnh và các khung lân cận. Director có thể đổi cách dàn cảnh, chọn lại mẫu theo thời kỳ, điều chỉnh mẫu chưa duyệt hoặc tách một đoạn lời thành hai khung. Studio kiểm tra thứ tự và độ phủ lời đọc, sau đó tạo lại ảnh liên quan và kiểm định lại. Director không có quyền duyệt ảnh hay sửa kịch bản.
+1. Director kiểm tra storyboard mới, tìm các tuyến quay lại sau hồi tưởng, sự kiện xen kẽ và các mốc của chương trước. Mở **Mốc liên kết** ở từng khung để xem ảnh nguồn, điều giữ lại và thay đổi. Khi tiếp nhận chương đang dở, Studio giữ kết quả đã duyệt và nối các mốc có thể xác định từ dữ liệu hiện có.
+2. Studio xử lý lần lượt mẫu, bối cảnh và từng khung. Sau khi kiểm định hình ảnh đạt, Director đối chiếu khung với lời và các mốc. Khung được chốt và khóa trước khi xử lý tiếp. Nếu gián đoạn, chọn **Tiếp tục** để dùng lại ảnh và kết quả còn hiệu lực.
+3. Khi gặp lỗi, Studio thử sửa có đối chiếu, rồi có thể đổi bố cục. Nếu các lỗi lặp lại mà không giảm mức độ hoặc cần đổi chỉ dẫn thủ công, chương dừng để bạn quyết định. Mở khóa là thao tác chủ động của người biên tập.
+4. Báo cáo liên kết cuối chương đưa ra góp ý cho ảnh gốc. Các nhận xét này không mở khóa hoặc vẽ lại ảnh. Nếu mất kết nối lúc lập báo cáo, Đọc truyện hiển thị cảnh báo.
 
-Kiểm định từng ảnh đối chiếu khuôn mặt, trang phục và giải phẫu với mẫu đã duyệt. Kiểm định liên kết xem diễn biến, các điểm chuyển cảnh và độ khớp với lời kể. Chỉ lỗi liên kết có ảnh hưởng từ 7/10 kèm bằng chứng và phương án sửa mới được chuyển cho Director. Nghi vấn về nhận diện hoặc thiết kế cần thêm một lần đối chiếu ảnh với mẫu đã duyệt của đúng thời kỳ. Studio gộp nghi vấn theo khung và dùng lại kết quả khi đầu vào không đổi. Góp ý nhẹ, điểm tổng thấp hoặc nghi vấn chưa xác nhận được lưu trong **Kiểm tra liên kết**.
+### Biên tập ở Đọc truyện
 
-Để giữ một ảnh đã duyệt, vào **Flow 3 → Khung và kiểm định** hoặc **Storyboard**, chọn ảnh và bấm **Khóa khung**. Nếu đang chạy, hãy tạm dừng và đợi lưu kết quả trước. Director vẫn xem ảnh để hiểu mạch truyện. Nhận xét về khung đã khóa được giữ dưới dạng góp ý. Studio không vẽ lại hay thay ảnh đó. Nếu đổi đầu vào quan trọng như bối cảnh hoặc mẫu nhân vật, Studio có thể yêu cầu bạn kiểm tra trước khi tiếp tục. Chọn **Mở khóa khung** để cho phép sửa. Khóa và mở khóa không tự tạo lại ảnh hay video.
-
-Mỗi phương án cho phép tối đa hai lần sửa ảnh thông thường. Director có thể đổi phương án tối đa hai lần mỗi ảnh trong storyboard và có tối đa 24 lượt xử lý trong một lần chạy. Đây là giới hạn riêng cho Director. Số lượt tạo ảnh và kiểm định còn phụ thuộc vào số khung và những lần sửa. Chỉ dẫn thủ công, phác thảo, ảnh hồi tưởng được chọn dùng lại và mẫu đã duyệt được giữ nguyên.
+- Dùng phím ← →, nút chuyển khung hoặc dải ảnh để đọc theo thứ tự dựng. Mở ảnh lớn bằng cách bấm vào ảnh. Trước khi tạo giọng, thời lượng là ước tính. Khi đã có âm thanh, Studio tính theo số mẫu âm thanh và tốc độ khung hình.
+- **Thay ảnh** giữ phần lời hiện tại. **Chèn ảnh** cho chọn trước hoặc sau và điểm chia theo từ. **Xóa ảnh** gộp lời vào một khung liền kề cùng cảnh. Nếu cảnh chỉ còn một khung, hãy thay hoặc chèn trước khi xóa.
+- Tải ảnh từ máy, chọn phiên bản đã lưu hoặc nhờ ChatGPT qua 9Router sửa hay tạo mới. Đề xuất AI chỉ được đưa vào bản dựng khi bấm **Áp dụng phiên bản**. Bạn tự quyết định chất lượng ảnh. Tùy chọn làm mốc chỉ ảnh hưởng các chương lập kế hoạch về sau.
+- **Hoàn tác** lùi từng chỉnh sửa của chương. Ảnh và lời gốc vẫn được giữ lại. Bấm **Tiếp tục** khi đã đọc xong để tạo giọng và bản xem thử. Mỗi lần sửa hình, Studio kiểm tra phần lời còn đủ và đúng thứ tự trước khi lưu.
 
 Thanh tiến độ cho biết bước đang chạy, số ảnh đã duyệt và số tác vụ đang tạo, đang kiểm định. Có thể **Tạm dừng** rồi **Tiếp tục**. Nếu kết nối mất khi đang gửi yêu cầu tạo ảnh, kiểm tra lịch sử ở 9Router trước khi bấm tiếp tục để tránh yêu cầu tính phí trùng.
 
@@ -157,7 +161,7 @@ Studio giữ các ảnh đã duyệt và dùng lại báo cáo hợp lệ. Với
 - **Áp dụng và tạo lại tất cả** dùng prompt sửa riêng cho mỗi ảnh còn lỗi, gồm cả phần đã chỉnh trong ô **Prompt sửa đề xuất**. Studio bỏ qua ảnh đạt, ảnh đã duyệt và ảnh cần sửa mẫu gốc. ChatGPT kiểm định từng bản sửa với ảnh cũ. Nếu bản mới không cải thiện kết quả, Studio giữ bản cũ để bạn đối chiếu.
 - **Duyệt ảnh đạt** duyệt các ảnh đã kiểm định thành công và hết lỗi chặn. Bạn cũng có thể bấm **Duyệt ảnh** để duyệt riêng một ảnh.
 
-Studio tạo tối đa 5 ảnh và kiểm định tối đa 5 ảnh cùng lúc qua 9Router. Khung cần ảnh trước cùng cảnh sẽ chờ kết quả của ảnh đó. Biến thể cần nền gốc đã duyệt. Nếu thay đổi ảnh tham chiếu làm báo cáo của khung kế tiếp hết hiệu lực, Studio kiểm định lại khung đang chờ duyệt và cập nhật tổng số ảnh xử lý. Khung đã đạt sau khi kiểm tra lại được giữ nguyên. Nếu vẫn cần sửa, Studio ưu tiên hướng dẫn bạn đã chỉnh hoặc dùng đề xuất mới.
+Studio xử lý tuần tự các yêu cầu tạo và kiểm định ảnh. Mỗi biến thể chờ mẫu gốc. Các nút từng bước chỉ thực hiện thao tác được chọn. Để tự kiểm định và chốt liên tục, dùng **Chạy tất cả ảnh chương**.
 
 Khi thay mẫu nhân vật, bản đang chờ duyệt có thể xem ở **Duyệt mẫu nhân vật**. Chương dùng mẫu cũ cho đến khi bạn duyệt mẫu mới. Sau khi duyệt, **Duyệt khung truyện** hiển thị số khung cần tạo lại. **Tạo ảnh đang chờ** xử lý các khung cần tạo lại và các khung còn thiếu, rồi bạn duyệt chúng trước khi dựng video. Kịch bản, bối cảnh, khung không có nhân vật đó và các lượt giọng hiện hành vẫn dùng được.
 

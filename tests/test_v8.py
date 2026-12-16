@@ -75,6 +75,10 @@ class Production(unittest.TestCase):
         item=dict(directorHistory=[dict(findings=[a]),dict(findings=[a])])
         self.assertTrue(production.stagnating(item,[a]))
         self.assertFalse(production.stagnating(item,[dict(a,impact=7)]))
+        b = dict(cause="background",impact=8)
+        item=dict(directorHistory=[dict(findings=[i]) for i in (a,b,a,b)])
+        self.assertTrue(production.stagnating(item,[a]))
+        self.assertFalse(production.stagnating(item,[dict(a,impact=9)]))
 
     def test_reader_reversible_edit_and_video(self):
         from truyen_ai import reader
@@ -177,3 +181,28 @@ class Production(unittest.TestCase):
                 self.assertEqual(fx.synth.call_count,0)
             finally:
                 browser.close()
+
+    def test_after_qa_resume_without_redrawing_or_rechecking(self):
+        fx=self.fx
+        with patch.object(production,"check",side_effect=StoryError("Mất kết nối Director")):
+            paused=fx.wait("error")
+        self.assertIn("Mất kết nối Director",paused["message"])
+        plan=fx.run.plan()
+        self.assertEqual(fx.run.pending_images(plan),["s001-b01"])
+        self.assertFalse(fx.run.job(plan,"s001-b01")["approved"])
+        before=list(fx.provider.draws)
+        with patch.object(fx.studio,"_audit_image",side_effect=AssertionError("QA đã lưu")):
+            waiting=fx.wait("waiting",resumeJob=paused["id"])
+        self.assertTrue(waiting["readerReady"])
+        self.assertEqual(fx.provider.draws,before)
+        self.assertEqual(len(self.calls),1)
+
+    def test_report_is_advisory_even_with_a_network_failure(self):
+        fx=self.fx
+        with patch.object(fx.studio,"_sequence_check",side_effect=StoryError("Lỗi kết nối")):
+            job=fx.wait("waiting")
+            self.assertTrue(job["readerReady"])
+            self.assertIn("Lỗi kết nối",fx.studio.view(fx.fx.story,1)["sequenceReview"]["error"])
+            fx.wait(resumeJob=job["id"])
+        fx.assert_preview()
+        self.assertEqual(len(self.calls),1)

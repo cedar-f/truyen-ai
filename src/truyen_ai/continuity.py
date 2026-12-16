@@ -79,7 +79,8 @@ def preflight(run, plan, agent):
     old = candidate_rows(history(run), scenes)
     source = {r["key"] for r in old}
     ids = [s["scene_id"] for s in scenes]
-    rows = [dict(id=s["scene_id"],place=s["location"],era=s["timeline"],
+    prompts = {j["id"]:run.image_prompt(plan,j) for j in plan["jobs"] if j["kind"]=="shot" and j.get("custom_prompt")}
+    rows = [dict(id=s["scene_id"],manual=prompts.get(s["scene_id"],s.get("shot_override","")),place=s["location"],era=s["timeline"],
                  mode=s.get("narrative_mode"),people=[a["name"] for a in s["cast"]],
                  action=s["shot"][:200],line=" ".join(l["text"] for l in s["lines"])[:165],
                  cut=s.get("transition","")[:160] if not i or
@@ -106,6 +107,22 @@ keep ghi điều bắt buộc giữ từ nguồn, change ghi thay đổi hợp l
     result = agent.request("continuity-v8","chapter",PREFLIGHT,prompt,"Kiểm tra liên kết toàn chương",check=check)
     check(result)
     return result
+
+
+def recheck(run,plan,agent):
+    """Let corrected briefs clear preflight holds. The agent caches unchanged inputs."""
+    fingerprint = run.image_plan_hash(plan)
+    review = preflight(run,plan,agent)
+    if review==plan["continuity"]["preflight"]:
+        return plan
+    with run.store.image_lock(run.story_id):
+        fresh = run.plan()
+        if fingerprint!=run.image_plan_hash(fresh):
+            raise StoryError("Storyboard vừa thay đổi. Kiểm tra lại liên kết.")
+        build(run,fresh,review)
+        write_json(run.path/"image-jobs.json",fresh)
+        write_json(run.path/"studio"/"links-v8.json",fresh["continuity"])
+        return fresh
 
 
 def build(run,plan,review=None):

@@ -1894,7 +1894,7 @@ class Studio:
                     return hold
                 if preview:
                     settings = rows["render"]["settings"]
-                    if plan.get("direction") and not pending:
+                    if plan.get("direction") and not pending and not run.plan().get("continuity"):
                         if hold := self._sequence_check(run, job):
                             job.update(state="waiting")
                             return hold

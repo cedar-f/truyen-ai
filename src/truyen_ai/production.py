@@ -88,10 +88,17 @@ def stagnating(item,findings):
     """No lifetime draw count. Stop on repeated defects without measurable progress."""
     def signature(rows):
         return Counter(i.get("cause") for i in rows)
-    latest = item.get("directorHistory",[])[-2:]
-    return len(latest)==2 and all(signature(h["findings"])==signature(findings)
-                                    and sum(f.get("impact",10) for f in h["findings"]) <=
-                                    sum(f.get("impact",10) for f in findings) for h in latest)
+    def score(rows):
+        return sum(f.get("impact") or 10 for f in rows)
+    history = [h.get("findings",[]) for h in item.get("directorHistory",[])] + [findings]
+    # Detect A-A-A and longer recurring patterns such as A-B-A-B-A.
+    # A lower score on any recurring step is progress, so keep working.
+    for period in range(1,(len(history)-1)//2+1):
+        tail = history[-(period*2+1):]
+        if all(signature(a)==signature(b) and score(a)<=score(b)
+               for a,b in zip(tail,tail[period:])):
+            return True
+    return False
 
 
 def decide(studio,run,job,plan,item,rows,instruction):
@@ -101,7 +108,7 @@ def decide(studio,run,job,plan,item,rows,instruction):
     if why := director_repair.locked_reason(run,plan,item):
         return why
     if stagnating(item,rows):
-        return "Cùng lỗi vẫn chưa cải thiện sau hai phương án. Giữ ảnh để bạn xử lý."
+        return "Các lỗi lặp lại mà chưa cải thiện. Giữ ảnh để bạn xử lý."
     job.update(directorCalls=job.data.get("directorCalls",0)+1)
     with studio.image_batches.stage(job,tag,"reviewing"):
         if changed := view_fallback.targets(run,plan,item):
@@ -123,7 +130,10 @@ def drive(studio,run,job,flow,instruction="",edits=None):
     plan = run.plan()
     review = plan["continuity"].get("preflight",{})
     if review.get("problems"):
-        return "Storyboard · "+" ".join(i["target"]+" · "+i["evidence"] for i in review["problems"])
+        plan = continuity.recheck(run,plan,studio._bible_agent(run,job))
+        review = plan["continuity"]["preflight"]
+        if review.get("problems"):
+            return "Storyboard · "+" ".join(i["target"]+" · "+i["evidence"] for i in review["problems"])
     nodes = {n["action"]:n for n in flow["nodes"]}
     target = studio._video_size(flow)
     done = 0
@@ -149,6 +159,8 @@ def drive(studio,run,job,flow,instruction="",edits=None):
                                       director_issues=failures)
             plan = run.plan()
             if not hold:
+                if run.job_status(plan,run.job(plan,tag))!="Đã duyệt":
+                    return tag+" · Chưa lưu được trạng thái duyệt. Kiểm tra lại đầu vào."
                 done += 1
                 job.result_saved()
                 continue
@@ -168,9 +180,9 @@ def drive(studio,run,job,flow,instruction="",edits=None):
             plan = run.plan()
             break
         else:
-            if remaining and not remaining.intersection(t["id"] for t in run.image_jobs(plan)):
-                raise StoryError("Thiếu ảnh mẫu trong kế hoạch.")
             plan = run.plan()
+            if remaining.issubset(run.pending_images(plan)):
+                raise StoryError("Không thể chốt ảnh. Kiểm tra mốc tham chiếu của "+", ".join(sorted(remaining)[:5]))
 
 
 def report(studio,run,job,plan):

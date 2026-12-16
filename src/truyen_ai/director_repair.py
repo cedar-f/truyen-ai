@@ -246,7 +246,7 @@ def propose(run, plan, tag, findings, job, provider, options, timeout, instructi
             brief["establishing"] = ("Cảnh không có vai chính. Diễn tả ý lời kể qua không gian, ánh sáng "
                 "và nếu có, quần chúng vô danh theo phối cảnh tự nhiên. Giữ mốc nền và trục máy. "
                 "Không định tọa độ, phần trăm, phân số, kích thước hay hướng từng cá thể trong đám đông.")
-        if _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1):
+        if not plan.get("continuity") and _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1):
             brief.update(allow_split=False, reframe=(
                 "Lần cuối, đổi hẳn bố cục thay vì lặp bố cục đã thất bại. Chỉ restage hoặc hold. "
                 "Gỡ ràng buộc hình học do Director tự đặt trong lịch sử và đề nghị sửa cũ. "
@@ -451,6 +451,8 @@ def apply(run, expected, tag, findings, reply, *, anchor=None):
             from .continuity import build
             build(run,plan)
         write_json(run.path / "image-jobs.json", plan)
+        if plan.get("continuity") and added:
+            write_json(run.path / "studio" / "links-v8.json",plan["continuity"])
         return added
 
 
@@ -506,7 +508,7 @@ def revise(run, plan, tag, findings, reply, *, alignment=False):
         raise StoryError(reason)
     before = item["prompt"]
     mode = reply["mode"]
-    if _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1) and mode != "restage":
+    if not plan.get("continuity") and _budget(plan, item) == (MAX_CHANGES, MAX_CHANGES+1) and mode != "restage":
         raise StoryError("Lượt đổi bố cục chỉ áp dụng cho một khung toàn cảnh.")
     added = ""
     if mode == "asset" and item["kind"] in ("reference", "background"):
