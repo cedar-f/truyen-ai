@@ -236,7 +236,7 @@ def review_input(run, plan, item):
                 s.get("motion") and s["scene_id"] == item["id"] for s in plan["scenes"]):
             inputs.append(PERFORMANCE_CHECKS)
         repair = item.get("image_repair", {})
-        if item["kind"] == "shot" and (plan.get("sequence_policy") == "world_bible"
+        if item["kind"] == "shot" and (plan.get("continuity") or plan.get("sequence_policy") == "world_bible"
                                        or repair.get("hold") or repair.get("auto_attempts", 0) >= MAX_REPAIRS
                                        or (item.get("directorHistory") and item.get("image_repair"))):
             inputs.append(narrative_checks(run, plan, item))
@@ -412,7 +412,7 @@ def derivative_region(item, quality):
 def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=False, guidance=""):
     request, source, references, revision = review_input(run, plan, item)
     paths = [source, *(run.store.asset(ref["file"]) for ref in references)]
-    roles = {"continuity": "Mốc tư thế trong cùng cảnh",
+    roles = {"continuity": "Mốc liên kết theo chỉ dẫn",
              "background": "Bối cảnh đã duyệt", "character": "Mẫu nhân vật", "previous": "Khung trước cùng cụm",
              "event": "Khung hồi tưởng gốc", "style": "Chỉ đối chiếu nét vẽ", **BOARDS,
              "base": "Ảnh gốc của biến thể bối cảnh", "layout": "Phác thảo bố cục"}

@@ -825,7 +825,7 @@ class ChapterRun:
         # Extra character samples do not affect the frames or handoff for this chapter.
         fields = {key: value for key, value in plan.items() if key != "extra_reference_jobs"}
         fields["jobs"] = [{key: value for key, value in job.get("approved_sample", job).items()
-                           if key not in {"prompt_exec", "director_lock"}}
+                           if key not in {"prompt_exec", "director_lock", "sealed_by"}}
                           for job in plan["jobs"]]
         if "background_jobs" in fields:
             fields["background_jobs"] = {tag: {key: value for key, value in fields["background_jobs"][tag].items()
@@ -1036,6 +1036,12 @@ class ChapterRun:
         ]
 
     def job_status(self, plan: dict, job: dict) -> str:
+        if plan.get("continuity") and job.get("approved") and visual_locks.director_locked(job):
+            return "Đã duyệt" if self.store.asset(job["file"]).is_file() else "Chờ ảnh"
+        if plan.get("continuity") and job.get("group"):
+            from .continuity import links
+            if any(not e["file"] or not self.store.asset(e["file"]).is_file() for e in links(plan,job["id"])):
+                return "Chờ khung trước"
         models = [plan["references"][key]["file"] for key in job["references"]]
         if any(not file or not self.store.asset(file).is_file() for file in models):
             return "Chờ mẫu"
@@ -1276,6 +1282,9 @@ class ChapterRun:
                 details.append("Khoảnh khắc cần vẽ\n" + "\n".join(prompt_compiler.distinct(frame.guidance)))
             elif not frame and scene and not job.get("custom_prompt") and not scene.get("shot_override") and scene.get("motion"):
                 details.append("Nhịp thị giác · chỉ minh họa đúng khoảnh khắc của khung này\n" + action_direction.brief(scene))
+            if plan.get("continuity"):
+                from .continuity import attach
+                attach(plan,job,references,details)
             if anchor := job.get("continuity_anchor"):
                 references.insert(0, dict(name=anchor["id"], role="continuity", file=anchor["file"], version=0))
                 details.append("Ảnh 1 là mốc tư thế cùng cảnh. Ưu tiên tuyệt đối tương quan chân, tay, "
@@ -1380,7 +1389,7 @@ class ChapterRun:
             roles = {"character": "Mẫu nhân vật", "background": "Ảnh chuẩn bối cảnh", "event": "Khung hồi tưởng gốc",
                      **design_library.BOARDS, "style": "Chỉ lấy nét vẽ",
                      "base": "Bối cảnh gốc của biến thể", "previous": "Khung trước cùng cảnh", "layout": "Phác thảo bố cục",
-                     "continuity": "Mốc tư thế trong cùng cảnh"}
+                     "continuity": "Mốc liên kết theo chỉ dẫn"}
             names = []
             index = 0
             for ref in references:
@@ -1496,6 +1505,7 @@ class ChapterRun:
                 item["director_lock"] = item["file"]
             else:
                 item.pop("director_lock", None)
+                item.pop("sealed_by",None)
             write_json(self.path / "image-jobs.json", plan)
 
     def edit_image_prompt(self, job_id: str, prompt: str, *, expected_revision="") -> None:
@@ -1748,7 +1758,7 @@ class ChapterRun:
             write_json(self.path / "image-jobs.json", plan)
             return target
 
-    def approve_image(self, job_id: str, *, expected_revision="") -> None:
+    def approve_image(self, job_id: str, *, expected_revision="", seal_by="") -> None:
         with self.store.image_lock(self.story_id):
             plan = self.plan()
             job = self.job(plan, job_id)
@@ -1759,6 +1769,9 @@ class ChapterRun:
             if status not in {"Chờ duyệt", "Đã duyệt"}:
                 raise StoryError(f"Công việc {job_id} đang {status.lower()}.")
             self._mark_image_approved(plan, job)
+            if seal_by and job["kind"]=="shot":
+                from .continuity import seal
+                seal(job,seal_by)
             write_json(self.path / "image-jobs.json", plan)
 
     def approve_image_batch(self, kind: str, revisions, *, excluded=()) -> int:

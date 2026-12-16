@@ -321,8 +321,10 @@ def remember_art(run, plan):
                         for p in look["parts"] if p["state"] not in ("unknown","occluded","offscreen","contextual")
                         and p["origin"] in ("author","approved","script")]
     from . import combat, environment, location_bible
+    from . import continuity
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),
+                     timeline=continuity.timeline(plan,run.number), stamp=continuity.stamp(run.path),
                     style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values()),
                     combat_styles=combat.snapshot(plan, approved), places=location_bible.snapshot(plan,approved),
                     **environment.snapshot(plan, approved)))

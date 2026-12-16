@@ -26,8 +26,11 @@ def image_dependencies(plan, items):
         for previous, tag in zip(members, members[1:]):
             if previous in tags and tag in tags:
                 before[tag].add(previous)
+    continuity = plan.get("continuity",{})
     for item in items:
         deps = before[item["id"]]
+        deps.update(e["id"] for e in continuity.get("edges",{}).get(item["id"],[])
+                    if e["chapter"]==continuity.get("chapter") and e["id"] in tags)
         if not item.get("base") and item.get("base_id") in tags:
             deps.add(item["base_id"])
         deps.update(f"ref-{key}" for key in item.get("references", []) if f"ref-{key}" in tags)
