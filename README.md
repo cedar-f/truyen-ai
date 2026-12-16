@@ -1,4 +1,4 @@
-# Truyện AI Studio v7.4
+# Truyện AI Studio v7.5
 
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
@@ -27,6 +27,14 @@ Khóa được lưu trong Windows Credential Manager theo thư mục dữ liệu
 | **Flow 1 · Cả bộ** | Nhập chương, chốt phong cách của bộ, xem hồ sơ nhân vật và theo dõi bàn giao giữa các chương. |
 | **Flow 2 · Kịch bản chương** | Đọc hiểu, biên kịch, kiểm định rồi duyệt. Ghi rõ các vai thực sự có mặt trong khung, ngoại trang và trạng thái từng phụ kiện. |
 | **Flow 3 · Dựng hình chương** | Chuẩn bị storyboard, duyệt mẫu nhân vật và nền, tạo từng khung với ảnh tham chiếu, kiểm tra và sửa. Chọn giọng, dựng video rồi duyệt bản xuất. |
+
+### Hồ sơ địa danh 7.5
+
+Mở **World Bible → Địa danh** để kiểm tra từng khu vực, mốc nhận diện, công năng, kiến trúc, lịch sử, nguồn và độ tin cậy. Chỉ dẫn mỹ thuật đã khóa được ưu tiên khi phân cảnh lại. **Flow 3 → Tài sản → Bối cảnh chương** hiển thị ảnh chuẩn, điểm kiểm định và danh sách khung dùng mỗi nền.
+
+Director lập hồ sơ và đối chiếu thiết kế theo nhóm trước khi vẽ. Nguồn gồm thiết lập tác giả, truyện hiện tại, mẫu đã duyệt, các đoạn EPUB có số chương xác định tới chương đang dựng và tư liệu nền theo chế độ kế thừa. Với phóng tác có thể bổ sung tư liệu đã đối chiếu vào `world-bible/location-sources.json` của bộ truyện. Mỗi mục trong mảng có `base` (tác phẩm nền), `name` (địa danh), `start` (chương bắt đầu), `citation` (xuất xứ) và `text` (mô tả mỹ thuật). Không dùng tư liệu nền cho truyện sáng tác mới hoặc khi tắt kế thừa.
+
+Khi chạy tiếp tự động một chương v7.1–7.4 chưa có bản dựng, Studio lưu kế hoạch cũ vào `versions`, thay nền mâu thuẫn nghiêm trọng và dùng ảnh cũ để chỉnh riêng phần nền nếu có. Cụm có ảnh khóa hoặc chỉ dẫn thủ công được giữ lại. Mốc cố định và thiết kế mới tạo phiên bản nền riêng. Điểm kiểm định giúp so sánh ảnh. Lỗi nhận sai địa danh, sai thời kỳ hoặc mất mốc bắt buộc vẫn chặn duyệt dù điểm tổng cao.
 
 ### Tạo hình theo hoàn cảnh 7.4
 

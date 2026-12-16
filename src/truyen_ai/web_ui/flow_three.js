@@ -278,6 +278,21 @@ function sceneDetails(row,data,frames,state) {
       (photo?.detailedPrompt&&!photo.compiler?'<details><summary>Prompt đầy đủ</summary><p class="prose">'+
         h(photo.detailedPrompt)+'</p></details>':""):"")+'</article>';
 }
+function placeNotes(data) {
+  if(!Object.keys(data.places||{}).length) return "";
+  return '<h3>Bối cảnh chương · '+button("Hồ sơ địa danh","world-bible","small")+'</h3>'+
+    '<div class="gallery-models">'+data.images.filter(i=>i.kind==="background").map(i=>{
+      const rows=data.storyboard.filter(s=>data.sceneGroups.some(g=>g.background===i.id&&g.shots.includes(s.scene_id)));
+      const site=data.places[i.environment?.place?.key]||Object.values(data.places).find(p=>p.location===i.location&&p.period===i.timeline);
+      const score=i.quality?.locationScore;
+      return '<article class="panel stack">'+image(i.image,i.location)+'<b>'+h(site?.path.join(" → ")||i.location)+'</b>'+
+        '<small>'+h(i.status)+(score!=null?' · '+h(score)+'/100':"")+'</small>'+
+        '<details><summary>Thiết kế và căn cứ · '+rows.length+' khung</summary>'+
+        (site?'<p>'+h(site.fields.anchors.text)+'</p><p>'+h(site.fields.anchors.citation)+'</p><p>'+h(site.review.reason)+'</p>':"")+
+        '<p>'+h(i.environment?.state||"")+'</p><p class="muted">'+h(rows.map(s=>s.scene_id).join(", "))+'</p></details>'+
+        openStep(i.image?"Xem kiểm định":"Xem prompt",i.image?"approve-sets":"create-sets",i.id)+'</article>';
+    }).join("")+'</div>';
+}
 function assetList(data) {
   return '<div class="media-title"><h3>Phong cách của bộ</h3>'+
     button(data.styleReference?"Đổi ảnh phong cách":"Gắn ảnh phong cách","style-reference","small")+'</div>'+
@@ -308,7 +323,7 @@ function assetList(data) {
     (data.images.some(row=>row.variant_of)?'<h3>Mẫu theo thời kỳ</h3><div class="gallery-models">'+
       data.images.filter(row=>row.variant_of).map(row=>'<article class="panel stack"><strong>'+h(row.title)+
         '</strong>'+image(row.image,row.period)+openStep(imageReviewLabel(row),row.image?"approve-characters":"create-characters",row.id)+'</article>').join("")+'</div>':"")+
-    '<h3>Bối cảnh của bộ</h3><div class="actions">'+openStep("Tạo bối cảnh","create-sets")+
+    placeNotes(data)+'<h3>Bối cảnh của bộ</h3><div class="actions">'+openStep("Tạo bối cảnh","create-sets")+
     openStep("Duyệt bối cảnh","approve-sets")+'</div>'+
     (data.backgrounds.length?'<div class="gallery-models">'+data.backgrounds.map(row=>image(row.image,
       [row.location,row.variant,row.version?"v"+row.version:""].filter(Boolean).join(" · "))).join("")+'</div>':

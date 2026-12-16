@@ -30,6 +30,18 @@ class PassageUI(unittest.TestCase):
                     page.route("**/api/" + path, lambda route: route.fulfill(json={"state":"signed-out"}))
                 page.goto(server.url, wait_until="domcontentloaded")
                 page.locator('[data-action="scope"][data-value="3"]').first.click()
+                page.locator('[data-action="flow3-tab"][data-value="assets"]').click()
+                page.get_by_text("Thiết kế và căn cứ · 1 khung",exact=True).first.click()
+                page.get_by_role("button",name="Hồ sơ địa danh",exact=True).click()
+                page.locator(".wb-locations > summary").click()
+                page.locator(".wb-locations .wb-row summary").first.click()
+                form = page.locator('[data-form="wb-location"]').first
+                form.locator("textarea").fill("Giữ cổng bến bằng đá đỏ.")
+                with page.expect_response(lambda r:r.url.endswith("/api/world-bible")) as saved:
+                    form.locator("button").click()
+                self.assertTrue(saved.value.ok,saved.value.text())
+                page.locator('.wb-locations:not([open])').wait_for()
+                page.keyboard.press("Escape")
                 page.locator('[data-action="flow3-tab"][data-value="storyboard"]').click()
                 for label, locked in (("Khóa khung", True), ("Mở khóa khung", False)):
                     with page.expect_response(lambda r: r.url.endswith("/api/director-lock")) as saved:

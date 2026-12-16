@@ -2386,6 +2386,11 @@ async function submit(form, submitter) {
       await request("/api/upload?"+query(context({kind:"world-source",name:file.name})),{body:file,raw:true});
       await openBible();notice("Đã lập chỉ mục nguồn tham khảo trên máy.");break;
     }
+    case "wb-location": {
+      if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");
+      await action("world-bible",{...values,action:"location-lock"});
+      await openBible();notice("Đã lưu thiết lập địa danh cho lần phân cảnh tiếp theo.");break;
+    }
     case "wb-config":
     case "wb-add": {
       if($("#world-bible").dataset.key!==chapterKey()) throw Error("Chương đã đổi.");

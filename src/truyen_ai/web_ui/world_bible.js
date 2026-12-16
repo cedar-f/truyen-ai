@@ -65,6 +65,28 @@ function abilities(data) {
         '<br><small>'+h([s.chapter?"Ch. "+s.chapter:"",s.origin,s.quote].filter(Boolean).join(" · "))+'</small></p>').join("")+'</article>').join("")+'</details>';
 }
 
+function locations(rows=[]) {
+  if(!rows.length) return "";
+  return '<details class="wb-locations"><summary>Địa danh · '+rows.length+' hồ sơ theo thời kỳ</summary>'+
+    rows.map(r=>'<details class="wb-row"><summary>'+h(r.path.join(" → "))+' · '+r.frames.length+' khung</summary>'+
+      '<small>'+h(r.period)+'</small>'+
+      Object.values(r.fields).filter(f=>f.text).map(f=>'<p><b>'+h(f.label)+'</b> · '+h(f.text)+
+        '<br><small>'+h(f.confidence+" · "+f.citation)+'</small></p>').join("")+
+      (r.conflict?'<p><b>Đối chiếu nguồn</b> · '+h(r.conflict)+'</p>':"")+
+      '<p><b>Kiểm tra thiết kế</b> · '+h(r.review.reason)+'</p>'+
+      r.history.map(x=>'<p>Chương '+h(x.chapter)+' · '+h(x.period)+' · '+h(x.state)+'</p>').join("")+
+      r.backgrounds.map(b=>(b.file?'<img class="wb-location-image" loading="lazy" alt="'+h(r.location)+
+        '" src="/media/'+b.file.split("/").map(encodeURIComponent).join("/")+'">':"")+
+        '<p>'+h([b.id,b.approved?"Đã duyệt":b.file?"Chờ duyệt":"Chờ tạo",b.state].filter(Boolean).join(" · "))+'</p>').join("")+
+      '<p class="muted">'+h(r.frames.join(", "))+'</p>'+
+      '<form class="stack" data-form="wb-location"><input type="hidden" name="key" value="'+h(r.key)+'">'+
+      '<input type="hidden" name="revision" value="'+h(r.edit.revision||"")+'">'+
+      field("Chỉ dẫn mỹ thuật ưu tiên · "+(r.edit.text?"Đã khóa":"Chưa khóa"),
+        '<textarea name="description" rows="3" maxlength="1200">'+h(r.edit.text||"")+'</textarea>')+
+      '<small>Áp dụng khi phân cảnh lại cho địa điểm và thời kỳ này. Xóa nội dung rồi lưu để mở khóa.</small>'+
+      '<button class="button">Lưu thiết lập địa danh</button></form></details>').join("")+'</details>';
+}
+
 export function bibleView(data,chapter,term,kind) {
   const s=data.settings, m=data.migration, d=data.design, book=data.books;
   const list=data.facts.length?facts(data.facts):callout("Chưa có dữ kiện phù hợp tại mốc này.","info");
@@ -73,7 +95,7 @@ export function bibleView(data,chapter,term,kind) {
     button("Sau","wb-page","small",String(data.page+1),data.count<=(data.page+1)*40)+'</div>';
   return '<div id="world-bible" class="stack"><div class="wb-summary"><strong>'+data.docs+' chương đã đọc</strong><span>'+
     data.approved+' kịch bản đã duyệt</span><span>'+data.count+' dữ kiện phù hợp đến chương '+chapter+'</span></div>'+
-    abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
+    locations(data.visuals?.places)+abilities(data)+wardrobe(data)+'<details><summary>Thiết lập bộ truyện · '+name(s.mode)+' · '+name(s.policy)+'</summary>'+
     '<form class="stack" data-form="wb-config"><div class="field-row">'+field("Loại truyện",select("mode",data.modes,s.mode))+
     field("Tác phẩm nền",'<input name="base" maxlength="300" value="'+h(s.base)+'">')+'</div><div class="field-row">'+
     field("Kế thừa",select("inheritance",["none","low","medium","high"],s.inheritance))+

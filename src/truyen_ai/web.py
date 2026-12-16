@@ -326,6 +326,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             with studio.jobs.while_idle(story,all_jobs=True):
                 if mode == "config":
                     return world_bible.configure(run, body.get("settings"))
+                if mode == "location-lock":
+                    from .location_bible import set_lock
+                    return set_lock(run,text(body.get("key"),40,"Địa danh"),
+                                    text(body.get("description",""),1200,"Thiết kế địa danh"),
+                                    text(body.get("revision",""),64,"Phiên bản"))
                 if mode == "add":
                     return {"id":world_bible.author_fact(run,body)}
                 if mode == "hide":
