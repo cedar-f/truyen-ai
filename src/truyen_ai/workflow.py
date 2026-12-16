@@ -1170,6 +1170,11 @@ class ChapterRun:
                 local = generated["shots"][0]["prompt"].strip() == authored
             group = plan.get("scene_groups", {}).get(job.get("group"), {})
             source = scene["shot"] if local else authored
+            # Older split beats inherited the opening reset. Keep actual breaks, never drop
+            # the required approved pose of an uninterrupted sub-shot in the same group.
+            if (scene.get("environment_reset") and scene.get("continuous") and group
+                    and job["id"] in group["shots"][1:]):
+                scene = dict(scene, environment_reset=False)
             frame = prompt_compiler.compile_frame(scene, job, authored, local_template=local,
                 time_cut=bool(group.get("time_cut") and group["shots"][0] == job["id"]))
             authored = frame.description

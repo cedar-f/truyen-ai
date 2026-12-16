@@ -53,6 +53,8 @@ def _split(unit, density):
         hi = end if i == count-1 else start + (end-start) * b/len(words)
         yield dict(unit, beat=unit["beat"] if not i else f"{unit['beat']}-a{i+1:02d}",
                    full_text=unit["text"], text=" ".join(words[a:b]), start=lo, end=hi,
+                   # Only the first cut enters the new setting. Later poses need the previous picture.
+                   environment_reset=bool(not i and unit.get("environment_reset")),
                    seconds=duration*(b-a)/len(words), continuous=unit["continuous"] or bool(i))
 
 

@@ -7,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 import tempfile
 import time
 import unicodedata
@@ -32,18 +33,21 @@ def json_text(value) -> str:
 
 
 def read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    # Open can also fail transiently while a concurrent process replaces the plan.
+    return json.loads(retry_sharing_violation(lambda: path.read_text(encoding="utf-8-sig")))
 
 
 def retry_sharing_violation(operation):
-    for attempt in range(5):
+    for attempt in range(8):
         try:
             return operation()
         except PermissionError as exc:
             # On Windows a concurrent reader can briefly block replacement or deletion.
-            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+            code = getattr(exc, "winerror", None)
+            transient = code in {5, 32, 33} or (sys.platform == "win32" and code is None and exc.errno == 13)
+            if not transient or attempt == 7:
                 raise
-            time.sleep(.02 * 2**attempt)
+            time.sleep(min(.4, .02 * 2**attempt))
 
 
 def write_bytes(path: Path, contents: bytes) -> None:
