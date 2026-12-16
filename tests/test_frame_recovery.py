@@ -120,7 +120,33 @@ class Recovery(unittest.TestCase):
         self.assertEqual(count,len(fx.provider.draws))
         self.assertFalse(fx.synth.called)
 
+    def test_manual_image_skips_qa_and_stays_locked(self):
+        fx=self.fx
+        paused=self.stuck()
+        run=fx.run
+        p=run.plan()
+        tag="s001-b01"
+        shot=run.job(p,tag)
+        rev=run.image_request(p,shot)["revision"]
+        with self.assertRaises(StoryError):
+            fx.studio.approve_image(run,tag,rev)
+        with self.assertRaises(StoryError):
+            fx.studio.approve_image(run,tag,"outdated",manual=True)
+        count=len(fx.provider.draws)
+        fx.studio.approve_image(run,tag,rev,manual=True)
+        saved=run.job(run.plan(),tag)
+        self.assertEqual(saved["sealed_by"],"viewer")
+        self.assertEqual(saved["director_lock"],shot["file"])
+        self.assertTrue(fx.wait("waiting",resumeJob=paused["id"])["readerReady"])
+        self.assertEqual(count,len(fx.provider.draws))
+
     def test_compare_and_lock_in_browser(self):
+        self.browser_approval(compare=True)
+
+    def test_manual_image_in_browser(self):
+        self.browser_approval(compare=False)
+
+    def browser_approval(self, compare):
         from importlib.util import find_spec
         if not find_spec("playwright"):
             self.skipTest("Requires local browser")
@@ -147,6 +173,16 @@ class Recovery(unittest.TestCase):
                 loc=page.locator
                 loc('[data-action="scope"][data-value="3"]').first.click()
                 loc('.flow3-tabs [data-value="frames"]').click()
+                if not compare:
+                    filename=fx.run.job(fx.run.plan(),"s001-b01")["file"]
+                    with page.expect_response(lambda r:r.url.endswith("/api/frame-select")) as selected:
+                        loc('[data-action="manual-image"]').first.click()
+                    self.assertTrue(selected.value.ok,selected.value.text())
+                    expect(loc('[data-action="manual-image"]')).to_have_count(0)
+                    saved=fx.run.job(fx.run.plan(),"s001-b01")
+                    self.assertEqual((saved["director_lock"],saved["sealed_by"]),(filename,"viewer"))
+                    self.assertFalse(errors)
+                    return
                 loc('[data-action="frame-versions"]').click()
                 form=loc('[data-form="frame-select"]')
                 choice=form.locator('input[name=file]').last

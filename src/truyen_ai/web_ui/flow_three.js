@@ -1,4 +1,4 @@
-import {anatomyNotes, eventNotes, button, chapterHandoff, chapterImageControls, compilerDetails, directorLock, empty, field, h, imagePager, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
+import {anatomyNotes, eventNotes, button, chapterHandoff, chapterImageControls, compilerDetails, directorLock, manualImageButton, empty, field, h, imagePager, imageReviewLabel, live, option, referenceList, statusIcon, videoButtons, videoPlayer} from "/panels.js";
 
 const statuses={"Chờ khung trước":"blocked","Chờ mẫu":"blocked","Chờ bối cảnh":"blocked","Chờ chọn hồi tưởng":"blocked","Chờ vật mốc":"blocked",
   "Đạt · Chờ duyệt":"waiting","Chờ kiểm định":"ready","Cần xem":"waiting","Lỗi kiểm định":"error",
@@ -64,6 +64,7 @@ export function productionBar(data, job, busy, tab, passage, stopAtReader=true) 
     '<div class="director-rail">'+rail+'</div>'+
     (held.length?'<div class="director-hold">'+held.map(([tag,note])=>'<div>'+
       button(tag,"director-open","small",tag)+'<span>'+h(note)+'</span></div>').join("")+'</div>':
+      resume&&Object.keys(auto.directorHolds||{}).length?'<p class="muted">Đã xử lý ảnh chờ duyệt. Bấm Tiếp tục để đi tiếp.</p>':
       resume&&auto.message?'<p class="director-hold">'+h(auto.message)+'</p>':"")+
     (!active&&!complete&&!resume?'<p class="muted director-note">ChatGPT qua 9Router · Từng khung được kiểm định, kiểm tra mạch truyện rồi khóa trước khi tạo khung tiếp theo. Bạn duyệt video cuối.</p>':"");
 }
@@ -178,6 +179,7 @@ function chapterReader(data,state) {
         '<div class="reader-picture reader-missing">'+h(photo?.image?"Đang chờ ảnh thay thế":"Chưa có ảnh cho khung này")+'</div>')+
       '<figcaption>'+(text?h(text):'<span class="muted">Khung không lời</span>')+'</figcaption></figure>'+
     '<footer><small>Dùng phím ← → để chuyển khung</small><small>'+(row?(row.exact?"Theo giọng đọc":"Ước tính")+" · "+row.seconds.toFixed(2)+" giây":"Chỉ xem · Không cần duyệt")+'</small></footer>'+
+    (art&&!row?.edited&&photo?.canSelectVersion?'<div class="actions">'+manualImageButton(data,photo)+'</div>':"")+
     tools+strip+(report.error?'<p class="reader-notes">Báo cáo chưa hoàn tất · '+h(report.error)+'</p>':"")+
     notes.filter(n=>n.frame===base).map(n=>'<p class="reader-notes"><strong>Góp ý ảnh gốc</strong> '+h(n.evidence)+' '+h(n.fix)+'</p>').join("")+
     (decision&&!row?.edited?'<details class="reader-notes"><summary>Director · Lý do chốt</summary><p>'+h(decision.evidence)+'</p>'+
@@ -340,7 +342,9 @@ function sceneDetails(row,data,frames,state,rows) {
     button("Đọc từ đây","reader-start","small",scene.scene_id)+'</div>'+
     '<header><h3>'+h(scene.scene_id+" · "+scene.title)+'</h3><p class="media-title">'+
     statusIcon(statuses[status]||"waiting",status,true)+' '+h(status)+'</p></header>'+
-    (photo?.canSelectVersion?'<div class="actions">'+button("So sánh phiên bản","frame-versions","primary",photo.id,
+    (photo?.canSelectVersion?'<div class="actions">'+
+      (state.before!==photo.id?manualImageButton(data,photo):"")+
+      button("So sánh phiên bản","frame-versions","small",photo.id,
       live(data.flowJob)||live(data.imageJob))+'<small>Chọn và khóa ảnh khi đã dừng</small></div>':"")+
     (photo?.framePolicy?'<details class="reader-notes"><summary>Vai trò và yêu cầu của khung</summary>'+
       photo.framePolicy.required.cast.map(a=>'<p><strong>'+h(a.name)+'</strong> · '+h(a.role)+'</p>').join("")+

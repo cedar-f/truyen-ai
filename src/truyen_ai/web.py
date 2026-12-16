@@ -541,7 +541,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                                       text(body.get("revision", ""), 64, "Phiên bản khung"), body.get("locked"))
         elif route == "/api/image-approve":
             studio.approve_image(run, text(body.get("id", ""), 100, "Mã công việc"),
-                                 text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"))
+                                 text(body.get("revision", ""), 64, "Phiên bản công việc ảnh"),
+                                 manual=body.get("manual") is True)
         else:
             raise StoryError("Không tìm thấy thao tác.")
 

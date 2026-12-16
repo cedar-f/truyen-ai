@@ -1111,8 +1111,8 @@ function refreshImageControls() {
   if (bundle) bundle.disabled=locked||dirty;
   const copy=pane.querySelector('[data-action="copy-image-prompt"]');
   if (copy) copy.disabled=dirty;
-  const approve=pane.querySelector('[data-action="approve-image"]');
-  if (approve) approve.disabled=locked||dirty||busy||!imageBatchApprovable(item);
+  const approve=pane.querySelector('[data-action="manual-image"]');
+  if (approve) approve.disabled=locked||dirty||busy||item.directorLocked||item.status!=="Chờ duyệt";
   const submit=pane.querySelector('[data-form="image-upload"] button[type="submit"]');
   if (submit) submit.disabled=locked||dirty||busy||item.directorLocked||!!submit.form.dataset.submitting;
   const repair=pane.querySelector('[data-action="image-repair-apply"]');
@@ -1885,7 +1885,7 @@ async function click(actionName, choice) {
         'Bạn có thể chọn bản cũ dù còn cảnh báo. Duyệt thủ công sẽ khóa ảnh đã chọn và giữ các bản còn lại.</p>'+
         '<div class="reader-grid frame-versions">'+versions.map((v,i)=>
           '<article><a href="'+h(v.image)+'" target="_blank" rel="noopener"><img loading="lazy" alt="Bản '+(i+1)+'" src="'+h(v.image)+'"></a>'+
-          '<label><span><input required type="radio" name="file" value="'+h(v.file)+'"> Bản '+(i+1)+
+          '<label><span><input required type="radio" name="file" value="'+h(v.file)+'"'+(v.current?' checked':'')+'> Bản '+(i+1)+
           (v.current?" · Đang dùng":"")+(i===0&&v.score?" · Ưu tiên xem":"")+'</span>'+
           '<small>'+h(v.source)+(v.score?" · "+v.issues.length+" nhận xét cần xem":"")+'</small></label>'+
           (v.issues.length?'<details><summary>Nhận xét</summary>'+v.issues.map(t=>'<p>'+h(t)+'</p>').join("")+'</details>':"")+
@@ -2453,12 +2453,18 @@ async function click(actionName, choice) {
       notice((locked?"Đã khóa khung ":"Đã mở khóa khung ")+choice+".");
       break;
     }
-    case "approve-image": {
-      const image=app.data.images.find(item=>item.id===choice);
-      if (!image) break;
-      await action("image-approve",{id:choice,revision:image.imageRevision});
+    case "manual-image": {
+      const key=chapterKey(), item=app.data.images.find(row=>row.id===choice);
+      if (!item?.file || item.status!=="Chờ duyệt" || item.directorLocked) break;
+      if (hasImagePromptDraft(item)) throw Error("Lưu hoặc bỏ chỉnh sửa prompt trước khi duyệt ảnh.");
+      if (item.canSelectVersion) {
+        await action("frame-select",{id:choice,revision:app.data.artRevision,file:item.file});
+      } else {
+        await action("image-approve",{id:choice,revision:item.imageRevision,manual:true});
+      }
+      if (key!==chapterKey()) break;
       await loadView();
-      notice("Đã duyệt ảnh "+choice+".");
+      notice("Đã duyệt tay "+choice+(item.canSelectVersion?" và khóa ảnh. Bấm Tiếp tục để đi tiếp.":"."));
       break;
     }
     case "bundle": {

@@ -2422,11 +2422,17 @@ class Studio:
             approved = run.approve_image_batch(kind, revisions, excluded=excluded)
         return approved
 
-    def approve_image(self, run, tag: str, revision: str):
+    def approve_image(self, run, tag: str, revision: str, *, manual=False):
         with self.jobs.while_idle(run.story_id, include_images=True):
             plan = self._require_image_plan(ChapterState(run))
             item = run.job(plan, tag)
             self._image_inputs(run, plan, item, revision)
+            if manual is True:
+                if item.get("approved") or director_locked(item) or run.job_status(plan, item) != "Chờ duyệt":
+                    raise StoryError("Chỉ duyệt tay ảnh đang chờ duyệt.")
+                run.approve_image(tag, expected_revision=revision,
+                                  seal_by="viewer" if plan.get("continuity") else "")
+                return
             target = self._video_size(self._flows(run.story_id)["2"])
             quality = image_review.summary(run, plan, item, target,
                                            impact_limit=self.automation(run.story_id)["impactLimit"]) or {}

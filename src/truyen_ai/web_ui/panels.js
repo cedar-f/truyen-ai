@@ -57,11 +57,17 @@ export function imageReviewLabel(item) {
   if (!item.quality?.checked) return "Chờ kiểm định";
   return item.quality.issues?.length?"Cần xem":"Đạt · Chờ duyệt";
 }
+export function manualImageButton(data,item) {
+  if (!item?.image || item.directorLocked || item.status!=="Chờ duyệt") return "";
+  return button(item.canSelectVersion?"Duyệt tay và khóa ảnh này":"Duyệt tay ảnh này",
+    "manual-image","small primary",item.id,live(data.flowJob)||live(data.imageJob))+
+    '<small class="muted">Bỏ qua kiểm định AI cho ảnh đang xem.</small>';
+}
 export function directorLock(data, item) {
   if (item?.kind!=="shot" || !item.image || (!item.directorLocked && item.status!=="Đã duyệt")) return "";
   const busy=live(data.flowJob)||live(data.imageJob);
   const hint=busy?"Tạm dừng và đợi lưu kết quả để đổi khóa.":
-    item.directorLocked?"Giữ nguyên ảnh này. Mở khóa để chỉnh sửa.":"Khóa để Director và các lượt tự động giữ nguyên ảnh.";
+    item.directorLocked?(item.sealed_by==="viewer"?"Đã duyệt tay và khóa ảnh.":"Giữ nguyên ảnh này. Mở khóa để chỉnh sửa."):"Khóa để Director và các lượt tự động giữ nguyên ảnh.";
   return '<div class="actions">'+button(item.directorLocked?"Mở khóa khung":"Khóa khung","director-lock","small",item.id,busy)+
     '<small class="muted">'+h(hint)+'</small></div>';
 }
@@ -533,9 +539,8 @@ function imageStudio(data, ui, kind, creation=false) {
     (job.status==="Cần tạo lại"?callout("Chỉ dẫn hoặc ảnh tham chiếu đã đổi. Ảnh đang xem thuộc bản trước."): "")+
     '<div class="stack image-browse">'+imagePager(jobs.map(item=>item.id),job.id,"browse-image","Chuyển ảnh · "+label)+
     preview+directorLock(data,job)+qualityPanel(data,ui,job)+'</div>'+
-    (job.status==="Chờ duyệt" && !imageBatchApprovable(job)?'<p class="muted">Cần kiểm định thành công và xử lý hết lỗi trước khi duyệt.</p>':"")+
     (job.image&&canApprove&&!creation?'<div class="actions">'+
-    button("Duyệt ảnh","approve-image","small primary",job.id,!imageBatchApprovable(job))+'</div>':"")+
+    manualImageButton(data,job)+'</div>':"")+
     (creation && job.status==="Chờ duyệt"?'<div class="actions">'+
       button("Mở bước duyệt ảnh","flow3-step","small",[samples?"approve-characters":backgrounds?"approve-sets":"gemini",job.id].join("|"))+'</div>':"")+
     references+modes+edit+
