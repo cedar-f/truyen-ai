@@ -71,11 +71,23 @@ def detected_boards(scene, profiles, *, require_image=True):
     shown, hidden = _classify(scene["shot"])
     for key, person in cast.items():
         profile = profiles.get(key, {})
+        look = scene.get("occasion", {}).get("looks", {}).get(person.get("form"), {})
         owned = set(profile.get("boards", {})).intersection(PROP_BOARDS) if require_image else set(PROP_BOARDS)
         visible, omitted = _classify(person.get("props", ""), explicit=True)
         visible.update(_classify(person.get("outfit", ""))[0])
         if "equipment" in owned:
             own = person.get("props", "") + ". " + person.get("outfit", "")
+            # An explicitly selected accessory sheet still takes priority in board_references.
+            # A suggestion alone must not cause a new attachment.
+            accent = look.get("accent", "")
+            if (accent and look.get("source") in ("author", "approved", "script")
+                    and _TOKENS["equipment"].search(accent.casefold())
+                    and not _different_accessory(profile, accent)):
+                if look["status"] == "visible":
+                    visible.add("equipment")
+                    own += ". " + accent
+                elif look["status"] in ("absent", "offscreen"):
+                    owned.discard("equipment")
             if _different_accessory(profile, own if "equipment" in visible else scene["shot"]):
                 owned.remove("equipment")
         matches[key] = (owned - hidden - omitted, visible)

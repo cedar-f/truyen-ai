@@ -19,6 +19,16 @@ SOURCES = {
 }
 VISIBILITY = {"visible": "Hiện diện", "offscreen": "Ngoài khung",
               "absent": "Không có ở thời điểm này", "unknown": "Chưa xác định"}
+STYLING = {
+    "private": "Giữ nếp áo tự nhiên, ưu tiên nét mặt và chất liệu gần máy.",
+    "public": "Phân biệt vai bằng đường nét, màu áo và phụ kiện đã có.",
+    "ceremony": "Nhấn lớp lễ phục và hoa văn đã xác lập theo vai vế.",
+    "duty": "Làm rõ chức trách qua ngoại trang và dấu hiệu địa vị đã chốt.",
+    "journey": "Giữ cách sắp lớp áo và dấu vết hành trình đã có.",
+    "assembly": "Tách vai chính khỏi các lớp người đã có bằng đường viền, chất liệu và sắc độ.",
+    "conflict": "Giữ phụ kiện nhất quán khi đổi góc, cho vải chuyển động theo tư thế.",
+    "aftermath": "Nối chính xác các dấu vết đã thấy trên trang phục, tránh tự phục hồi.",
+}
 
 
 def choice(values):
@@ -63,7 +73,7 @@ def plan_context(run, agent, world, scenes, profiles, design):
     for setting in world["scenes"]:
         scene = source[setting["id"]]
         rows.append(dict(scene=setting["id"], residents=setting["residents"], title=scene["title"],
-                         place=scene["location"], timeline=scene["timeline"], state=setting["state"],
+                         place=scene["location"], timeline=scene["timeline"], state=setting.get("state", ""),
                          cast=scene["cast"], shot=scene["shot"][:450],
                          lines=" ".join(line["text"] for line in scene["lines"])[:600]))
     data = dict(settings=settings, profiles=[{k: r.get(k, "") for k in
@@ -94,11 +104,12 @@ bị che, chưa rõ hoặc chỉ khác nếp áo không phải lý do vẽ lại
 """
 _PENDING = re.compile(
     r"(?i)(?:^|(?<=[,;.\n]))\s*(?:(?:trạng thái )?(?:vật (?:cầm(?: tay)?|ở tay)"
-    r"(?: trái| phải| từng cá thể)?|cầm|đạo cụ|phụ kiện) chưa rõ|chưa rõ vật cầm(?: tay)?|"
-    r"chưa rõ|unknown)\s*(?=[,;.\n]|$)"
+    r"(?: trái| phải| từng cá thể| khác| ngoài khung| ở những tay khuất)?|cầm|đạo cụ|phụ kiện) chưa rõ|"
+    r"chưa rõ vật cầm(?: tay)?|^(?:chưa rõ|unknown))\s*(?=[,;.\n]|$)"
 )
 _HIDDEN = re.compile(r"\b(?:ngoài (?:khung|hình)|khuất|không (?:hiện|thấy|lọt)|che kín)\b")
 _ABSENT = re.compile(r"\b(?:không (?:có|còn|mang|đeo|vẽ)|chưa (?:đeo|có)|đã (?:mất|trao|tháo)|cấm)\b")
+_UNCERTAIN = re.compile(r"\b(?:chưa rõ|chưa xác định|không rõ)(?: vị trí)?\b")
 
 
 def clean_props(text):
@@ -124,7 +135,7 @@ def _restriction(accent, text):
     for part in re.split(r"[,;.\n]", text.casefold()):
         if not accent or not part.strip():
             continue
-        for regex, state in ((_HIDDEN, "offscreen"), (_ABSENT, "absent")):
+        for regex, state in ((_HIDDEN, "offscreen"), (_ABSENT, "absent"), (_UNCERTAIN, "unknown")):
             if regex.search(part) and _matches(accent, regex.sub("", part)):
                 return state
     return ""
@@ -192,11 +203,14 @@ def _look(form, proposal, scene, art, data):
     if props and accent and source != "author":
         if state := _restriction(accent, props):
             status, source, reason = state, "script", props
-        elif _matches(accent, props):
+        elif _matches(accent, props) and not changes:
             status, source, reason = "visible", "script", props
     for rule in rules:
         if state := _restriction(accent, rule):
             status, source, reason = state, "author", rule
+            break
+        if rule in notes and _matches(accent, rule) and re.search(r"\b(?:luôn|bắt buộc|phải) (?:mang|đeo|cài)\b", rule.casefold()):
+            status, source, reason = "visible", "author", rule
             break
     if status == "visible" and source not in ("author", "script") and accent:
         blocked = [form["forbidden"], *(a["avoid"] for a in art["forms"] if a["form"] == key)]
@@ -256,9 +270,9 @@ def bind(scene, setting):
             actor["outfit"] = look["wardrobe"]
         if look["status"] == "visible":
             restriction = _restriction(look["accent"], actor["props"] + "; " + actor.get("blocking", ""))
-            if restriction:
+            if restriction and (look["source"] != "author" or restriction == "offscreen"):
                 look.update(status=restriction, warning="Theo trạng thái riêng của khung.")
-            elif _restriction(look["accent"], scene["negative"]):
+            elif look["source"] != "author" and _restriction(look["accent"], scene["negative"]):
                 look.update(status="unknown", warning="Chỉ dẫn loại trừ trong khung. Giữ mẫu gốc.")
         look.update(source_label=SOURCES[look["source"]], status_label=VISIBILITY[look["status"]])
         looks[key] = look
@@ -271,6 +285,8 @@ def cues(scene, job):
     if not context or job.get("custom_prompt") or scene.get("shot_override") or not scene["cast"]:
         return []
     lines = ["Hoàn cảnh · " + context["label"] + ". Giữ đúng khoảnh khắc, góc máy và phần bị che."]
+    if not scene.get("omit_hints") and (style := STYLING.get(context["context"])):
+        lines.append(style + " Không thêm người hoặc đổi trang phục để minh họa hoàn cảnh.")
     for actor in scene["cast"]:
         look = context["looks"].get(actor["form"])
         if not look or not look["accent"] or look["status"] == "unknown":

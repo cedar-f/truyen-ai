@@ -73,3 +73,20 @@ class Looks(unittest.TestCase):
         self.assertEqual(sd.clean_props("Đai đỏ, vật cầm chưa rõ."), "Đai đỏ")
         self.assertEqual(sd.clean_props("Trâm ngoài khung, trạng thái chưa rõ."), "Trâm ngoài khung, trạng thái chưa rõ.")
         self.assertEqual(sd.clean_props("Tay trống"), "Tay trống")
+        self.scenes[1]["cast"][0]["props"] = "Trâm bạc chưa rõ vị trí"
+        self.assertEqual(self.bind()["occasion"]["looks"]["a"]["status"], "unknown")
+
+    def test_accessory_reference_tracks_visibility_for_its_owner(self):
+        from truyen_ai import visual_locks
+        profiles = {"m": dict(name="Mây", boards={"equipment":"sample.png"}, equipment="Trâm bạc", version=1)}
+        frame = self.bind()
+        frame.update(shot="Cận gương mặt", design_active=True)
+        frame["cast"][0].update(character_id="m")
+        self.assertEqual(visual_locks.board_references(frame, profiles)[0]["file"], "sample.png")
+        for state in ("absent", "offscreen", "unknown"):
+            frame["occasion"]["looks"]["a"]["status"] = state
+            self.assertFalse(visual_locks.board_references(frame, profiles))
+        frame["occasion"]["looks"]["a"].update(status="visible",source="inferred")
+        self.assertFalse(visual_locks.board_references(frame, profiles))
+        frame["equipment_boards"] = [visual_locks.prop_board_id("m", "equipment")]
+        self.assertEqual(visual_locks.board_references(frame, profiles)[0]["file"], "sample.png")
