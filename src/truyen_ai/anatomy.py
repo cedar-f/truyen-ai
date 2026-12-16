@@ -169,12 +169,18 @@ Trả error cho vùng sai trừ khi phối cảnh giải thích được. Chỉ 
             follow={r["actor"]:r for r in bodies(reply,scene)}
             for row in rows:
                 other=follow[row["actor"]]
+                first_error = found([row], "error")
+                second_error = found([other], "error")
                 for k in PARTS:
                     if row[k]=="uncertain" or other[k]=="error":
                         row[k]=other[k]
                     elif other[k]=="uncertain" and row[k]!="error":
                         row[k]="uncertain"
-                row["evidence"] += " / " + other["evidence"]
+                # Only send evidence from reviewers who found the defect to the repair pass.
+                if second_error and not first_error:
+                    row["evidence"] = other["evidence"]
+                elif first_error == second_error:
+                    row["evidence"] += " / " + other["evidence"]
         result["anatomy"]=enforce(result,scene,rows)
         result["crop_count"]=len(crops)
         result["second_opinion"]=independent

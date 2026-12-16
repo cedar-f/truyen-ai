@@ -21,7 +21,7 @@ from .model_suggestions import MODEL_SUGGESTIONS
 from .script_history import history as script_history, preserve_previous_review, record_edit, record_review
 from .providers.gemini import Antigravity
 from .providers.nine_router import NineRouterLogin, RouterConfig
-from .store import StoryError, character_key, digest, json_text, write_bytes, write_json
+from .store import StoryError, character_key, digest, json_text, read_json, write_bytes, write_json
 from .studio_chats import ChapterChats
 from .studio_clusters import StudioClusters
 from .studio_flow import (

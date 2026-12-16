@@ -2,7 +2,8 @@ import json
 import unittest
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 from truyen_ai import action_direction, store, prompt_compiler
 
@@ -22,6 +23,27 @@ class SafePlan(unittest.TestCase):
                     store.read_json(Path("plan"))
                 self.assertEqual(read.call_count, 1)
 
+    def test_bible_remembers_only_art_matching_the_approved_script(self):
+        from truyen_ai.studio import Studio, world_bible
+        with tempfile.TemporaryDirectory() as d:
+            app = Mock()
+            app.store.chapters.return_value = [{"number": 3}]
+            app.store.story_dir.return_value = Path(d)
+            path = Path(d) / "003"
+            path.mkdir()
+            app.store.chapter_dir.return_value = path
+            run = SimpleNamespace(number=3, story_id="story", path=path, store=app.store)
+            app.chapter.return_value = run
+            plan = {"script_hash": "current"}
+            store.write_json(path / "image-jobs.json", plan)
+            with patch.object(world_bible, "build_many"), patch.object(world_bible, "remember_art") as remember:
+                store.write_json(path / "approved.json", {"script_hash": "old"})
+                Studio._build_bible(app, run, Mock())
+                remember.assert_not_called()
+                store.write_json(path / "approved.json", {"script_hash": "current"})
+                Studio._build_bible(app, run, Mock())
+                remember.assert_called_once_with(run, plan)
+
     def test_reset_only_first_subbeat(self):
         u = dict(seconds=9, text="Một cơn gió dữ cuốn trôi tất cả đất đá trên đường", kind="combat",
                  start=0, end=9, continuous=False, environment_reset=True, section="x", beat="one")
@@ -34,7 +56,6 @@ class SafePlan(unittest.TestCase):
         self.assertAlmostEqual(sum(row["seconds"] for row in rows), 9, places=5)
 
 from truyen_ai import anatomy, event_direction, image_review, script_quality, view_fallback, spatial
-from unittest.mock import Mock
 from PIL import Image
 
 
@@ -70,7 +91,7 @@ class VisualQA(unittest.TestCase):
             seen.append(images)
             if schema==anatomy.SECOND:
                 self.assertNotIn("Phương án lỗi",prompt)
-                return dict(text=json.dumps(dict(bodies=[dict(self.row,left_arm="error")])))
+                return dict(text=json.dumps(dict(bodies=[dict(self.row,left_arm="error",evidence="Tay trái lệch vai")])))
             return dict(text=json.dumps(self.report))
         job.codex_turn.side_effect=turn
         with tempfile.TemporaryDirectory() as d:
@@ -81,6 +102,8 @@ class VisualQA(unittest.TestCase):
             self.assertEqual([len(a) for a in seen],[5,5])
             self.assertTrue(result["second_opinion"])
             self.assertEqual(result["issues"][0]["code"],"anatomy")
+            self.assertIn("Tay trái lệch vai", result["issues"][0]["message"])
+            self.assertNotIn(self.row["evidence"], result["prompt"])
             self.assertTrue(p.is_file())
             self.assertFalse(any(q.exists() for q in seen[0][1:]))
 
