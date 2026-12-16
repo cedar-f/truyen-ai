@@ -241,6 +241,8 @@ class ChapterRun:
                 if guide:
                     guide.update(editorial.prior_visual(sections, segments[:index]))
                 base = self.segment_payload(segments, index, handoff_sources=handoff_sources)
+                if guide:
+                    editorial.align_evidence(self, base, guide["decisions"])
                 facts = self.runner.run("read", tag, base) if facts_by_segment is None else facts_by_segment[index]
                 def check(value):
                     scenes = value["scenes"]
@@ -494,6 +496,7 @@ class ChapterRun:
         payload = self.review_payload(segments, sections, index, handoff_sources=handoff_sources)
         if notes:
             payload["editorial"] = editorial.section_notes(notes, tag)
+            editorial.align_evidence(self, payload, payload["editorial"]["decisions"])
             payload.update(editorial.prior_visual(sections[:index], segments[:index], section))
         result = self.runner.run("review", tag, payload)
         if any(not 0 <= issue["scene"] <= len(section["scenes"]) for issue in result["issues"]):

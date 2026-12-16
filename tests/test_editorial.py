@@ -143,6 +143,19 @@ class EditorialTests(unittest.TestCase):
         self.assertNotIn("Lời bình", str(rows))
         self.assertEqual("reported", rows["s001-reported"]["status"])
 
+    def test_alignment_restores_missing_decision_evidence_without_unrelated_book_text(self):
+        from unittest.mock import patch
+        initial = [dict(line=i, text="Nước chảy ra biển") for i in range(4)]
+        extra = dict(line=4, text="Bà đặt tên cho đứa trẻ là Hương Giang.")
+        payload = dict(source="Đứa trẻ", source_comparison=initial)
+        rule = dict(handling="normalize", direction="Đặt tên cho đứa trẻ là Hương Giang.", quote="đứa trẻ")
+        with patch.object(ed.world_source, "parallel_passages", return_value=initial+[extra]) as lookup:
+            ed.align_evidence(self.chapter, payload, [rule, rule])
+            self.assertEqual(initial+[extra], payload["source_comparison"])
+            lookup.assert_called_once_with(self.chapter, "Đứa trẻ", limit=24)
+            ed.align_evidence(self.chapter, {"source":"Chương gốc"}, [rule])
+            self.assertEqual(lookup.call_count, 1)
+
     def test_prior_change_survives_intervening_scene_but_not_as_an_invented_fact(self):
         scene = self.chapter.write_script()["sections"][0]["scenes"][0]
         scene["cast"][0]["props"] = "Mũ mới"

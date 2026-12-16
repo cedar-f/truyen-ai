@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+import re
 import unicodedata
 
 from . import world_bible, world_source
@@ -314,6 +315,26 @@ def read(run, revision):
     if notes["revision"] == revision and notes["source"] == digest(run.source()):
         return notes
     return None
+
+
+def align_evidence(run, payload, decisions):
+    """Restore relevant chapter-local passages used for decisions outside the default top four."""
+    if not decisions or not payload.get("source_comparison"):
+        return
+    def pairs(text):
+        words = re.findall(r"\w+", key(text))
+        return set(zip(words, words[1:]))
+    rows = world_source.parallel_passages(run, payload["source"], limit=24)
+    selected = list(payload["source_comparison"])
+    for item in decisions:
+        if item["handling"] not in ("neutral", "normalize", "hold"):
+            continue
+        terms = pairs(item["quote"]) | pairs(item["direction"])
+        hits, index = max(((len(terms & pairs(row["text"])), -i) for i, row in enumerate(rows)),
+                          default=(0, 0))
+        if hits >= 3 and rows[-index] not in selected:
+            selected.append(rows[-index])
+    payload["source_comparison"] = selected
 
 
 def prior_visual(sections, sources, current=None):

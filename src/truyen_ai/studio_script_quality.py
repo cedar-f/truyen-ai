@@ -27,6 +27,7 @@ class ScriptAuditor:
                                        handoff_sources=self.handoff_sources)
         if self.notes:
             body["editorial"] = editorial.section_notes(self.notes, body["segment_id"])
+            editorial.align_evidence(self.run, body, body["editorial"]["decisions"])
             parts = script["sections"]
             body.update(editorial.prior_visual(parts[:index], self.segments[:index], parts[index]))
         context = qa.text_key(json_text((body["source"], body["scenes"], body["previous_scene"], body["next_scene"])))
