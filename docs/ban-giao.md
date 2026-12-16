@@ -1,5 +1,7 @@
 # Bàn giao Truyện AI Studio
 
+> Với v8, ưu tiên [sổ tay bàn giao](ban-giao-v8/README.md), [quy trình biên kịch và World Bible](ban-giao-v8/03-bien-kich-world-bible.md) và [ghi chú phát hành](../RELEASE_NOTES.md). Nội dung bên dưới được giữ để đối chiếu với phiên bản cũ.
+
 Với Studio v5, bắt đầu ở [hướng dẫn vận hành](van-hanh.md) và [thiết lập 9Router](web-studio.md#chatgpt-và-model). Tài liệu này giữ cả mốc đối chiếu của v2.
 
 Truyện AI Studio chuyển truyện chữ thành video truyện tranh có lời kể, thoại, lời bình và phụ đề. Web Studio là giao diện vận hành chính trên Windows. CLI và ứng dụng desktop dùng chung dữ liệu với Web Studio. Tài liệu này dùng để giao cả mã nguồn lẫn công việc đang sản xuất, hoặc giao riêng mã nguồn để triển khai một bản cài mới.

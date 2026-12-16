@@ -1,0 +1,417 @@
+# 16 · Danh mục kiểm thử
+
+Mã ứng dụng `f1bb2ea`, chạy unittest discovery từ checkout sạch trên Windows với runtime hiện có. Kết quả 312/312 đạt, 404,134 giây ngày 16/12/2026. Đây là kiểm thử phần mềm, không chứng nhận mọi dịch vụ ngoài hay chất lượng mọi khung. Chạy riêng bằng `python -m unittest -v tên_module.Lớp.tên_test` với `src` và `tests` trên PYTHONPATH.
+
+## test_action_direction.py · 6 ca
+
+- `Pacing.test_motion_slices_keep_text_audio_and_rest`
+- `Pacing.test_no_subsecond_flashes_even_when_voice_is_fast`
+- `Pacing.test_visual_scores_require_visible_evidence`
+- `Range.test_never_split_short_motion_again_during_qa`
+- `Range.test_restage_only_selected_then_render_using_real_ffmpeg`
+- `Range.test_thinning_preserves_peak_and_original_speech`
+
+## test_action_render.py · 3 ca
+
+- `ActionRender.test_ffmpeg_motion_and_fallback`
+- `ActionRender.test_pair_and_splash`
+- `ActionRender.test_real_voice_limits_fast_cuts_without_moving_the_end_of_the_line`
+
+## test_chapter_navigation.py · 1 ca
+
+- `ChapterNavigationTests.test_selection_loading_retry_and_stale_responses_in_both_flows`
+
+## test_character_art.py · 9 ca
+
+- `CharacterDirection.test_audit_does_not_promote_suggestions_to_facts`
+- `CharacterDirection.test_author_and_occlusion`
+- `CharacterDirection.test_compiler_rejects_missing_exclusion_mixed_roles_or_repeated_parts`
+- `CharacterDirection.test_crop_is_local_and_does_not_change_the_sheet`
+- `CharacterDirection.test_foreign_and_duplicate_source`
+- `CharacterDirection.test_one_lock_overrides_book_suggestion_on_adjacent_shot`
+- `CharacterDirection.test_review_requires_all_ids_evidence_and_right_owner`
+- `CharacterDirection.test_same_board_can_contain_two_details`
+- `CharacterDirection.test_transfer_persists_only_in_same_period`
+
+## test_combat.py · 10 ca
+
+- `CombatFlow.test_long_encounter_keeps_order_and_cleans_up_review_sheets`
+- `CombatFlow.test_low_variety_cannot_be_hidden_by_high_total`
+- `CombatFlow.test_plan_to_visual_prompt_and_approval`
+- `CombatFlow.test_veto_applies_to_drawing_and_reviewer_but_keeps_world_record`
+- `Evidence.test_locked_fact_and_literal_mode`
+- `Evidence.test_no_late_unverified_or_misattributed_power`
+- `Evidence.test_residue_never_appears_early_or_crosses_a_time_cut`
+- `Evidence.test_scale_and_scoped_ownership`
+- `Options.test_chapter_only_config_and_author_ability`
+- `Options.test_no_call_when_disabled_and_only_one_retry_for_bad_plan`
+
+## test_comic.py · 7 ca
+
+- `ComicTest.test_balloon_never_reaches_art_and_page_keeps_its_space`
+- `ComicTest.test_balloons_distinguish_dialogue_inner_voice_and_emphasis`
+- `ComicTest.test_camera_variations_keep_the_script_direction`
+- `ComicTest.test_default_export_uses_full_art_without_balloons`
+- `ComicTest.test_existing_and_rebuilt_plans_prioritize_explicit_framing`
+- `ComicTest.test_frames_preserve_voice_boundary_and_scene_tail`
+- `ComicTest.test_pages_respect_cut_and_narrative_mode`
+
+## test_director.py · 11 ca
+
+- `DirectorTest.test_breaks_preserve_all_words_and_audio`
+- `DirectorTest.test_coverage_rejects_skipped_repeated_and_reordered_speech`
+- `DirectorTest.test_cut_audio_and_captions`
+- `DirectorTest.test_decoded_mp4_matches_ordered_frames`
+- `DirectorTest.test_director_full_redraw_keeps_references_and_excludes_faulty_composition`
+- `DirectorTest.test_end_to_end_two_shots_one_voice_line`
+- `DirectorTest.test_final_bridge_uses_corrected_frames_and_rejects_edits_outside_cut`
+- `DirectorTest.test_period_reference_is_a_dependency_without_replacing_identity`
+- `DirectorTest.test_ready_assets_for_opening_take_priority`
+- `DirectorTest.test_resident_must_be_accounted_for`
+- `DirectorTest.test_small_clear_frame_is_approved_without_upscaling_or_another_paid_repair`
+
+## test_director_preview.py · 14 ca
+
+- `DirectorPreviewTests.test_from_approved_script_to_unpublished_video_without_director_on_clean_path`
+- `DirectorPreviewTests.test_hold_and_resume_preapproved_sequence_after_restart`
+- `DirectorPreviewTests.test_invalid_frame_or_stale_review_cannot_modify_plan`
+- `DirectorPreviewTests.test_listener_is_not_a_visible_sample_or_a_substitute_for_missing_cast`
+- `DirectorPreviewTests.test_locked_brief_and_changed_form_are_protected`
+- `DirectorPreviewTests.test_pause_drains_inflight_requests_and_resume_reuses_files`
+- `DirectorPreviewTests.test_repeated_failures_are_bounded_and_no_publish`
+- `DirectorPreviewTests.test_resume_keeps_unsampled_listener_out_of_frame_after_director_omission`
+- `DirectorPreviewTests.test_review_exhaustion_escalates_then_qa_runs_again`
+- `DirectorPreviewTests.test_sequence_failure_restage_and_recheck_only_affected_art`
+- `DirectorPreviewTests.test_split_preserves_missing_and_explicit_offscreen_roles_once`
+- `DirectorPreviewTests.test_split_preserves_timing_references_and_words`
+- `DirectorPreviewTests.test_transport_failure_does_not_trigger_redirection_or_retry`
+- `DirectorPreviewTests.test_wardrobe_fix_rebinds_known_approved_form_of_same_identity`
+
+## test_editorial.py · 11 ca
+
+- `EditorialTests.test_alignment_restores_missing_decision_evidence_without_unrelated_book_text`
+- `EditorialTests.test_comment_deletion_remaps_line_but_never_deletes_last_line`
+- `EditorialTests.test_manual_preview_and_stale_edits_are_protected`
+- `EditorialTests.test_outline_must_cover_real_source_in_order`
+- `EditorialTests.test_prior_change_survives_intervening_scene_but_not_as_an_invented_fact`
+- `EditorialTests.test_reports_cannot_turn_into_explicit_events_or_change_scene_numbers`
+- `EditorialTests.test_same_name_is_not_proof_two_people_are_one`
+- `EditorialTests.test_script_panel_shows_evidence_and_escapes_story_text`
+- `EditorialTests.test_thoughts_and_comments_are_not_canonical`
+- `EditorialTests.test_unresolved_conflict_requires_a_person_but_not_for_a_mystery`
+- `EditorialTests.test_whole_chapter_once_metadata_bound_to_source_and_script`
+
+## test_environment.py · 3 ca
+
+- `Environments.test_changes_survive_the_next_sunrise`
+- `Environments.test_fresh_establishing_view_and_cross_chapter_memory`
+- `Environments.test_no_era_leak_or_missing_beats`
+
+## test_frame_recovery.py · 8 ca
+
+- `Policy.test_different_codes_same_crowd_and_other_repeating_defects`
+- `Policy.test_minor_staging_is_not_a_counting_gate`
+- `Policy.test_neutral_palette_is_cached_and_does_not_replace_source`
+- `Policy.test_roles_belong_to_a_beat`
+- `Recovery.test_compare_and_lock_in_browser`
+- `Recovery.test_loop_stops_and_choices_are_durable`
+- `Recovery.test_manual_image_in_browser`
+- `Recovery.test_manual_image_skips_qa_and_stays_locked`
+
+## test_image_batches.py · 11 ca
+
+- `ImageBatchTests.test_audit_all_rechecks_only_the_neighbor_with_a_new_reference`
+- `ImageBatchTests.test_audit_only_missing_reports`
+- `ImageBatchTests.test_auto_all_approves_missing_assets_and_each_previous_shot_before_use`
+- `ImageBatchTests.test_auto_all_holds_only_successors_of_the_failed_shot`
+- `ImageBatchTests.test_full_hd_keeps_native_frames_and_their_reviews_even_if_router_ignores_size`
+- `ImageBatchTests.test_generate_and_review_independent_shots`
+- `ImageBatchTests.test_quota_error_stops_generation_waiting_for_a_slot`
+- `ImageBatchTests.test_repair_uses_individual_edits_and_rechecks_against_each_original`
+- `ImageBatchTests.test_repaired_previous_shot_can_clear_the_next_without_regeneration`
+- `ImageBatchTests.test_repaired_previous_shot_forces_fresh_suggestion_before_the_next_edit`
+- `ImageBatchTests.test_serial_generation_alternates_with_qa`
+
+## test_image_masks.py · 2 ca
+
+- `RepairEdgesTest.test_full_width_strip_starts_softly_and_reaches_both_edges`
+- `RepairEdgesTest.test_small_edits_remain_visible_only_inside_the_mask`
+
+## test_location_bible.py · 6 ca
+
+- `Places.test_background_cache_by_period_anchors_and_lock`
+- `Places.test_source_and_key_validation`
+- `Places.test_spans_are_replaced_once_and_narration_survives`
+- `Production.test_high_score_cannot_hide_wrong_location`
+- `Production.test_location_view_lock_and_scored_background`
+- `Production.test_migrate_only_selected_group_with_reusable_original`
+
+## test_nine_router.py · 2 ca
+
+- `NineRouterTests.test_configuration_retains_key_only_for_the_same_api_url`
+- `NineRouterTests.test_openai_models_use_the_configured_url_and_bearer_key`
+
+## test_nine_router_image.py · 12 ca
+
+- `NineRouterImageTests.test_astra_review_keeps_xhigh_on_full_and_short_model_names`
+- `NineRouterImageTests.test_cancelled_while_waiting_does_not_publish_the_result`
+- `NineRouterImageTests.test_edit_bytes_in_order_and_base64_response`
+- `NineRouterImageTests.test_extra_references_are_tiled_and_mapped_after_the_edit_target`
+- `NineRouterImageTests.test_missing_or_corrupt_reference_never_turns_into_text_to_image`
+- `NineRouterImageTests.test_no_generation_on_cancel_or_disabled_connection`
+- `NineRouterImageTests.test_oversize_input_is_compressed_in_memory_and_preserves_the_source`
+- `NineRouterImageTests.test_prompt_only_uses_configured_router_and_image_model`
+- `NineRouterImageTests.test_requested_size_with_or_without_references_keeps_native_bytes`
+- `NineRouterImageTests.test_size_rejection_does_not_trigger_another_request`
+- `NineRouterImageTests.test_text_and_vision_models_are_kept_separate_from_generation`
+- `NineRouterImageTests.test_timeout_http_errors_and_bad_response_never_retry_or_expose_keys`
+
+## test_passage_ui.py · 1 ca
+
+- `PassageUI.test_scene_options_and_range_preview`
+
+## test_prompt_compiler.py · 14 ca
+
+- `ProjectionTests.test_board_check_matches_the_projection`
+- `ProjectionTests.test_cut_does_not_import_traces_or_old_motion`
+- `ProjectionTests.test_hidden_actor_or_unverified_power_does_not_transfer`
+- `ProjectionTests.test_no_deduplication_across_opposite_statements`
+- `ProjectionTests.test_only_the_visible_instant_and_authorized_effects`
+- `ProjectionTests.test_parallel_projection_does_not_mutate_or_share_data`
+- `ProjectionTests.test_reviewer_can_veto_generic_cues_without_changing_storyboard`
+- `ProjectionTests.test_unknown_or_inconsistent_metadata_has_a_local_fallback`
+- `RequestTests.test_external_prompt_and_user_edit_do_not_mix_with_previous_poses`
+- `RequestTests.test_import_preserves_format_on_upscale_and_old_input_on_recheck`
+- `RequestTests.test_lost_source_or_negative_falls_back_once_with_original_references`
+- `RequestTests.test_manual_edit_keeps_line_breaks_even_with_old_camera_field`
+- `RequestTests.test_positive_and_negative_lock_original_input_and_attachment_order`
+- `RequestTests.test_previous_frame_is_not_reused_when_the_environment_resets`
+
+## test_reader_ui.py · 1 ca
+
+- `ReaderUI.test_reader_and_image_steps`
+
+## test_scene_design.py · 6 ca
+
+- `Looks.test_accessory_reference_tracks_visibility_for_its_owner`
+- `Looks.test_author_script_crop_and_ambiguity`
+- `Looks.test_dialogue_distinct_occasions_and_manual_override`
+- `Looks.test_era_and_temporal_scope`
+- `Looks.test_no_unsubstantiated_claims_or_cross_story_leak`
+- `Looks.test_unknown_does_not_force_empty_hands`
+
+## test_scene_upgrade.py · 2 ca
+
+- `Upgrade.test_concurrent_edit_and_finished_chapter`
+- `Upgrade.test_only_automatic_unrendered_targets_and_one_migration`
+
+## test_sequence_gate.py · 11 ca
+
+- `SequenceGateTests.test_bad_reference_number_never_authorizes_redraw`
+- `SequenceGateTests.test_clear_missing_character_does_not_require_identity_comparison`
+- `SequenceGateTests.test_lock_protects_pixels_and_preserves_render_revision`
+- `SequenceGateTests.test_locked_finding_allows_resume_and_unlock_reopens_original_report`
+- `SequenceGateTests.test_locked_new_review_skips_verification_and_unlock_requires_a_fresh_decision`
+- `SequenceGateTests.test_low_action_score_alone_cannot_force_a_redraw`
+- `SequenceGateTests.test_no_sample_does_not_guess_identity`
+- `SequenceGateTests.test_only_strong_confirmed_mismatch_changes_a_frame`
+- `SequenceGateTests.test_same_design_survives_sequence_suspicion_with_exact_sample_and_cache`
+- `SequenceGateTests.test_unscored_legacy_error_cannot_be_used_to_redraw`
+- `SequenceGateTests.test_weak_or_advisory_never_escalates_even_when_review_threshold_is_low`
+
+## test_spatial.py · 11 ca
+
+- `Layout.test_camera_is_not_part_of_primary_set_identity`
+- `Layout.test_camera_projection_does_not_add_cast_or_facts`
+- `Layout.test_current_condition_takes_precedence_over_opening`
+- `Layout.test_dependent_view_waits_for_approved_master`
+- `Layout.test_invalid_view_never_binds_to_unrelated_frame`
+- `Layout.test_locked_successor_prevents_cross_group_replacement`
+- `Layout.test_new_zone_forces_separate_room_in_shared_interval`
+- `Layout.test_short_scene_needs_no_extra_view_request`
+- `Layout.test_validate_unique_zones_and_sources`
+- `Studio.test_change_and_reuse_view_with_exact_master`
+- `Studio.test_unfinished_migration_guard_and_snapshot`
+
+## test_studio.py · 57 ca
+
+- `StudioTests.test_app_server_timeout_is_retryable_when_codex_confirms_interrupt`
+- `StudioTests.test_auto_video_validation_reuses_failure_and_checks_a_rebuilt_file`
+- `StudioTests.test_batch_buttons_apply_only_the_requested_severities_and_recheck`
+- `StudioTests.test_batch_preview_completion_retries_when_a_windows_reader_has_it_open`
+- `StudioTests.test_cancel_codex_requests_interrupt_without_timeout_retry`
+- `StudioTests.test_cancelled_batch_resumes_rechecking_the_already_saved_script`
+- `StudioTests.test_chapter_view_caches_are_local_and_reflect_edits_on_return`
+- `StudioTests.test_cluster_image_phase_can_attach_assets_approved_after_storyboard_prep`
+- `StudioTests.test_codex_image_transport_uses_the_attachment_and_accepts_an_image_only_turn`
+- `StudioTests.test_codex_retries_only_a_confirmed_timeout_and_keeps_the_step_log`
+- `StudioTests.test_configuration_saved_during_reading_applies_to_the_next_step`
+- `StudioTests.test_edited_legacy_script_survives_rerunning_an_earlier_step`
+- `StudioTests.test_editing_writer_in_legacy_chapter_reopens_reading`
+- `StudioTests.test_existing_image_gate_migrates_without_rebuilding_a_valid_video`
+- `StudioTests.test_extra_character_sample_keeps_current_frames_and_is_reused_on_approval`
+- `StudioTests.test_flow_2_creates_then_reviews_characters_backgrounds_and_frames`
+- `StudioTests.test_flow_resumes_at_review_and_publishes_only_the_current_candidate`
+- `StudioTests.test_gemini_read_uses_its_saved_model_independently_of_codex_choices`
+- `StudioTests.test_guided_script_repair_targets_only_the_selected_issue_and_uses_the_draft`
+- `StudioTests.test_image_batches_resume_missing_shots_and_approve_only_current_images`
+- `StudioTests.test_image_repair_preserves_best_sample_background_and_frame`
+- `StudioTests.test_manual_script_approval_keeps_the_report_from_a_completed_review`
+- `StudioTests.test_manual_script_approval_skips_review_and_continues_to_images`
+- `StudioTests.test_metadata_keeps_completed_steps_and_their_original_models`
+- `StudioTests.test_older_step_records_are_preserved_across_model_changes`
+- `StudioTests.test_phase_one_cluster_stops_at_content_handoff`
+- `StudioTests.test_phase_one_preserves_the_exact_handoff_used_by_a_later_chapter`
+- `StudioTests.test_reference_audit_is_rechecked_when_review_criteria_change`
+- `StudioTests.test_replacing_an_approved_sample_reruns_only_its_frames_and_the_video`
+- `StudioTests.test_replacing_source_reopens_reading_and_preserves_published_video`
+- `StudioTests.test_router_image_goes_to_the_selected_job_and_checks_its_revision`
+- `StudioTests.test_run_all_repairs_errors_and_warnings_then_waits_for_remaining_warnings`
+- `StudioTests.test_run_all_stalls_when_fixing_changes_the_script_without_reducing_errors`
+- `StudioTests.test_run_all_with_ai_does_not_approve_repeated_blocking_feedback`
+- `StudioTests.test_run_all_with_ai_rechecks_legacy_suggestions_before_the_image_gate`
+- `StudioTests.test_run_all_with_ai_repairs_to_strict_threshold_and_hands_off_the_chapter`
+- `StudioTests.test_saving_script_reopens_review_and_checks_revision`
+- `StudioTests.test_scene_variant_and_staging_only_reopen_frames_in_the_edited_group`
+- `StudioTests.test_script_approval_with_errors_requires_the_review_that_was_seen`
+- `StudioTests.test_script_repairs_resume_a_missing_scene_and_save_its_explanation`
+- `StudioTests.test_script_repairs_select_scenes_and_keep_the_users_edited_text`
+- `StudioTests.test_script_verification_only_rechecks_changed_sections_and_keeps_other_findings`
+- `StudioTests.test_separate_chats_preserve_context_and_delete_the_selected_history`
+- `StudioTests.test_storyboard_reuses_saved_layout_after_model_change_when_inputs_match`
+- `StudioTests.test_structured_script_qa_preserves_hard_flags_and_rejects_reverts`
+- `StudioTests.test_studio_does_not_fall_back_to_native_image_generation`
+- `StudioTests.test_style_change_reopens_art_but_preserves_the_script`
+- `StudioTests.test_trash_restore_and_reuse_the_original_project_code`
+- `StudioTests.test_v4_cluster_can_resume_saved_content_after_cancellation`
+- `StudioTests.test_v4_cluster_publishes_next_range_while_production_is_busy`
+- `StudioTests.test_v4_cluster_requires_a_consecutive_range`
+- `StudioTests.test_v4_visual_queue_sets_aside_a_chapter_that_needs_review`
+- `StudioTests.test_video_trash_restores_multiple_versions_without_resetting_handoff`
+- `StudioTests.test_visual_queue_prepares_chapters_and_exports_in_parallel`
+- `StudioTests.test_visual_repair_uses_current_image_and_leaves_flagged_frames_out_of_batch_approval`
+- `StudioTests.test_warning_can_be_repaired_individually_without_starting_a_batch`
+- `StudioTests.test_writing_preview_can_pause_edit_and_resume_without_rewriting_saved_input`
+
+## test_v2.py · 3 ca
+
+- `V2Tests.test_each_new_turn_and_account_keeps_its_own_token_count`
+- `V2Tests.test_memories_match_an_approved_identity_and_keep_ambiguous_sources_for_review`
+- `V2Tests.test_unverified_research_is_saved_for_review_and_reused_without_another_call`
+
+## test_v3.py · 4 ca
+
+- `ContinuityTests.test_approved_narrative_is_available_before_export`
+- `GroupedReadTests.test_grouped_read_publishes_by_segment_and_rejects_missing_ids`
+- `ImageMaskTests.test_repair_stitch_preserves_original_pixels_outside_the_mask`
+- `PromptFilesTests.test_export_keeps_local_edits_and_is_scoped_to_script_revision`
+
+## test_v7.py · 11 ca
+
+- `Migration.test_coverage_insert_keeps_both_prompts_and_partitions_the_prior_line`
+- `Migration.test_inherited_defect_edit_is_bounded_and_never_edits_a_sheet`
+- `Migration.test_last_reframe_limited_to_repeated_establishing_errors`
+- `Migration.test_memory_to_unpublished_video_preserves_script`
+- `Migration.test_migration_copies_plan_and_rejects_stale_inspection`
+- `Migration.test_plain_composition_does_not_change_existing_review_input`
+- `Migration.test_relocate_first_frame_preserves_remaining_chain`
+- `Migration.test_sequence_uses_later_matching_cast_only_for_shared_staging_error`
+- `Migration.test_unapproved_look_substitution_rejected_even_if_offscreen`
+- `Migration.test_world_dialog_add_and_search`
+- `Migration.test_world_focused_preview_rechecks_chain_without_redrawing`
+
+## test_v78.py · 19 ca
+
+- `EventPlan.test_alternate_camera_must_keep_cast_and_frame_ids`
+- `EventPlan.test_change_of_light_does_not_sever_a_continuous_event`
+- `EventPlan.test_event_limits_and_veto`
+- `EventPlan.test_grounding`
+- `EventPlan.test_source_ambiguity_requires_decision`
+- `SafePlan.test_bible_remembers_only_art_matching_the_approved_script`
+- `SafePlan.test_reset_only_first_subbeat`
+- `SafePlan.test_windows_transient_reader_and_permanent_denial`
+- `VisualQA.test_all_hidden_requires_evidence_from_full_image`
+- `VisualQA.test_ambiguous_cannot_pass_silently`
+- `VisualQA.test_even_an_empty_issue_list_cannot_pass_a_broken_neck`
+- `VisualQA.test_full_check_and_temporary_crops_are_independent`
+- `VisualQA.test_hidden_hand_is_not_an_error`
+- `VisualQA.test_malformed_or_duplicate_review_is_not_approval`
+- `VisualQA.test_ordinary_scene_is_one_turn`
+- `VisualQA.test_severe_local_error_is_never_advisory`
+- `VisualQA.test_staging_only_dispute_preserves_locks_and_critical_faults`
+- `VisualQA.test_staging_requires_positive_evidence_for_every_criterion`
+- `VisualQA.test_visibility_cannot_be_inferred_from_missing_or_repeated_rows`
+
+## test_v8.py · 14 ca
+
+- `Graph.test_forward_reference`
+- `Graph.test_prior_period`
+- `Graph.test_return_and_order`
+- `Production.test_after_qa_resume_without_redrawing_or_rechecking`
+- `Production.test_ai_candidate_keeps_sealed_image`
+- `Production.test_cancel_report_keeps_reader_checkpoint`
+- `Production.test_direct_preview_never_calls_optional_report`
+- `Production.test_edit_during_report_discards_stale_results_and_reuses_cache`
+- `Production.test_editor_ui`
+- `Production.test_optional_report_overlaps_voice_and_never_repairs`
+- `Production.test_pause_then_continue`
+- `Production.test_reader_reversible_edit_and_video`
+- `Production.test_report_is_advisory_even_with_a_network_failure`
+- `Production.test_stagnation_stops_only_without_progress`
+
+## test_visual_locks.py · 15 ca
+
+- `VisualLockTests.test_alias_changes_after_planning_require_fresh_character_matching`
+- `VisualLockTests.test_approval_preserves_audit_inputs_and_draft_frames_are_not_references`
+- `VisualLockTests.test_clean_style_crop_is_scoped_to_sets_and_resets_with_new_style`
+- `VisualLockTests.test_default_review_model_for_each_step_with_explicit_override`
+- `VisualLockTests.test_environment_prompt_and_continuity_do_not_repeat_opening_action`
+- `VisualLockTests.test_legacy_auto_camera_cannot_override_authored_angle`
+- `VisualLockTests.test_manual_override_and_missing_file_gate`
+- `VisualLockTests.test_new_style_keeps_old_approvals_separate`
+- `VisualLockTests.test_offscreen_and_ambiguous_props`
+- `VisualLockTests.test_old_generated_prompt_discards_cast_but_keeps_spatial_and_custom_text`
+- `VisualLockTests.test_only_visible_props_approved_characters_and_current_style_are_attached`
+- `VisualLockTests.test_series_exclusions_are_enforced_at_request_time_for_all_jobs`
+- `VisualLockTests.test_style_character_receives_identity_while_other_roles_receive_only_style`
+- `VisualLockTests.test_updated_board_invalidates_only_affected_frames_across_chapters`
+- `VisualLockTests.test_visual_audit_sees_real_images_and_cannot_auto_accept_identity_or_accessory_drift`
+
+## test_visual_prompt_terms.py · 8 ca
+
+- `SeriesTermTests.test_all_banned_descriptors_leave_no_punctuation_or_fallback`
+- `SeriesTermTests.test_boundaries_are_unicode_aware_and_terms_are_literal`
+- `SeriesTermTests.test_exclusions_end_at_sentence_or_semicolon`
+- `SeriesTermTests.test_inline_exclusions_and_attachment_rows_remain_exact`
+- `SeriesTermTests.test_longest_phrase_first_across_spaces_but_never_across_lines`
+- `SeriesTermTests.test_monkey_king_and_space_are_not_negations`
+- `SeriesTermTests.test_negative_preserves_saved_text_and_appends_missing_terms_once`
+- `SeriesTermTests.test_no_profile_or_no_match_preserves_original_spacing`
+
+## test_voice_runtime.py · 3 ca
+
+- `VoiceRuntimeTests.test_incomplete_files_cannot_form_a_pair_across_directories`
+- `VoiceRuntimeTests.test_local_pair_overrides_only_the_matching_shared_voice`
+- `VoiceRuntimeTests.test_studio_synthesis_and_doctor_use_the_shared_installation`
+
+## test_workflow.py · 8 ca
+
+- `WorkflowTests.test_changed_script_requires_fresh_review`
+- `WorkflowTests.test_chunking_preserves_vietnamese_text`
+- `WorkflowTests.test_import_render_and_reuse_only_within_story`
+- `WorkflowTests.test_review_has_the_script_context_at_section_boundaries`
+- `WorkflowTests.test_scene_labels_can_be_hidden_selectively_or_together`
+- `WorkflowTests.test_series_terms_apply_before_preview_and_save_without_changing_the_source`
+- `WorkflowTests.test_series_terms_boundaries_and_isolation`
+- `WorkflowTests.test_vbee_bundle_rejects_audio_after_script_changes`
+
+## test_world_bible.py · 8 ca
+
+- `MemoryTests.test_bad_evidence_never_committed`
+- `MemoryTests.test_chapter_reveal_expiry_history_and_isolation`
+- `MemoryTests.test_costume_gaps_preserve_known_details_without_inventing_losses`
+- `MemoryTests.test_epub_spine_skips_future_and_duplicate_numbers`
+- `MemoryTests.test_isolated_art_lookup_only_accepts_cited_phrases_for_matching_person`
+- `MemoryTests.test_item_history_filters_form_and_later_transfers`
+- `MemoryTests.test_script_repairs_require_confirmed_evidence`
+- `MemoryTests.test_unapproved_source_and_replacement`

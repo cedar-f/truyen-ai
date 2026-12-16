@@ -1,5 +1,7 @@
 # Truyện AI Studio v8.0
 
+> Tài liệu liên quan cho v8 gồm [sổ tay bàn giao](ban-giao-v8/README.md), [quy trình biên kịch và World Bible](ban-giao-v8/03-bien-kich-world-bible.md) và [ghi chú phát hành](../RELEASE_NOTES.md).
+
 ## Dàn ý và biên tập trong Flow 2
 
 Trong Studio khi kết nối 9Router, bước **Biên kịch** lập dàn ý từ văn bản, kết quả Đọc hiểu, World Bible và những đoạn sách tham khảo đủ căn cứ của cùng chương. Sau đó Studio viết các đoạn theo thứ tự, mang theo cảnh cuối và lời trước đó. Nhịp kể quyết định số cảnh. Khi minh họa hồi tưởng, nhân vật đang nói có thể nằm ngoài hình. Lời bình là tùy chọn.

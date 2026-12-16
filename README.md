@@ -1,5 +1,7 @@
 # Truyện AI Studio v8.0
 
+**[Sổ tay bàn giao v8](docs/ban-giao-v8/README.md) · [Ghi chú phát hành](RELEASE_NOTES.md) · [Sao lưu và khôi phục](docs/ban-giao-v8/06-du-lieu-va-khoi-phuc.md) · [Kiểm thử và nghiệm thu](docs/ban-giao-v8/09-nghiem-thu.md)**
+
 Studio dựng video truyện tranh từ văn bản trên Windows. Mỗi bộ truyện có kịch bản, mẫu nhân vật, ảnh phụ kiện, bối cảnh, lời đọc và bản xuất riêng. **ChatGPT trong Studio là ChatGPT qua 9Router.** Tất cả lượt tạo và sửa ảnh tự động đều đi qua kết nối này.
 
 ## Mở Studio

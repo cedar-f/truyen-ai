@@ -1,5 +1,7 @@
 # Bộ nhớ truyện trong Studio v7
 
+> Với v8, ưu tiên [sổ tay bàn giao](ban-giao-v8/README.md), [quy trình biên kịch và World Bible](ban-giao-v8/03-bien-kich-world-bible.md) và [ghi chú phát hành](../RELEASE_NOTES.md). Nội dung bên dưới được giữ để đối chiếu với phiên bản cũ.
+
 ## Bắt đầu
 
 Chọn bộ truyện và chương rồi mở **World Bible** cạnh ba tab Flow. Mọi tra cứu mặc định dừng ở chương được chọn. Đổi chương để nhìn lại những gì độc giả được biết tại mốc đó.
