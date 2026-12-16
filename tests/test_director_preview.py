@@ -57,6 +57,15 @@ class Provider(test_studio.SampleCodex):
                                        residents=["A"], state="ngồi")])
         elif schema == scene_design.SCHEMA:
             result = dict(scenes=[dict(scene="s001", context="journey", intent="Bến đò")], looks=[])
+        elif "places" in (schema or {}).get("properties",{}):
+            from truyen_ai import location_bible as places
+            tag = json.loads(prompt.removeprefix(places.GUIDE))["sites"][0]["key"]
+            result = dict(places=[dict(key=tag,path=["Bến đò"],conflict="",
+                          **{k:dict(text="Bờ sông",evidence="art") for k in places.FIELDS})])
+        elif "reviews" in (schema or {}).get("properties",{}):
+            from truyen_ai import location_bible as places
+            tag = json.loads(prompt.removeprefix(places.AUDIT))["sites"][0]["key"]
+            result = dict(reviews=[dict(key=tag,decision="keep", reason="Hợp lý")],corrections=[])
         elif schema == combat.SCHEMA:
             result = dict(profiles=[], encounters=[])
         elif schema == environment.SCRIPT:
@@ -76,6 +85,10 @@ class Provider(test_studio.SampleCodex):
         elif schema == director_repair.PLAN:
             self.calls.append((options, prompt, kwargs["images"]))
             result = self.decisions.pop(0)
+        elif schema == image_review.PLACE_SCHEMA:
+            self.checks.append("image")
+            result = dict(issues=[], notes=[], prompt="", edit_instruction_en="", suspect_asset_id="",
+                          repair_scope="NONE",scores=dict.fromkeys(image_review.PLACE_WEIGHTS,9), mismatch="")
         elif schema == image_review.SCORED_REVIEW_SCHEMA:
             self.checks.append("image")
             if self.bad and "Mã việc s001-b01" in prompt and not self.calls:

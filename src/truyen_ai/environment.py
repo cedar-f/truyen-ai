@@ -1,7 +1,7 @@
 """Plan visual continuity across a chapter. Only approved artwork enters later chapters."""
 from __future__ import annotations
 
-from . import world_bible
+from . import world_bible, location_bible
 from .contracts import TEXT, array, obj
 from .store import StoryError, character_key, digest, json_text
 
@@ -78,6 +78,7 @@ def resolve(program, units, scenes, world, memory):
             or len(styles) != len(program["styles"]) or styles.keys() - forms):
         raise StoryError("Trùng mã nền hoặc sai mã tạo hình trong chỉ dẫn hành động.")
     locations = {row["scene_id"]: row for row in scenes}
+    places = {row["id"]:row["place"] for row in world.get("scenes",[]) if row.get("place")}
     by_id = {u["beat"]: i for i, u in enumerate(units)}
     if len(by_id) != len(units):
         raise StoryError("Trùng mã nhịp hình.")
@@ -94,6 +95,8 @@ def resolve(program, units, scenes, world, memory):
         if any(area_key(locations[u["parent"]], source) != key for u in units[lo:hi+1]):
             raise StoryError("Cần tách riêng từng địa điểm và thời kỳ ở " + block["until"])
         env = {k: source[k].strip() for k in ("area", "landmarks", "light", "weather", "state")}
+        if place := places.get(scene["scene_id"]):
+            env["place"] = place
         if not env["landmarks"]:
             raise StoryError("Thiếu mốc nhận diện nền " + block["setting"])
         if not source["reset"] and not env["state"]:
@@ -112,7 +115,8 @@ def resolve(program, units, scenes, world, memory):
 
 def plan(run, agent, scenes, world, units):
     memory = prior(run, scenes)
-    data = dict(memory=memory, guidance=agent.instructions, style=run.story["style"], world=world,
+    data = dict(memory=memory, guidance=agent.instructions, style=run.story["style"],
+                world={k:v for k,v in world.items() if k!="places"},
                 locations=[{k: s[k] for k in ("scene_id", "location", "timeline")} for s in scenes],
                 beats=[{k: u[k] for k in ("beat", "parent", "text", "seconds", "combat") if k in u} for u in units])
     if any(u.get("combat") for u in units):
@@ -120,7 +124,7 @@ def plan(run, agent, scenes, world, units):
             "dùng vfx.surroundings cho phản ứng tức thời, vfx.residue cho trạng thái kéo dài từ nhịp sau. "
             "Không đặt hậu quả có sẵn trên nền trước khi xảy ra. Không cấm năng lực đã có căn cứ. "
             "Giữ đúng dấu hiệu và màu từng vai. Không đưa người hay hiệu ứng tức thời vào mẫu nền.")
-    prompt = GUIDE + json_text(data)
+    prompt = GUIDE + location_bible.BOARD + json_text(data)
 
     def check(answer):
         return resolve(answer, units, scenes, world, memory)
@@ -142,13 +146,16 @@ def variant(scene):
     label = " · ".join(filter(None, (env["area"], env["light"], env["weather"], env["state"])))
     # Camera, chapter and transient effects are deliberately excluded.
     key = [*area_key(scene, env), *(character_key(env[k]) for k in ("light", "weather", "state"))]
+    if env.get("place"):
+        key.extend([env["landmarks"], env["place"]])
     return (label[:76] or scene["timeline"][:76]) + " · " + digest(json_text(key))[:12]
 
 
 def describe(env):
-    return "\n".join(title + " · " + env[key] for key, title in (
+    state = "\n".join(title + " · " + env[key] for key, title in (
         ("area", "Khu vực"), ("landmarks", "Mốc cố định"), ("light", "Ánh sáng"),
         ("weather", "Khí quyển"), ("state", "Dấu tích còn lại")) if env.get(key))
+    return "\n".join(filter(None, (location_bible.positive(env), state)))
 
 
 def connect(groups, scenes):

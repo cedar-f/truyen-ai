@@ -76,7 +76,7 @@ def plan_passage(run, plan, first, last, agent, density):
 
 def replace(run, before, first, last, direction):
     """Build a candidate in memory. Validate text coverage and external references before writing."""
-    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4"):
+    if direction.get("script_hash") != before["script_hash"] or direction.get("edition") not in ("7.1", "7.2", "7.3", "7.4", "7.5"):
         raise StoryError("Bản phân cảnh không khớp kịch bản hoặc phiên bản.")
     plan = deepcopy(before)
     revision = run.image_plan_hash(before)

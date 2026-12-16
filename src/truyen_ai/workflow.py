@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible
+from . import action_direction, design_library, director, environment, prompt_compiler, scene_art, scene_design, style_reference, visual_locks, world_bible, location_bible
 from .agents import Codex
 from .contracts import EMOTIONS, NARRATIVE_MODES, STORED_SCENE, array, issue_impact, needs_script_repair, validate
 from .prompt_library import chapter_prompt, image_prompt_file, prompt as render_prompt
@@ -1374,6 +1374,9 @@ class ChapterRun:
         boundary = len(details)
         if not legacy_sheet:
             details.append("NEGATIVE PROMPT · Chi tiết cần tránh\n" + render_prompt("visual-negative-" + kind))
+            if not (job.get("custom_prompt") or (frame and frame.manual)):
+                if excluded := location_bible.negative((scene or job).get("environment",{})):
+                    details.append("Sai lệch địa danh cần tránh · "+excluded)
             if frame and (avoid := frame.negative(job.get("negative", ""))):
                 details.append(avoid)
             elif job.get("negative"):

@@ -28,6 +28,33 @@ SCORED_REVIEW_SCHEMA = obj(
     repair_scope={"type": "string", "enum": ["NONE", "MASK_INPAINT", "FULL_REGEN", "FIX_BASE_ASSET"]},
 )
 REFERENCE_CHECKS = render_prompt("image-audit-reference")
+PLACE_WEIGHTS = dict(identity=25, story=20, space=15, period=15, depth=10, mood=10, continuity=5)
+PLACE_SCHEMA = obj(**SCORED_REVIEW_SCHEMA["properties"],
+                   scores=obj(**{k:{"type":"integer","minimum":0,"maximum":10} for k in PLACE_WEIGHTS}),
+                   mismatch=TEXT)
+PLACE_CHECK = """Kiểm tra địa danh bằng mắt và chứng cứ, độc lập với prompt. Đối chiếu khu vực con,
+công năng, cách chăm sóc, mốc đặc trưng, dấu tích lịch sử và thời kỳ. Không biến khoảng lặng thành
+địa hình. Không đòi nhân vật trên nền trống. Ảnh thật sai địa danh, sai thời kỳ hay mất mốc bắt buộc
+là lỗi background nghiêm trọng. Khác trang trí, màu nhẹ chỉ ghi trong notes. Trên khung truyện chỉ
+xét vùng lọt vào ống kính, không ép cận cảnh chứa đủ mốc.
+"""
+
+
+def place_checks(plan, item, scored=False):
+    if item["kind"] == "shot":
+        row = next((s for s in plan["scenes"] if s["scene_id"]==item["id"]), {})
+    else:
+        row = item
+    if not (place := row.get("environment",{}).get("place")):
+        return ""
+    record = plan.get("direction",{}).get("world",{}).get("places",{}).get(place["key"],{})
+    guide = PLACE_CHECK + json_text(dict(area=place["path"], lock=place["lock"], facts=record.get("fields",{})))
+    if scored and item["kind"]=="background":
+        guide += ("\nChấm 0–10 từng mục identity bản sắc, story khớp truyện, space logic kiến trúc, "
+                  "period thời kỳ, depth chiều sâu, mood không khí, continuity liên tục. mismatch để rỗng "
+                  "trừ khi có lỗi nghiêm trọng ở trên, khi đó nêu bằng chứng nhìn thấy và cách sửa. "
+                  "Gợi ý mỹ thuật không phải dữ kiện. Trọng số " + json_text(PLACE_WEIGHTS))
+    return guide
 PERIOD_CHECKS = """Đọc ảnh thực tế trước khi so với yêu cầu. Đối chiếu từng vai bắt buộc, trang phục theo thời kỳ,
 vị trí, quyền sở hữu và trạng thái từng vật với mô tả nhịp hiện tại. Không bê chi tiết ở mẫu gốc hoặc khung
 trước nếu nhịp này đã thay đổi. Mẫu theo thời kỳ được phép đổi hình thể có chủ đích. Phân thân phải cùng mặt,
@@ -184,6 +211,8 @@ def review_input(run, plan, item):
             inputs.append(narrative_checks(run, plan, item))
     if item["kind"] == "reference":
         inputs.append(REFERENCE_REVIEW_SCHEMA)
+    if checks := place_checks(plan,item,True):
+        inputs.extend([checks, PLACE_SCHEMA if item["kind"]=="background" else None])
     revision = digest(json_text(inputs))
     return request, source, references, revision
 
@@ -232,6 +261,7 @@ def summary(run, plan, item, target, *, impact_limit=SCRIPT_IMPACT_LIMIT):
         fixes.append(report["prompt"])
     return {
         "size": [width, height], "target": list(target), "issues": issues, "notes": report.get("notes", []),
+        "locationScore": report.get("location_score"), "locationScores": report.get("scores"),
         "prompt": "\n\n".join(fixes), "suggestions": suggestions, "scored": report.get("scored", False),
         "editInstructionEn": report.get("edit_instruction_en", ""), "repairScope": report.get("repair_scope", ""),
         "suspectAsset": report.get("suspect_asset_id", ""),
@@ -303,6 +333,8 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         prompt += "\n\n" + render_prompt("image-audit-scored", guidance=guidance)
     if priorities := narrative_checks(run, plan, item):
         prompt += "\n\n" + priorities
+    if site := place_checks(plan,item,scored):
+        prompt += "\n\n" + site
     if plan.get("sequence_policy") == "world_bible" and item["kind"] == "shot":
         from .sequence_review import FOCUS
         prompt += "\n\n" + FOCUS + " Ghi sai khác nhỏ vào notes."
@@ -315,11 +347,18 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
         prompt += "\n\n" + render_prompt("image-audit-verify", number=len(paths), issues=json_text(guard["issues"]))
     job.log(f"Kiểm tra liên kết và độ rõ · {item['id']}")
     schema = SCORED_REVIEW_SCHEMA if scored else REFERENCE_REVIEW_SCHEMA if item["kind"] == "reference" else REVIEW_SCHEMA
+    if scored and site and item["kind"]=="background":
+        schema = PLACE_SCHEMA
     try:
         turn = job.codex_turn(provider, prompt, options, label=f"Kiểm tra {item['id']}",
                               schema=schema, images=paths, timeout=timeout)
         result = json.loads(turn["text"])
         validate(result, schema, "Kiểm tra ảnh")
+        if schema is PLACE_SCHEMA and (mismatch := result["mismatch"].strip()):
+            result["issues"].append(dict(code="background",message=mismatch,severity="error",impact=10,box=None))
+            if result["repair_scope"] == "NONE":
+                result["repair_scope"] = "FULL_REGEN"
+            result["prompt"] = (mismatch + "\n" + result["prompt"]).strip()
         issues = []
         for row in result["issues"]:
             if not (message := row["message"].strip()[:400]):
@@ -348,6 +387,9 @@ def inspect(run, plan, item, provider, job, options, timeout, target, *, scored=
                 row["message"] for row in issues
             )
         report = {"issues": issues, "prompt": correction if issues else "", "scored": scored}
+        if schema is PLACE_SCHEMA:
+            report.update(scores=result["scores"], location_score=round(sum(
+                result["scores"][k]*w for k,w in PLACE_WEIGHTS.items())/10,1))
         if scored:
             instruction = result["edit_instruction_en"].strip()[:2000]
             report["edit_instruction_en"] = "" if VI_MARKS.search(instruction) else instruction

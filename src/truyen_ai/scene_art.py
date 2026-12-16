@@ -244,7 +244,9 @@ def bind_background(run, plan, group, library):
                           and b["id"] in {g.get("background") for g in plan["scene_groups"].values()}]
             prior = [b for b in library.values() if b["location"] == location and b.get("timeline") == group["timeline"]
                      and b.get("chapter", 0) < run.number and run.store.asset(b["file"]).is_file()]
-            if group.get("environment_reset"):
+            if group.get("environment_reset") or (group["environment"].get("place") and
+                    not any(b["environment"].get("place")==group["environment"]["place"]
+                            for b in [*candidates, *prior])):
                 base = None
                 job.pop("base_id", None)
             elif candidates and not base:

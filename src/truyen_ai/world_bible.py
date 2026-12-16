@@ -313,11 +313,11 @@ def remember_art(run, plan):
                 states[(a["character_id"],s["timeline"])] = dict(
                     name=a["name"], period=s["timeline"], place=s["location"], form=a.get("form"),
                     props=a["props"], outfit=a["outfit"], source=s["scene_id"])
-    from . import combat, environment
+    from . import combat, environment, location_bible
     write_json(folder(run) / "art" / f"{run.number:08d}.json",
                dict(script=plan["script_hash"], chapter=run.number, style=run.plan_style(plan),
                     style_hash=plan.get("style_hash",""), looks=looks, states=list(states.values()),
-                    combat_styles=combat.snapshot(plan, approved),
+                    combat_styles=combat.snapshot(plan, approved), places=location_bible.snapshot(plan,approved),
                     **environment.snapshot(plan, approved)))
     from . import character_design
     character_design.supplement(run,plan)
@@ -413,8 +413,9 @@ def dashboard(run, q="", kind="", page=0):
         catalog = character_design.inventory(plan,design,notes)
     visuals = {}
     if world:
-        from . import environment
+        from . import environment, location_bible
         visuals = environment.snapshot(plan, {j["id"] for j in plan["jobs"] if j.get("approved")})
+        visuals["places"] = location_bible.catalog(run,plan)
     return dict(settings=settings(run), books=search(run,q,inclusive=True,exact=True), docs=docs[0], approved=docs[1] or 0,
                 visuals=visuals, abilities=plan["direction"].get("abilities", {}) if world else {},
                 count=count, facts=rows, page=page, migration=migration, design=design, catalog=catalog,
